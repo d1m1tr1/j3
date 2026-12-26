@@ -210,7 +210,7 @@ class FluentCardsUiTest {
           WaitEndLine(wait("2", outcome = WaitOutcome.FAILED, min = 9) { it.copy(failedCount = 1, total = 7) })
           WaitEndLine(wait("3", outcome = WaitOutcome.TIMED_OUT))
           WaitEndLine(wait("4", outcome = WaitOutcome.STOPPED))
-          BoxStrip({ StripWarnDot() }, "The agent has gone on by itself 3 times since your last message. Now it waits for you.", listOf(StripLinkOf("Continue") {}))
+          BoxStrip({ StripWarnDot() }, "The agent has gone on by itself 10 times since your last message. Now it waits for you.", listOf(StripLinkOf("Continue") {}))
         }
         capturePanel("card", "f3-$width-$theme", width, 460, "settings")
       }

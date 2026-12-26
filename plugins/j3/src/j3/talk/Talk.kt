@@ -27,7 +27,7 @@ const val TALK_WHEN: String = "Off takes effect immediately. Some agents need a 
 /** Whether j3 lists the thread-starting tools to agents (issue 25): [j3.sessions.ThreadSessions] builds its [TalkService] with this. */
 const val AGENTS_START_THREADS: Boolean = true
 
-const val TALK_LIMITS_LINE: String = "Only threads of the same project. A message carries none of your authority: it never answers an approval and never changes a mode. Limits: 3 a turn, 20 an hour, 6 in a row without you."
+const val TALK_LIMITS_LINE: String = "Only threads of the same project. A message carries none of your authority: it never answers an approval and never changes a mode. Limits: one answer to each thread that wrote and 3 more a turn, 20 an hour, 6 in a row without you."
 
 /** The sender's card under [Level.ASK], and the card of a message that came from another thread. */
 const val ASK_CARD_TITLE: String = "Send a message to another thread"
@@ -52,12 +52,16 @@ data class ThreadFacts(
 /**
  * One message that went from thread [from] to thread [to] at [at] (epoch milliseconds). With [byUser] it is no
  * message between threads but the user's own word in thread [to] ([from] names the same thread): what ends a row
- * of messages "without you". A press of `Send once` is the user's word in the sender's thread.
+ * of messages "without you". A press of `Send once` is the user's word in the sender's thread. [answer]: the one
+ * answer of a turn to a thread that wrote ([answers]), which is none of the [TURN_LIMIT].
  */
-data class Hop(val from: String, val to: String, val at: Long, val byUser: Boolean)
+data class Hop(val from: String, val to: String, val at: Long, val byUser: Boolean, val answer: Boolean = false)
 
-/** What a sender has sent already, before the message that is asked about: in its running turn, in the last hour, and in a row between it and the receiver without the user. */
-data class Counts(val thisTurn: Int, val lastHour: Int, val chain: Int)
+/**
+ * What a sender has sent already, before the message that is asked about: in its running turn without its answers, in the last hour,
+ * and in a row between it and the receiver without the user. [answers]: the message is an answer itself.
+ */
+data class Counts(val thisTurn: Int, val lastHour: Int, val chain: Int, val answers: Boolean = false)
 
 sealed interface Delivery {
   /** The message goes to the receiver. */
@@ -75,7 +79,7 @@ sealed interface Delivery {
 
 const val REFUSED_OTHER_PROJECT: String = "Refused: threads of another project."
 const val REFUSED_OFF: String = "Refused: threads may not message each other in this project."
-const val REFUSED_TURN: String = "Refused: $TURN_LIMIT messages in one turn is the limit."
+const val REFUSED_TURN: String = "Refused: $TURN_LIMIT messages in one turn is the limit, beside one answer to each thread that wrote."
 const val REFUSED_HOUR: String = "Refused: $HOUR_LIMIT messages in one hour is the limit."
 const val REFUSED_SELF: String = "Refused: a thread does not message itself."
 
@@ -124,7 +128,7 @@ fun talkedCounts(sent: Int, received: Int): String = "${maxOf(sent, 0)} sent, ${
  * Whether a message of [sender]'s agent may reach [receiver], by the project's [level] and what the sender sent
  * before ([counts]). What can never be delivered is refused first, whatever the level, so the user is not asked
  * about it: a thread to itself, another project, a level that is off, a settled or archived receiver, the fourth
- * message of a turn, the twenty-first of an hour. Then six in a row without the user pause both threads; then the
+ * message of a turn that is no answer, the twenty-first of an hour. Then six in a row without the user pause both threads; then the
  * level asks or delivers.
  */
 fun mayDeliver(level: Level, sender: ThreadFacts, receiver: ThreadFacts, counts: Counts, receiverTitle: String): Delivery = when {
@@ -132,7 +136,7 @@ fun mayDeliver(level: Level, sender: ThreadFacts, receiver: ThreadFacts, counts:
   sender.project != receiver.project -> Delivery.Refuse(REFUSED_OTHER_PROJECT)
   level == Level.OFF -> Delivery.Refuse(REFUSED_OFF)
   receiver.archived || receiver.state == ThreadState.SETTLED -> Delivery.Refuse(notDelivered(receiverTitle))
-  counts.thisTurn >= TURN_LIMIT -> Delivery.Refuse(REFUSED_TURN)
+  !counts.answers && counts.thisTurn >= TURN_LIMIT -> Delivery.Refuse(REFUSED_TURN)
   counts.lastHour >= HOUR_LIMIT -> Delivery.Refuse(REFUSED_HOUR)
   counts.chain >= CHAIN_LIMIT -> Delivery.Paused
   level == Level.ASK -> Delivery.Ask
@@ -180,11 +184,20 @@ fun countsOf(history: List<Hop>, sender: String, receiver: String, turnStart: Lo
   var hour = 0
   for (hop in history) {
     if (hop.byUser || hop.from != sender) continue
-    if (hop.at >= turnStart) turn++
+    if (hop.at >= turnStart && !hop.answer) turn++
     // A time ahead of the clock counts; at the very start of time every time is within the hour.
     if (now < Long.MIN_VALUE + HOUR_MS || hop.at > now - HOUR_MS) hour++
   }
   return Counts(turn, hour, chainBetween(history, sender, receiver))
+}
+
+/**
+ * Whether a message of [sender] to [receiver] is an answer: [receiver] wrote to it, it sent nothing back since, and it has given that
+ * thread no answer in its turn, which began at [turnStart]. [history] is oldest first.
+ */
+fun answers(history: List<Hop>, sender: String, receiver: String, turnStart: Long): Boolean {
+  if (history.any { it.answer && it.from == sender && it.to == receiver && it.at >= turnStart }) return false
+  return history.lastOrNull { !it.byUser && ((it.from == sender && it.to == receiver) || (it.from == receiver && it.to == sender)) }?.from == receiver
 }
 
 private const val CUT_LINE = "\n> [cut]"
@@ -290,7 +303,7 @@ sealed interface ToolReply {
   data class Text(val text: String) : ToolReply
 
   /** A message for [to]: whether it goes is [mayDeliver]'s word, with the counts of that moment. */
-  data class Send(val to: ThreadFacts, val text: String) : ToolReply
+  data class Send(val to: ThreadFacts, val text: String, /** The message of the sender that this one takes the place of; null for a new one. */ val replaces: String? = null) : ToolReply
 
   /** [readThread] of the thread [of] with [last] is the reply. */
   data class Read(val of: ThreadFacts, val last: Int) : ToolReply
@@ -338,7 +351,7 @@ private fun named(id: String, self: ThreadFacts, all: List<ThreadFacts>): Any {
  * What the call [method] with [params] of the thread [self] comes to, among the threads [all]: `list_threads`
  * gives one line for each thread of [threadList] whose id is a plain word (id, title, agent, state, branch; at
  * most 200);
- * `send_message(to, text)` a message for a thread of the same project, settled or not, since the sender is told
+ * `send_message(to, text, replaces)` a message for a thread of the same project, settled or not, since the sender is told
  * why nothing was delivered; `read_thread(id, last)` a thread of the same project to read, `last` within 1 to 20
  * and 5 when it is no number; `start_thread` the start that [startAsk] reads; `stop_thread(id)` a stop of that id,
  * which the host judges. Any other name (the error names [tools]), a missing or wrong parameter, an unknown thread,
@@ -358,8 +371,9 @@ fun toolAnswer(
     val message = text(params, "text")
     if (to == null || message == null || message.isBlank()) ToolReply.Error("$TOOL_SEND needs \"to\" and \"text\".")
     else if (message.length > MESSAGE_MAX) ToolReply.Error("The message is too long: 20,000 characters is the limit.")
+    else if (params["replaces"].let { it != null && it !is kotlinx.serialization.json.JsonNull } && text(params, "replaces")?.let(LISTED_ID::matches) != true) ToolReply.Error("\"replaces\" is the id that $TOOL_SEND gave.")
     else when (val thread = named(to, self, all)) {
-      is ThreadFacts -> ToolReply.Send(thread, message)
+      is ThreadFacts -> ToolReply.Send(thread, message, text(params, "replaces"))
       else -> thread as ToolReply
     }
   }

@@ -53,9 +53,9 @@ interface TalkHost {
    * The reply to [from]'s message [text] for [to]: delivered, queued, refused, paused. May wait for the user's
    * answer; it is then interrupted when the sender's socket closes, and must deliver nothing after that. [generation]
    * is that of the socket the call came over: once the thread's socket was opened anew, nothing of it is delivered.
-   * Null for a call that came over no socket.
+   * Null for a call that came over no socket. With [replaces] it is the new text of that message, while it still waits.
    */
-  fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long? = null): String
+  fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long? = null, replaces: String? = null): String
 
   /** [of]'s last [last] messages as `readThread` gives them. */
   fun read(of: ThreadFacts, last: Int): String
@@ -255,9 +255,11 @@ internal fun toolInstructions(allowed: Set<String>, isReview: Boolean): String {
 /** Every tool as it is listed to the agent, in the order of the list. */
 private val TOOLS: List<JsonObject> = (listOf(
   tool(TOOL_LIST, "List the other open threads of this project in j3: id, title, agent, state, branch.") {},
-  tool(TOOL_SEND, "Send a message to another thread of this project in j3. The user's settings decide whether it is delivered.") {
+  tool(TOOL_SEND, "Send a message to another thread of this project in j3. The user's settings decide whether it is delivered. " +
+                  "The answer says where the message is, and its id.") {
     putJsonObject("to") { put("type", "string"); put("description", "The id of the thread, from list_threads.") }
     putJsonObject("text") { put("type", "string"); put("description", "The message, at most 20,000 characters.") }
+    putJsonObject("replaces") { put("type", "string"); put("description", "The id of a message of yours that still waits there: this text takes its place.") }
   },
   tool(TOOL_READ, "Read the last messages of another thread of this project in j3.") {
     putJsonObject("id") { put("type", "string"); put("description", "The id of the thread, from list_threads.") }
@@ -741,7 +743,7 @@ private fun call(name: String, arguments: JsonObject, threadId: String, host: Ta
     when (val answer = toolAnswer(name, arguments, self, host.all(), TOOL_NAMES.filter { it in allowed }) { host.titleFor(it, self.id) }) {
       is ToolReply.Text -> toolResult(answer.text, false)
       is ToolReply.Error -> toolResult(answer.message, true)
-      is ToolReply.Send -> gated(gate) { toolResult(host.send(self, answer.to, answer.text, gate.generation), false) }
+      is ToolReply.Send -> gated(gate) { toolResult(host.send(self, answer.to, answer.text, gate.generation, answer.replaces), false) }
       is ToolReply.Read -> gated(gate) { toolResult(host.read(answer.of, answer.last), false) }
       is ToolReply.Start -> gated(gate) { toolResult(host.start(self, answer.ask, gate.generation), false) }
       is ToolReply.Stop -> gated(gate) { toolResult(host.stop(self, answer.id, gate.generation), false) }

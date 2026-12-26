@@ -91,7 +91,7 @@ class AgentsPageUiTest {
     val calls = mutableListOf<String>()
     val actions = AgentsPageActions(
       press = { row, button -> calls += "${row.id} $button" }, add = { calls += "add" }, dismiss = { calls += "dismiss" },
-      flip = { calls += it.id }, checkAgain = { calls += "check" }, flipLook = { calls += "agents $it" }, flipJ3Look = { calls += "j3 $it" }, flipSuggest = { calls += "suggest $it" }, flipAdapters = { calls += "adapters $it" },
+      flip = { calls += it.id }, checkAgain = { calls += "check" }, flipLook = { calls += "agents $it" }, flipJ3Look = { calls += "j3 $it" }, flipSuggest = { calls += "suggest $it" }, flipAntigravity = { calls += "antigravity $it" }, flipAdapters = { calls += "adapters $it" },
     )
     var tab by mutableStateOf(AgentTab.SETUP)
     var suggest by mutableStateOf(true)
@@ -108,7 +108,7 @@ class AgentsPageUiTest {
               AgentsPageContent(
                 rows, 0, actions, editable,
                 talk = listOf(TalkRow("j3", "j3", Level.ASK)), pickTalk = { _, setting, level -> calls += "$setting $level" },
-                look = true, adapters = true, j3Look = false, suggest = suggest, stillAsks = stillAsks, tab = tab,
+                look = true, adapters = true, j3Look = false, suggest = suggest, stillAsks = stillAsks, steerAntigravity = true, tab = tab,
               )
             }
           }
@@ -135,6 +135,8 @@ class AgentsPageUiTest {
     assertTrue(onNodeWithText(SUGGEST_SETTING).getBoundsInRoot().bottom < onNodeWithText(J3_VERSIONS_SETTING).getBoundsInRoot().top)
     onNodeWithText(open, substring = true).assertDoesNotExist()
     onNodeWithContentDescription(SUGGEST_SETTING).performClick()
+    assertTrue(onNodeWithText(SUGGEST_SETTING).getBoundsInRoot().bottom < onNodeWithText(STEER_ANTIGRAVITY_SETTING).getBoundsInRoot().top)
+    onNodeWithContentDescription(STEER_ANTIGRAVITY_SETTING).performClick()
     runOnIdle { suggest = false }
     onNodeWithText(open, substring = true).assertExists()
     capturePanel("agents", "$name-suggest-off", 620, 720, "settings")
@@ -148,7 +150,7 @@ class AgentsPageUiTest {
     onNodeWithText("Reviewer").assertDoesNotExist()
     onNodeWithText("Automatic", substring = true).assertDoesNotExist()
     runOnIdle {
-      assertEquals(listOf("check", "codex RUN_UPDATE", "codex", "agents false", "j3 true", "adapters false", "suggest false"), calls)
+      assertEquals(listOf("check", "codex RUN_UPDATE", "codex", "agents false", "j3 true", "adapters false", "suggest false", "antigravity false"), calls)
       narrow = true
     }
     capturePanel("agents", "$name-narrow", 300, 720, "settings")
@@ -197,11 +199,45 @@ class AgentsPageUiTest {
   }
 
   @Test
+  fun `the switch that keeps the computer awake stands under the list, and says when it cannot be done`() {
+    for (mode in listOf(KitMode.Light, KitMode.Dark)) runComposeUiTest {
+      val calls = mutableListOf<Boolean>()
+      var on by mutableStateOf(true)
+      var cannot by mutableStateOf(false)
+      val kit = kitValues(mode, base = 13)
+      setContent {
+        JewelTheme(testTheme(kit), swingCompatMode = false) {
+          CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f)) {
+            Column(Modifier.size(672.dp, 220.dp).testTag("agents").background(kit.colors.surfaceFrame).padding(12.dp)) {
+              AgentsPageContent(emptyList(), 0, AgentsPageActions({ _, _ -> }, {}, {}, flipAwake = { calls += it }), awake = on, awakeCannot = cannot)
+            }
+          }
+        }
+      }
+      assertTrue(onNodeWithText("Add agent…").getBoundsInRoot().bottom < onNodeWithText(AWAKE_SETTING).getBoundsInRoot().top)
+      onNodeWithText("The screen can still turn off. Closing the lid still sleeps.").assertExists()
+      val no = "This system does not let j3 do this."
+      onNodeWithText(no).assertDoesNotExist()
+      capturePanel("agents", "awake-on-${mode.name.lowercase()}", 672, 220, "settings")
+      onNodeWithContentDescription(AWAKE_SETTING).performClick()
+      runOnIdle { cannot = true }
+      onNodeWithText(no).assertExists()
+      capturePanel("agents", "awake-cannot-${mode.name.lowercase()}", 672, 220, "settings")
+      // It is off: nobody asks for it.
+      runOnIdle { on = false }
+      onNodeWithText(no).assertDoesNotExist()
+      capturePanel("agents", "awake-off-${mode.name.lowercase()}", 672, 220, "settings")
+      onNodeWithContentDescription(AWAKE_SETTING).performClick()
+      assertEquals(listOf(false, true), calls)
+    }
+  }
+
+  @Test
   fun searchRoutesToTheMatchingTab() {
     for ((term, tab) in listOf(
       "effort" to AgentTab.DEFAULTS, "message each other" to AgentTab.ACCESS,
       "updates" to AgentTab.UPDATES, "new threads" to AgentTab.DEFAULTS, "check for updates" to AgentTab.UPDATES,
-      "suggestion" to AgentTab.UPDATES, "predict" to AgentTab.UPDATES, "tab" to AgentTab.UPDATES, "next prompt" to AgentTab.UPDATES, "adapter" to AgentTab.UPDATES, "npm" to AgentTab.UPDATES,
+      "suggestion" to AgentTab.UPDATES, "predict" to AgentTab.UPDATES, "tab" to AgentTab.UPDATES, "next prompt" to AgentTab.UPDATES, "adapter" to AgentTab.UPDATES, "npm" to AgentTab.UPDATES, "awake" to AgentTab.SETUP, "caffeinate" to AgentTab.SETUP,
     )) {
       assertTrue(SettingsPage.AGENTS in sectionsFor(term, SETTING_ENTRIES))
       assertEquals(tab, agentSearchTab(term))
@@ -229,7 +265,7 @@ class AgentsPageUiTest {
       id, id, agentMark(id, id), "Ready · 2.1.358", RowTone.GOOD, listOf(RowAction(AgentButton.CONFIGURE, "Configure", false)), PickerSwitch(true, true),
       source = SourceLine("Installed by its own installer · newest version from ", "downloads.claude.ai", "https://downloads.claude.ai", " · checked 2m ago"), adapter = adapterLine("0.119.2", state),
     )
-    val rows = listOf(row("claude", AdapterState.Failed("Could not download it: no network.")), row("codex", AdapterState.NeedsNode(NodeHere.Missing, 20)), row("other", AdapterState.Later), row("last", AdapterState.Ready))
+    val rows = listOf(row("claude", AdapterState.Failed("Could not download it: no network.")), row("codex", AdapterState.NeedsNode(NodeHere.Missing, 20)), row("other", AdapterState.Later), row("last", AdapterState.Ready()))
     for ((mode, width) in listOf(KitMode.Light to 620, KitMode.Dark to 620, KitMode.Light to 300)) runComposeUiTest {
       val calls = mutableListOf<String>()
       val kit = kitValues(mode, base = 13)

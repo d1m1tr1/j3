@@ -138,7 +138,7 @@ class NpmAdapterTest {
       "echo 'npm ERR! code ENOTFOUND' >&2; exit 1" to "npm ended with ENOTFOUND.", "$good; exit 3" to "npm ended with exit code 3.", "exit 0" to "npm left it unfinished.",
     )) {
       npm(text)
-      val error = assertThrows(AgentInstallException::class.java, { NpmInstaller(root).install(adapter, "$bin/npm", env) }, text)
+      val error = assertThrows(AgentInstallException::class.java, { NpmInstaller(root).install(adapter, listOf("$bin/npm"), env) }, text)
       assertEquals("Could not download the Claude Code adapter: $words", error.message)
       assertNull(folders(), text)
     }

@@ -72,7 +72,7 @@ class FluentCardStatesTest {
     assertEquals(listOf(false, true), panel.rows.map { it.offline })
 
     val strip = ContinueStripState.from(thread)
-    assertEquals("The agent has gone on by itself 3 times since your last message. Now it waits for you.", strip?.words)
+    assertEquals("The agent has gone on by itself 10 times since your last message. Now it waits for you.", strip?.words)
     assertEquals("Continue", strip?.buttonLabel)
     assertEquals("You stopped the agent. It goes on when you say so.", ContinueStripState.from(thread.copy(stopHeld = true))?.words)
     assertNull(ContinueStripState.from(thread.copy(continueWaiting = false)))

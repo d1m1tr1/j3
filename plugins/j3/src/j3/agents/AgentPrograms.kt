@@ -358,7 +358,7 @@ class AgentProgramFinder(
     val found = AgentProbe().cli(agentId, env(), located(agentId, page))
     // Read this moment: the next start need not read it again. Not over what an update or another look put in meanwhile.
     if (page == null && found?.version != null) found.program?.let { versions.put(it, found.version, began = before) }
-    return found?.copy(updatesOff = updatesOff(agentId))
+    return found?.let { updatedByWinGet(agentId, it, home, ON_WINDOWS) }?.copy(updatesOff = updatesOff(agentId))
   }
 
   /**
@@ -371,6 +371,10 @@ class AgentProgramFinder(
   /** The environment of a terminal that runs the program at [path]: its folder stands first on the PATH. */
   fun environment(path: String): Map<String, String> = withProgram(env(), path)
 }
+
+/** [found] of [agentId] with no update of its own when WinGet installed it: that one is updated by WinGet alone, whatever the program's help lists. */
+internal fun updatedByWinGet(agentId: String, found: CliInfo, home: String, windows: Boolean): CliInfo =
+  if (found.program?.let { installOf(agentId, it.mark.realPath, home, null, windows, null)?.way } == InstallWay.WINGET) found.copy(updates = false) else found
 
 /** The app's [AgentProgramFinder]. */
 object AgentPrograms {

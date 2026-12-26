@@ -196,10 +196,10 @@ object AgentDefinitions {
   val claudePackage: AgentPackage? = claudePackageHere()
 
   /** The adapter of Claude Code: by npm, or as the archive [claudePackage]. */
-  internal val claudeAdapter: AdapterSource = FetchedAdapter("claude", CLAUDE_NPM, claudePackage, { noClaudeAdapter() })
+  internal val claudeAdapter: AdapterSource = FetchedAdapter("claude", CLAUDE_NPM, claudePackage, { noClaudeAdapter() }, own = OwnNode.app)
 
   /** The adapter of Codex: a part of j3. Its packages ask for Node.js 20. */
-  internal val codexAdapter: AdapterSource = ShippedAdapter("codex", "Codex", "codex-acp", CODEX_ADAPTER_VERSION, 20, CODEX_ADAPTER_SHA256)
+  internal val codexAdapter: AdapterSource = ShippedAdapter("codex", "Codex", "codex-acp", CODEX_ADAPTER_VERSION, 20, CODEX_ADAPTER_SHA256, own = OwnNode.app)
 
   /** The adapters that j3 starts agents through, in the order in which it fetches what it must. */
   internal val adapters: List<AdapterSource> = listOf(claudeAdapter, codexAdapter)

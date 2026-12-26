@@ -204,6 +204,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
       onLimit = { j3.settings.J3SettingsService.getInstance().let { if (it.isLoaded) it.values.value.onLimit else j3.settings.OnLimit.PAUSE } },
       talk = talk,
       suggesting = suggesting,
+      secondPrompts = { j3.settings.J3SettingsService.getInstance().let { it.isLoaded && it.values.value.steerAntigravity } },
       onSent = { agentId, threadId -> j3.settings.AgentVersionsService.getInstance().messageSent(agentId, threadId) },
     )
   }
@@ -239,7 +240,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
       if (store.list().any { it.asked != null }) opinions.resume()
     }
-    // Restore any steered messages that waited on a plan, approval, or question when j3 closed or stopped abruptly.
+    // The user's messages that waited when j3 was closed or was cut off go back into the message box.
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
       val drafts = j3.ui.chat.Drafts()
       for (thread in store.list()) {
@@ -248,7 +249,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
         }
         catch (e: Exception) {
           com.intellij.diagnostic.rethrowControlFlowException(e)
-          com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSessions::class.java).warn("j3: held steered messages were not restored: ${e.javaClass.simpleName}")
+          com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSessions::class.java).warn("j3: the messages that waited were not restored: ${e.javaClass.simpleName}")
         }
       }
     }
@@ -262,6 +263,14 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
           com.intellij.diagnostic.rethrowControlFlowException(e)
           com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSessions::class.java).warn("j3: what was stored for an agent was not given: ${e.javaClass.simpleName}")
         }
+      }
+      // The messages of other threads that waited when j3 was closed.
+      for (thread in store.list()) try {
+        if (j3.threads.ThreadWaitingMessages.read(store, thread.id).isNotEmpty()) getOrNull(thread.id)?.takeUpWaiting({ left -> talk.goneAfterStart(left.fromId, thread.id) }) { left -> talk.facts(left.fromId) }
+      }
+      catch (e: Exception) {
+        com.intellij.diagnostic.rethrowControlFlowException(e)
+        com.intellij.openapi.diagnostic.Logger.getInstance(ThreadSessions::class.java).warn("j3: the messages that waited for a thread were not given: ${e.javaClass.simpleName}")
       }
       talk.resumeWaits()
       // Last: it can ask GitHub whether a change was made that j3 did not hear the end of.
@@ -378,6 +387,13 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
 fun sessionDeliverer(session: (String) -> ThreadSession?): j3.talk.Deliverer = object : j3.talk.Deliverer {
   override fun deliver(to: String, from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit, note: Boolean): Boolean? =
     session(to)?.deliverFromThread(from, text, onDropped, note)
+
+  override fun deliverMessage(to: String, from: j3.talk.ThreadFacts, text: String, onDropped: () -> Unit): j3.talk.Deliverer.Received? =
+    session(to)?.receiveFromThread(from, text, onDropped)
+
+  override fun standing(to: String, id: String): j3.talk.Standing? = session(to)?.standing(id)
+
+  override fun replace(to: String, id: String, sender: String, text: String): Boolean = session(to)?.replaceWaiting(id, sender, text) == true
 
   override fun <T> whileAgentIs(to: String, agent: j3.threads.AgentIdentity, give: () -> T): j3.talk.Deliverer.Held<T>? =
     session(to)?.whileAgentIs(agent, give)

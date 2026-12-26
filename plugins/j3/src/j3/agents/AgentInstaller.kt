@@ -39,7 +39,19 @@ data class AgentPackage(
   val megabytes: Int = 0,
   /** The files at the top of the archive that are not unpacked. The checksum is that of the whole archive. */
   val leftOut: Set<String> = emptySet(),
-)
+  /** The one folder at the top of the archive that everything lies in. It is not made; empty: there is none. */
+  val top: String = "",
+  /** All that is unpacked, by its path under [top]; one that ends with `/` is a folder with all in it. Empty: everything. */
+  val only: Set<String> = emptySet(),
+  /** The symbolic links of the archive, by their whole names, which are passed over. Any other link refuses the archive. */
+  val links: Set<String> = emptySet(),
+) {
+  /** Where the entry [path] of the archive goes, a path without `.` and `..`; null when it is not unpacked. */
+  internal fun placeOf(path: String): String? {
+    val own = if (top.isEmpty()) path else if (path.startsWith("$top/")) path.removePrefix("$top/") else return null
+    return own.takeIf { it !in leftOut && (only.isEmpty() || only.any { part -> if (part.endsWith("/")) own.startsWith(part) else own == part }) }
+  }
+}
 
 /** How the install of an adapter stands in this run of j3. */
 internal sealed interface InstallState {
@@ -48,7 +60,8 @@ internal sealed interface InstallState {
   /** [done] bytes of [of] are there; null: not counted. */
   data class Running(val done: Long, val of: Long?) : InstallState
   data object Done : InstallState
-  data class Failed(val message: String) : InstallState
+  /** [node]: j3's own Node.js did not come, and with it nothing that needs it. */
+  data class Failed(val message: String, val node: NodeTrouble? = null) : InstallState
 }
 
 /** What an install says while it runs, on its own thread. */
@@ -120,7 +133,7 @@ internal class SharedInstall<T : Any>(private val installed: (Map<String, String
         run.future.complete(made)
       }
       catch (e: Throwable) {
-        _state.value = InstallState.Failed(e.message.orEmpty())
+        _state.value = InstallState.Failed(e.message.orEmpty(), (e as? NodeProblem)?.trouble)
         run.future.completeExceptionally(e)
       }
     }, "j3 adapter install").apply { isDaemon = true }
@@ -143,6 +156,9 @@ internal class SharedInstall<T : Any>(private val installed: (Map<String, String
 /** Something went wrong installing an agent. The message is written for the user and shown in the thread as it is. */
 open class AgentInstallException(message: String) : Exception(message)
 
+/** What came is not what j3 knows by its checksum. */
+internal class BadSum(message: String) : AgentInstallException(message)
+
 /** j3 ends while an adapter is installed. */
 internal class InstallStopped : AgentInstallException("The download was stopped, because j3 is closing.")
 
@@ -155,12 +171,16 @@ class AgentInstaller(
   /** Told how many bytes are there so far. */
   private val download: (url: String, target: Path, read: (Long) -> Unit) -> Unit = ::httpDownload,
   private val running: () -> List<String>? = ::runningCommands,
+  /** Has the last word on what was unpacked, before it is in its place: it fails, or writes down what it must know later. */
+  private val finish: (folder: Path) -> Unit = {},
+  /** Whether what lies in the folder of an install is all of it. */
+  private val whole: (folder: Path) -> Boolean = { true },
 ) {
   /**
    * The executable of an installed package, or null when it is not installed. One of the same version that was unpacked
    * from another archive, or does not say from which, is not this one: a home can come from another computer.
    */
-  fun installed(pkg: AgentPackage): Path? = commandPath(pkg).takeIf { Files.isExecutable(it) && madeOf(versionDir(pkg)).equals(pkg.sha256, ignoreCase = true) }
+  fun installed(pkg: AgentPackage): Path? = commandPath(pkg).takeIf { Files.isExecutable(it) && madeOf(versionDir(pkg)).equals(pkg.sha256, ignoreCase = true) && whole(versionDir(pkg)) }
 
   /** One install at a time in the whole app: two threads that both need the agent must not download it twice or undo each other. */
   fun install(pkg: AgentPackage, read: (Long) -> Unit = {}): Path = synchronized(INSTALL_LOCK) { installLocked(pkg, read) }
@@ -183,7 +203,7 @@ class AgentInstaller(
         throw AgentInstallException("Could not download the ${pkg.name}: ${e.message}")
       }
       if (!sha256(archive).equals(pkg.sha256, ignoreCase = true)) {
-        throw AgentInstallException("Download of ${pkg.name} ${pkg.version} failed its integrity check. Nothing was installed.")
+        throw BadSum("Download of ${pkg.name} ${pkg.version} failed its integrity check. Nothing was installed.")
       }
       val unpacked = staging.resolve("unpacked")
       try {
@@ -198,6 +218,7 @@ class AgentInstaller(
         throw AgentInstallException("The ${pkg.name} archive does not contain ${Path.of(pkg.command).fileName}. Nothing was installed.")
       }
       command.toFile().setExecutable(true)
+      finish(unpacked)
       Files.writeString(unpacked.resolve(MADE_OF), pkg.sha256)
       replaceFolder(unpacked, versionDir(pkg))
       return commandPath(pkg)
@@ -217,6 +238,9 @@ class AgentInstaller(
   /** Where the entry [name] of an archive goes in [target]; null when that would be outside of it. */
   private fun inside(target: Path, name: String): Path? =
     try { target.resolve(name).normalize().takeIf { it.startsWith(target) } } catch (_: java.nio.file.InvalidPathException) { null }
+
+  /** Where what the archive has at [at], under [target], is unpacked to; null when it is not unpacked. */
+  private fun placed(target: Path, at: Path, pkg: AgentPackage): Path? = pkg.placeOf(target.relativize(at).joinToString("/"))?.let(target::resolve)
 
   private fun versionDir(pkg: AgentPackage): Path = root.resolve(pkg.id).resolve(pkg.version)
 
@@ -238,8 +262,7 @@ class AgentInstaller(
         for (entry in entries) {
           val relative = root.relativize(entry).toString()
           if (relative.isEmpty()) continue
-          val out = inside(target, relative) ?: throw unsafe(pkg)
-          if (target.relativize(out).toString() in pkg.leftOut) continue
+          val out = placed(target, inside(target, relative) ?: throw unsafe(pkg), pkg) ?: continue
           if (Files.isDirectory(entry)) {
             Files.createDirectories(out)
             continue
@@ -254,7 +277,7 @@ class AgentInstaller(
   }
 
   /**
-   * Unpacks the files and folders of a `.tar.gz` ([TarReader]). Any other entry, a link too, refuses the whole archive, and
+   * Unpacks the files and folders of a `.tar.gz` ([TarReader]). Any other entry, a link too that is not one of [AgentPackage.links], refuses the whole archive, and
    * so does one that would land outside [target]. What was unpacked until then goes with the folder of the install.
    */
   private fun untar(archive: Path, target: Path, pkg: AgentPackage) {
@@ -262,13 +285,13 @@ class AgentInstaller(
     TarReader(GZIPInputStream(archive.inputStream().buffered(), 1 shl 16)).use { tar ->
       while (true) {
         val entry = tar.next() ?: break
-        val out = inside(target, entry.name) ?: throw unsafe(pkg)
+        val at = inside(target, entry.name) ?: throw unsafe(pkg)
         when (entry.kind) {
-          TarKind.FOLDER -> Files.createDirectories(out)
-          TarKind.OTHER -> throw unsafe(pkg)
+          TarKind.FOLDER -> if (at != target) placed(target, at, pkg)?.let { Files.createDirectories(it) }
+          TarKind.OTHER -> if (!entry.link || entry.name !in pkg.links) throw unsafe(pkg)
           TarKind.FILE -> {
-            if (out == target) throw unsafe(pkg)
-            if (target.relativize(out).toString() in pkg.leftOut) continue
+            if (at == target) throw unsafe(pkg)
+            val out = placed(target, at, pkg) ?: continue
             Files.createDirectories(out.parent)
             Files.newOutputStream(out).use(tar::copyTo)
             if (entry.executable) out.toFile().setExecutable(true)
@@ -332,7 +355,10 @@ private const val READ_STEP = 256 * 1024L
 
 private fun httpDownload(url: String, target: Path, read: (Long) -> Unit) {
   val client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(30))
-    .proxy(withEnvironmentProxy(settingsProxy(), System.getenv())).also { builder -> settingsProxyLogin()?.let(builder::authenticator) }.build()
+    .proxy(withEnvironmentProxy(settingsProxy(), System.getenv())).also { builder ->
+      settingsProxyLogin()?.let(builder::authenticator)
+      trustedContext()?.let(builder::sslContext)
+    }.build()
   val request = HttpRequest.newBuilder(URI.create(url)).GET().build()
   // The request's own timeout only covers the wait for the first byte; this bounds the whole download.
   val pending = client.sendAsync(request) { info ->

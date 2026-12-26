@@ -29,7 +29,7 @@ class TalkTest {
     assertEquals(Delivery.Ask, mayDeliver(Level.ASK, a, b, none, b.title))
     assertEquals(Delivery.Deliver, mayDeliver(Level.ALLOWED, a, b, none, b.title))
     assertEquals(Delivery.Deliver, mayDeliver(Level.ALLOWED, a, b, Counts(2, 19, 5), b.title))
-    assertEquals(Delivery.Refuse("Refused: 3 messages in one turn is the limit."), mayDeliver(Level.ALLOWED, a, b, Counts(3, 0, 0), b.title))
+    assertEquals(Delivery.Refuse("Refused: 3 messages in one turn is the limit, beside one answer to each thread that wrote."), mayDeliver(Level.ALLOWED, a, b, Counts(3, 0, 0), b.title))
     assertEquals(Delivery.Refuse("Refused: 20 messages in one hour is the limit."), mayDeliver(Level.ALLOWED, a, b, Counts(0, 20, 0), b.title))
     assertEquals(Delivery.Paused, mayDeliver(Level.ALLOWED, a, b, Counts(0, 0, 6), b.title))
     assertEquals(Delivery.Paused, mayDeliver(Level.ALLOWED, a, b, Counts(0, 0, 60), b.title))
@@ -46,11 +46,46 @@ class TalkTest {
     assertEquals(Delivery.Refuse("Refused: threads of another project."), mayDeliver(Level.OFF, a, facts("b", project = "/p/other"), none, "Tidy routes"))
     assertEquals(Delivery.Refuse("Not delivered: \"Tidy routes\" was settled."), mayDeliver(Level.ASK, a, facts("b", state = ThreadState.SETTLED), none, "Tidy routes"))
     assertEquals(Delivery.Refuse("Refused: threads may not message each other in this project."), mayDeliver(Level.OFF, a, b, Counts(3, 20, 6), b.title))
-    assertEquals(Delivery.Refuse("Refused: 3 messages in one turn is the limit."), mayDeliver(Level.ASK, a, b, Counts(3, 0, 0), b.title))
+    assertEquals(Delivery.Refuse("Refused: 3 messages in one turn is the limit, beside one answer to each thread that wrote."), mayDeliver(Level.ASK, a, b, Counts(3, 0, 0), b.title))
     assertEquals(Delivery.Refuse("Refused: 20 messages in one hour is the limit."), mayDeliver(Level.ASK, a, b, Counts(0, 20, 0), b.title))
-    assertEquals(Delivery.Refuse("Refused: 3 messages in one turn is the limit."), mayDeliver(Level.ALLOWED, a, b, Counts(3, 20, 6), b.title))
+    assertEquals(Delivery.Refuse("Refused: 3 messages in one turn is the limit, beside one answer to each thread that wrote."), mayDeliver(Level.ALLOWED, a, b, Counts(3, 20, 6), b.title))
     assertEquals(Delivery.Paused, mayDeliver(Level.ASK, a, b, Counts(0, 0, 6), b.title), "six in a row stop both, whoever pressed for each")
-    assertEquals(Delivery.Refuse("Refused: 3 messages in one turn is the limit."), mayDeliver(Level.ALLOWED, a, b, Counts(Int.MAX_VALUE, -1, -1), b.title))
+    assertEquals(Delivery.Refuse("Refused: 3 messages in one turn is the limit, beside one answer to each thread that wrote."), mayDeliver(Level.ALLOWED, a, b, Counts(Int.MAX_VALUE, -1, -1), b.title))
+  }
+
+  @Test
+  fun `an answer to a thread that wrote is none of the three, once in a turn`() {
+    assertEquals(Delivery.Deliver, mayDeliver(Level.ALLOWED, a, b, Counts(3, 0, 0, answers = true), b.title))
+    assertEquals(Delivery.Paused, mayDeliver(Level.ALLOWED, a, b, Counts(3, 0, 6, answers = true), b.title))
+    assertEquals(Delivery.Refuse("Refused: 20 messages in one hour is the limit."), mayDeliver(Level.ALLOWED, a, b, Counts(3, 20, 0, answers = true), b.title))
+    val wrote = hop("b", "a", 100)
+    assertTrue(answers(listOf(wrote), "a", "b", turnStart = 50))
+    assertTrue(answers(listOf(hop("a", "b", 90), wrote, hop("a", "c", 110)), "a", "b", 50), "what went to a third is no answer")
+    assertFalse(answers(emptyList(), "a", "b", 50))
+    assertFalse(answers(listOf(wrote), "a", "c", 50))
+    assertFalse(answers(listOf(wrote, hop("a", "b", 110)), "a", "b", 50), "it has its answer")
+    val answered = listOf(wrote, Hop("a", "b", 110, byUser = false, answer = true), hop("b", "a", 120))
+    assertFalse(answers(answered, "a", "b", 50), "one for each turn")
+    assertTrue(answers(answered, "a", "b", 115), "in the next turn again")
+    assertEquals(Counts(0, 1, 3), countsOf(answered, "a", "b", 50, 130))
+  }
+
+  @Test
+  fun `the send tool takes the id of a message that waits`() {
+    fun call(json: String) = toolAnswer(TOOL_SEND, kotlinx.serialization.json.Json.parseToJsonElement(json) as kotlinx.serialization.json.JsonObject, a, listOf(a, b))
+    assertEquals(ToolReply.Send(b, "x"), call("""{"to":"b","text":"x"}"""))
+    assertEquals(ToolReply.Send(b, "x"), call("""{"to":"b","text":"x","replaces":null}"""))
+    assertEquals(ToolReply.Send(b, "x", "m-1"), call("""{"to":"b","text":"x","replaces":"m-1"}"""))
+    for (wrong in listOf("7", "\"\"", "\"a b\"", "[]")) assertTrue(call("""{"to":"b","text":"x","replaces":$wrong}""") is ToolReply.Error, wrong)
+  }
+
+  @Test
+  fun `where a message is, in words that claim no reading`() {
+    val all = listOf(Standing.Started, Standing.InTurn, Standing.OnWay, Standing.Waits(0), Standing.Waits(1), Standing.Waits(4), Standing.AfterAnswer, Standing.Held(true), Standing.Held(false)).map { standingWords(it, "B") }
+    assertEquals(all.size, all.toSet().size)
+    assertTrue(all.none { Regex("\\bread\\b").containsMatchIn(it) }, "$all")
+    assertEquals("Waits in \"B\": it goes to the agent with 4 others when the turn ends.", all[5])
+    assertEquals("Waits in \"B\": the user is asked something there. It goes to the agent after the answer.", all[6])
   }
 
   @Test
@@ -61,7 +96,7 @@ class TalkTest {
     assertTrue(notDelivered("x".repeat(1_000_000)).length < 200)
     assertEquals(listOf("Off", "Ask each time", "Allowed"), Level.entries.map { it.label })
     assertEquals("2 sent, 1 received", talkedCounts(2, 1))
-    assertEquals("Only threads of the same project. A message carries none of your authority: it never answers an approval and never changes a mode. Limits: 3 a turn, 20 an hour, 6 in a row without you.", TALK_LIMITS_LINE)
+    assertEquals("Only threads of the same project. A message carries none of your authority: it never answers an approval and never changes a mode. Limits: one answer to each thread that wrote and 3 more a turn, 20 an hour, 6 in a row without you.", TALK_LIMITS_LINE)
   }
 
   @Test

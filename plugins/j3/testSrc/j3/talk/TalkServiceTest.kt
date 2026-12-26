@@ -132,6 +132,8 @@ class TalkServiceTest {
     // A day and more later, in the same turn: another thread's message prunes the old hops.
     clock.addAndGet(30 * 3_600_000L)
     talk.send(b, a, "from b")
+    // One answer to b is free, and it gives none of the three back.
+    assertEquals(delivered("B"), talk.send(a, b, "the answer"))
     assertEquals(REFUSED_TURN, talk.send(a, b, "fourth"))
   }
 

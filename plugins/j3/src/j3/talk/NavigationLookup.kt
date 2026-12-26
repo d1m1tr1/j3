@@ -21,7 +21,7 @@ import j3.code.usages
 import j3.nav.CodeNav
 import j3.nav.RootNow
 import j3.projects.J3Projects
-import j3.projects.safeLine
+import j3.projects.safePath
 import j3.threads.J3Thread
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
@@ -123,7 +123,7 @@ private class Matches(
   }
 
   private fun safe(name: String): Boolean =
-    name.length in 1..200 && safeLine(maskBearer(withoutSecrets(name, emptyList()))) == name && mask(name) == name
+    name.length in 1..200 && safePath(maskBearer(withoutSecrets(name, emptyList()))) == name && mask(name) == name
 
   fun symbols(query: String) {
     val hits = searchSymbols(views, query, limit + 1)

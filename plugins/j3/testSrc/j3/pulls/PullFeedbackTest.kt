@@ -81,6 +81,18 @@ class PullFeedbackTest {
     assertTrue(result.comments.last().text.none { it.isISOControl() })
   }
 
+  @Test fun aLongFileNameOfPlainWordsKeepsItsCommentsAndAKeyDoesNot() {
+    val path = "docs/specs/2026-12-25-j3-every-agent-design.md"
+    val result = checkNotNull(read(response(thread.replace("src/a.kt", path))))
+    assertFalse(result.commentsPartial)
+    assertEquals(path, result.comments.first { it.path != null }.path)
+    for (name in listOf("docs/0123456789abcdef0123456789abcdef.md", "docs/ghp_secretpath0123456789abcdefgh.md")) {
+      val dropped = checkNotNull(read(response(thread.replace("src/a.kt", name))))
+      assertTrue(dropped.commentsPartial, name)
+      assertTrue(dropped.comments.none { it.path != null }, name)
+    }
+  }
+
   @Test fun advertisesPageLimitsAndPreservesFailuresWhenSpaceRunsOut() {
     val long = "more ".repeat(300)
     val checks = (List(35) { success } + failure).joinToString(",")

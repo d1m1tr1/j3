@@ -11,6 +11,7 @@ import java.nio.file.Path
 
 /** The makers' install commands (#90, Task 11a). None is run here: they are compared as texts. */
 class MakerCommandsTest {
+  private val windows = ToolsHere("windows", curl = true, shells = emptySet(), brew = false, npm = true, node = 24, powershell = true, winget = true)
   private val all = ToolsHere("mac", curl = true, shells = setOf("bash", "sh"), brew = true, npm = true, node = 24)
   private fun ways(agentId: String, tools: ToolsHere) = waysFor(agentId, tools).let { w -> w.offered.map { it.way } to w.left.associate { it.first.way to it.second } }
 
@@ -25,11 +26,15 @@ class MakerCommandsTest {
       listOf(
         listOf("claude", MakerWay.INSTALLER, "curl -fsSL https://claude.ai/install.sh | bash", "bash", null, claude),
         listOf("claude", MakerWay.HOMEBREW, "brew install --cask claude-code", null, null, claude),
+        listOf("claude", MakerWay.INSTALLER, "irm https://claude.ai/install.ps1 | iex", "iex", null, claude),
+        listOf("claude", MakerWay.WINGET, "winget install Anthropic.ClaudeCode", null, null, claude),
         listOf("claude", MakerWay.NPM, "npm install -g @anthropic-ai/claude-code@latest", null, 18, claude),
         listOf("codex", MakerWay.INSTALLER, "curl -fsSL https://chatgpt.com/codex/install.sh | sh", "sh", null, codex),
+        listOf("codex", MakerWay.INSTALLER, "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"", "iex", null, codex),
         listOf("codex", MakerWay.NPM, "npm install -g @openai/codex", null, 16, codex),
         listOf("codex", MakerWay.HOMEBREW, "brew install --cask codex", null, null, codex),
         listOf("antigravity", MakerWay.INSTALLER, "curl -fsSL https://antigravity.google/cli/install.sh | bash", "bash", null, "https://antigravity.google/docs/getting-started?tab=cli"),
+        listOf("antigravity", MakerWay.INSTALLER, "irm https://antigravity.google/cli/install.ps1 | iex", "iex", null, "https://antigravity.google/docs/getting-started?tab=cli"),
         listOf("gemini", MakerWay.NPM, "npm install -g @google/gemini-cli", null, 20, gemini),
         listOf("gemini", MakerWay.HOMEBREW, "brew install gemini-cli", null, null, gemini),
         listOf("opencode", MakerWay.INSTALLER, "curl -fsSL https://opencode.ai/v2/install | bash", "bash", null, opencode),
@@ -46,11 +51,11 @@ class MakerCommandsTest {
   @Test
   fun `no command holds sudo, a placeholder or a line break, and each address is https`() {
     val commands = MAKER_COMMANDS.values.flatten()
-    assertEquals(15, commands.size)
+    assertEquals(19, commands.size)
     for (each in commands) {
-      assertTrue(Regex("[a-zA-Z0-9 @/:.|-]+").matches(each.command), each.command)
+      assertTrue(Regex("[a-zA-Z0-9 @/:.|\"-]+").matches(each.command), each.command)
       assertTrue("sudo" !in each.command, each.command)
-      assertEquals(each.pipedTo, each.command.substringAfter(" | ", "").ifEmpty { null }, each.command)
+      assertEquals(each.pipedTo, each.command.substringAfter(" | ", "").trimEnd('"').ifEmpty { null }, each.command)
       // The page that the window names is where the script comes from, or the command downloads by a tool of its own.
       assertEquals(each.from, Regex("https://([^/ ]+)/").find(each.command)?.groupValues?.get(1).orEmpty(), each.command)
       for (address in Regex("\\w+://").findAll(each.command + " " + each.page)) assertEquals("https://", address.value)
@@ -70,8 +75,9 @@ class MakerCommandsTest {
   @Test
   fun `only Anthropic recommends a way, and it stands first`() {
     val recommended = MAKER_COMMANDS.mapValues { (_, commands) -> commands.filter { it.recommended }.map { it.way } }.filterValues { it.isNotEmpty() }
-    assertEquals(mapOf("claude" to listOf(MakerWay.INSTALLER)), recommended)
-    assertTrue(MAKER_COMMANDS.getValue("claude").first().recommended)
+    // One for Mac and Linux, one for Windows.
+    assertEquals(mapOf("claude" to listOf(MakerWay.INSTALLER, MakerWay.INSTALLER)), recommended)
+    for (tools in listOf(all, windows)) assertTrue(waysFor("claude", tools).offered.first().recommended)
   }
 
   @Test
@@ -96,14 +102,27 @@ class MakerCommandsTest {
   }
 
   @Test
-  fun `a cask is offered on a Mac only, a formula on Linux too, and nothing on Windows`() {
+  fun `a cask is offered on a Mac only, and a formula on Linux too`() {
     val linux = all.copy(system = "linux")
     assertEquals(mapOf(MakerWay.HOMEBREW to NotOffered.OtherSystem), ways("claude", linux).second)
     assertEquals(listOf(MakerWay.NPM, MakerWay.HOMEBREW), ways("gemini", linux).first)
-    for (id in MAKER_COMMANDS.keys) {
-      assertEquals(emptyList<MakerWay>(), ways(id, all.copy(system = "windows")).first)
-      assertEquals(InstallOffer.PageOnly, installOffer(id, all.copy(system = "windows")))
-    }
+    for (id in MAKER_COMMANDS.keys) assertEquals(InstallOffer.PageOnly, installOffer(id, all.copy(system = "freebsd")))
+  }
+
+  @Test
+  fun `on Windows three agents have their makers' commands for it, and the others their page`() {
+    fun commands(id: String, tools: ToolsHere = windows) = waysFor(id, tools).offered.map { it.command }
+    assertEquals(listOf("irm https://claude.ai/install.ps1 | iex", "winget install Anthropic.ClaudeCode", "npm install -g @anthropic-ai/claude-code@latest"), commands("claude"))
+    assertEquals(listOf("powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"", "npm install -g @openai/codex"), commands("codex"))
+    assertEquals(listOf("irm https://antigravity.google/cli/install.ps1 | iex"), commands("antigravity"))
+    for (id in listOf("gemini", "opencode", "copilot")) assertEquals(InstallOffer.PageOnly, installOffer(id, windows), id)
+    assertEquals(setOf("claude", "codex", "antigravity"), MAKER_COMMANDS.keys.filterTo(HashSet()) { canInstallHere(it, "windows") })
+    // What is missing there is said, and a command of the other systems is not spoken of. The other way round too.
+    val bare = windows.copy(npm = false, node = null, winget = false)
+    assertEquals(mapOf(MakerWay.WINGET to NotOffered.Missing("winget"), MakerWay.NPM to NotOffered.Missing("npm")), ways("claude", bare).second)
+    assertEquals(mapOf(MakerWay.INSTALLER to NotOffered.Missing("PowerShell")), ways("antigravity", bare.copy(powershell = false)).second)
+    assertTrue(waysFor("claude", all.copy(curl = false)).let { it.offered + it.left.map { left -> left.first } }.none { it.system == MakerSystem.WINDOWS })
+    assertEquals(setOf("2026-12-25"), MAKER_COMMANDS.values.flatten().filter { it.system == MakerSystem.WINDOWS }.map { it.readOn }.toSet())
   }
 
   @Test

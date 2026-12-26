@@ -34,8 +34,8 @@ fun rewindOffer(
   val shown = visibleItems(items)
   val at = shown.indexOfFirst { it.key == messageKey }
   val message = shown.getOrNull(at) as? TranscriptItem.UserMessage ?: return null
-  // A steered message is in the middle of a turn, and a turn goes as a whole.
-  if (message.steer) return null
+  // A steered message is in the middle of a turn, and a turn goes as a whole. One that went with others at the start takes them along.
+  if (message.steer && !message.joined) return null
   val later = shown.drop(at + 1).count { startsTurn(it) }
   val whyNot = when {
     scratch -> "Not for a thread without a project: it has no snapshots"
@@ -137,7 +137,8 @@ data class UserRowOffer(val steer: Boolean, val copy: Boolean, val edit: Boolean
 fun userRowOffer(message: TranscriptItem.UserMessage, running: Boolean, hovered: Boolean, focused: Boolean): UserRowOffer {
   val shown = hovered || focused
   // A steered message is in the middle of a turn, and a running turn is not cut: see [rewindOffer].
-  return UserRowOffer(steer = message.steer, copy = shown && message.text.isNotEmpty(), edit = shown && !message.steer && !running)
+  val steered = message.steer && !message.joined
+  return UserRowOffer(steer = steered, copy = shown && message.text.isNotEmpty(), edit = shown && !steered && !running)
 }
 
 /** An action under an agent message: copy the text, send it to a thread, and the menu [MORE]. */

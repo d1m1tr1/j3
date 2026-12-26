@@ -9,7 +9,7 @@ import j3.changes.readInside
 import j3.checkpoints.jdkFileSystem
 import j3.projects.RemovedProjects
 import j3.projects.hiddenByRemoval
-import j3.projects.safeLine
+import j3.projects.safePath
 import j3.threads.J3Thread
 import j3.threads.SelectionRef
 import j3.threads.ThreadStore
@@ -38,7 +38,7 @@ private val locationArgs = setOf("path", "view", "start_line", "end_line", "expe
 internal fun validCodePath(path: String): Boolean =
   path.length in 1..1024 && path.none { it.isISOControl() || it == '\\' || it == ':' } &&
   namesOf(path)?.none { it.equals(".git", true) } == true &&
-  safeLine(maskBearer(withoutSecrets(path, emptyList()))) == path
+  safePath(maskBearer(withoutSecrets(path, emptyList()))) == path
 
 /** Read only references sent with this turn. Neither the active editor nor the file supplies selection text. */
 private fun editorContext(thread: J3Thread, items: List<TranscriptItem>, mask: (String) -> String): JsonObject {

@@ -7,7 +7,7 @@ import j3.artifacts.artifactPages
 import j3.artifacts.artifactsOf
 import j3.artifacts.picturesOf
 import j3.checkpoints.jdkFileSystem
-import j3.projects.safeLine
+import j3.projects.safePath
 import j3.threads.J3Thread
 import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
@@ -102,7 +102,7 @@ internal fun artifactCall(
 ): JsonObject {
   fun denied() = toolResult(ARTIFACT_UNAVAILABLE, true)
   fun invalid() = toolResult("Invalid artifact arguments. Use an ID from list_artifacts and a valid range.", true)
-  fun title(row: ArtifactRow) = safeLine(maskBearer(withoutSecrets(mask(row.title), emptyList())))
+  fun title(row: ArtifactRow) = safePath(maskBearer(withoutSecrets(mask(row.title), emptyList())))
   val offset = args.number("offset", 0)?.takeIf { it >= 0 } ?: return invalid()
   val limit = args.number("limit", 4096)?.takeIf { it in 1..16384 } ?: return invalid()
   val revision = store.transcriptRevision(thread.id)
@@ -124,7 +124,7 @@ internal fun artifactCall(
             if (local != null) {
               put("id", local.id)
               put("size", local.stamp.size)
-              put("file", safeLine(mask(local.file.fileName.toString())))
+              put("file", safePath(mask(local.file.fileName.toString())))
             }
             else put("url", mask(link!!))
           }
@@ -211,7 +211,7 @@ internal fun showFileCall(
   }
   val relative = root.relativize(file)
   val relativeText = relative.joinToString("/")
-  if (safeLine(maskSecrets(maskBearer(withoutSecrets(mask(relativeText), emptyList())))) != relativeText) {
+  if (safePath(maskSecrets(maskBearer(withoutSecrets(mask(relativeText), emptyList())))) != relativeText) {
     return toolResult("Take out what looks like a secret from the file path.", true)
   }
   if (hasSymlinkAlong(root, relative)) {
@@ -233,7 +233,7 @@ internal fun showFileCall(
   }
   val stableId = "file-" + key("$root\u0000$relativeText\u0000${stamp.revision}")
   val opensAsText = kind == "page" && !browserOn()
-  val title = safeLine(maskBearer(withoutSecrets(mask(rawTitle ?: file.fileName.toString()), emptyList())))
+  val title = safePath(maskBearer(withoutSecrets(mask(rawTitle ?: file.fileName.toString()), emptyList())))
   val lock = showFileLocks.computeIfAbsent(thread.id) { Any() }
   synchronized(lock) {
     val items = visibleItems(store.peekTranscriptOrNull(thread.id) ?: return denied())
@@ -243,7 +243,7 @@ internal fun showFileCall(
       if (!valid()) return denied()
       return toolResult(buildJsonObject {
         put("id", existing.artifactId ?: stableId)
-        put("path", safeLine(mask(relativeText)))
+        put("path", safePath(mask(relativeText)))
         put("kind", kind)
         if (opensAsText) put("opens_as", "text")
         put("message", "Offered the file in chat. The user can open it.")
@@ -262,7 +262,7 @@ internal fun showFileCall(
   }
   return toolResult(buildJsonObject {
     put("id", stableId)
-    put("path", safeLine(mask(relativeText)))
+    put("path", safePath(mask(relativeText)))
     put("kind", kind)
     if (opensAsText) put("opens_as", "text")
     put("message", "Offered the file in chat. The user can open it.")

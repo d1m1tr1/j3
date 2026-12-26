@@ -340,7 +340,7 @@ class AskReviewerTest {
 
   @Test
   fun `a message of the user in the review makes it theirs, and it stays open`() = rig { r ->
-    r.store.update(r.id) { it.copy(autoContinueCount = 3) }
+    r.store.update(r.id) { it.copy(autoContinueCount = j3.threads.AUTO_CONTINUE_LIMIT) }
     val answer = r.ask() as OpinionAnswer.Asked
     r.await("the result waits for Continue") { r.results().isNotEmpty() }
     delay(200)
@@ -675,19 +675,20 @@ class AskReviewerTest {
   }
 
   @Test
-  fun `a wait and two reviews are the three turns, and what ends after them waits for Continue`() = rig { r ->
+  fun `a wait and two reviews are the last three turns, and what ends after them waits for Continue`() = rig { r ->
     fun waitEnds(id: String) {
       r.store.note(r.id) { it.copy(waits = it.waits + ThreadWait(id, WaitKind.RUN, "7", "acme/shop", "x", System.currentTimeMillis(), System.currentTimeMillis() + 60_000, name = "release.yml")) }
       pollWaitsOnce(r.store, { _, _, _, _ -> WaitProbe.Completed(WaitOutcome.PASSED) }, System.currentTimeMillis())
       r.session(r.id)!!.drainDurableMessages()
     }
+    r.store.update(r.id) { it.copy(autoContinueCount = j3.threads.AUTO_CONTINUE_LIMIT - 3) }
     r.ask()
     r.given(1)
     waitEnds("w1")
     r.given(2)
     r.ask()
     r.given(3)
-    assertEquals(3, r.thread().autoContinueCount)
+    assertEquals(j3.threads.AUTO_CONTINUE_LIMIT, r.thread().autoContinueCount)
     assertEquals(null, j3.ui.chat.ContinueStripState.from(r.thread()), "nothing waits")
     waitEnds("w2")
     assertEquals("release.yml passed · press Continue", waitRowWords(r.thread()))

@@ -58,7 +58,7 @@ class ToolServerTest {
   private val host = object : TalkHost {
     override fun facts(id: String) = threads.firstOrNull { it.id == id }
     override fun all() = threads
-    override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?): String {
+    override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?, replaces: String?): String {
       sent += Triple(from.id, to.id, text)
       return "Delivered to \"${to.title}\"."
     }
@@ -1392,7 +1392,7 @@ class ToolServerTest {
     val waiting = java.util.concurrent.CountDownLatch(1)
     val stopped = java.util.concurrent.CompletableFuture<Boolean>()
     val slow = object : TalkHost by host {
-      override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?): String {
+      override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?, replaces: String?): String {
         waiting.countDown()
         try {
           Thread.sleep(30_000)
@@ -1474,7 +1474,7 @@ class ToolServerTest {
     val entered = java.util.concurrent.CountDownLatch(1)
     val ended = java.util.concurrent.atomic.AtomicBoolean()
     val stubborn = object : TalkHost by host {
-      override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?): String {
+      override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?, replaces: String?): String {
         entered.countDown()
         // A host that does not give up when interrupted: the close waits for it, for a while.
         val until = System.nanoTime() + 500_000_000L
@@ -1503,7 +1503,7 @@ class ToolServerTest {
     val reached = CopyOnWriteArrayList<String>()
     override fun facts(id: String) = threads.firstOrNull { it.id == id }
     override fun all() = threads
-    override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?) = "sent".also { reached += "send ${to.id}" }
+    override fun send(from: ThreadFacts, to: ThreadFacts, text: String, generation: Long?, replaces: String?) = "sent".also { reached += "send ${to.id}" }
     override fun read(of: ThreadFacts, last: Int) = "read".also { reached += "read ${of.id}" }
     override fun tools(self: ThreadFacts) = listed
     override fun start(from: ThreadFacts, ask: StartAsk, generation: Long?) = "Started \"${ask.title}\" (id t-1).".also { reached += "start ${from.id} ${ask.text} $generation" }

@@ -31,6 +31,7 @@ internal fun queueHead(hold: QueueHold?, reason: String?, forOther: Map<String, 
     null -> QueueHead(QueueStatus.PLAIN)
     QueueHold.AFTER_TURN -> QueueHead(QueueStatus.AFTER_TURN)
     QueueHold.AGENT_TAKES_NONE -> QueueHead(QueueStatus.AFTER_TURN, chatWord("queue.hold.agent"))
+    QueueHold.AFTER_ANSWER -> QueueHead(QueueStatus.PLAIN, chatWord("queue.hold.answer"))
     QueueHold.STOPPED -> QueueHead(QueueStatus.PAUSED, chatWord("queue.hold.stopped"))
     QueueHold.FAILED -> QueueHead(QueueStatus.PAUSED, chatWord("queue.hold.failed"))
     QueueHold.WAITS -> QueueHead(QueueStatus.PAUSED, chatWord("queue.hold.waits"))

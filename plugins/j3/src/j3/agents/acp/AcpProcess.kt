@@ -361,6 +361,15 @@ class ProcessAgentConnection(
 
   override fun askForSuggestions(wanted: () -> Boolean) { suggests = wanted }
 
+  @Volatile private var secondPrompts: (() -> Boolean)? = null
+
+  override fun takeSecondPrompts(wanted: () -> Boolean) { secondPrompts = wanted }
+
+  /** For tests: the time after which a second prompt is not known to be taken. */
+  internal var secondPromptMs: Long
+    get() = delegate!!.secondPromptMs
+    set(value) { delegate!!.secondPromptMs = value }
+
   override val asksSuggestions: Boolean get() = delegate?.asksSuggestions == true
 
   /** Of the started agent. Empty for a connection that was not started when this is collected. */
@@ -500,6 +509,7 @@ class ProcessAgentConnection(
     }
     if (codex) connection.enableCodexBackground()
     suggests?.let(connection::askForSuggestions)
+    secondPrompts?.let(connection::takeSecondPrompts)
     delegate = connection
     // A close that came before the delegate was set did not close it.
     if (closed) {

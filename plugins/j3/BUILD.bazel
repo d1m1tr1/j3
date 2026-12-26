@@ -111,6 +111,7 @@ jvm_library(
         "//libraries/jsvg",
         "//libraries/commons/logging",
         "//plugins/textmate",
+        "//platform/credential-store",
         "@lib//:j3-pdfbox",
     ],
 )
