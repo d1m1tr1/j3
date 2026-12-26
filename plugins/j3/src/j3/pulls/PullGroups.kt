@@ -35,7 +35,7 @@ internal fun pullRepositories(folder: String, scan: List<Repo>?, projectSlug: ()
   val self = repos.firstOrNull { it.root == folder }
   if (self != null) return if (repos.first() == self) repos else listOf(self) + (repos - self)
   val git = Path.of(folder, ".git")
-  if (Files.isSymbolicLink(git)) return repos
+  if (j3.disk.isLink(git)) return repos
   if (!Files.exists(git, LinkOption.NOFOLLOW_LINKS) && projectSlug() == null) return repos
   return listOf(Repo(folder, folder, j3.repos.folderName(folder), RepoKind.SELF)) + repos
 }

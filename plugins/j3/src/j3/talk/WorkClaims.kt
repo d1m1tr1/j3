@@ -49,7 +49,7 @@ internal fun workRequest(name: String, args: JsonObject, root: Path, mask: (Stri
         for (part in value.split('/')) {
           if (part.isBlank() || part == "." || part == ".." || part.equals(".git", true)) return null
           file = file.resolve(part)
-          if (Files.isSymbolicLink(file)) return null
+          if (j3.disk.isLink(file)) return null
         }
       }
       targets += WorkTarget(value, resource)

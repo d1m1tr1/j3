@@ -32,7 +32,7 @@ internal fun addToGit(repository: String, path: String, folder: Boolean, max: In
   if (top != given) return couldNot
   // Each folder on the way is a folder and no link: git would add what lies behind it.
   val at = placed(top, path.trimEnd('/')) ?: return AddEnd.Refused("$name is behind a link now, so j3 does not add it.")
-  if (java.nio.file.Files.isSymbolicLink(at) && folder) return AddEnd.Refused("$name is behind a link now, so j3 does not add it.")
+  if (j3.disk.isLink(at) && folder) return AddEnd.Refused("$name is behind a link now, so j3 does not add it.")
   val dir = top.toString()
   val env = environment + mapOf("GIT_LITERAL_PATHSPECS" to "1") + (top.parent?.let { mapOf("GIT_CEILING_DIRECTORIES" to it.toString()) } ?: emptyMap())
   return try {

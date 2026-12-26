@@ -63,7 +63,7 @@ private fun diskRevision(root: Path, path: String): String? {
   var file = root
   for (part in path.split('/')) {
     file = file.resolve(part)
-    if (Files.isSymbolicLink(file)) return null
+    if (j3.disk.isLink(file)) return null
     if (Files.notExists(file, NOFOLLOW_LINKS)) return "missing"
   }
   return artifactStamp(root, file)?.revision
@@ -103,7 +103,7 @@ internal fun turnDiff(
     namesOf(path)?.none { it.equals(".git", true) } == true && safePath(maskSecrets(withoutSecrets(mask(path), emptyList()))) == path
   if (path != null && !safe(path)) return invalid()
   val root = jdkFileSystem().getPath(thread.workDir)
-  if (!root.isAbsolute || root != root.normalize() || !Files.isDirectory(root, NOFOLLOW_LINKS)) return unavailable()
+  if (!root.isAbsolute || root != root.normalize() || !j3.disk.isRealFolder(root)) return unavailable()
   val snapshots = Checkpoints(thread.id, root)
   val range = interval(items, turn, snapshots.list()) ?: return unavailable()
   val base = range.before

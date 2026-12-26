@@ -138,7 +138,7 @@ fun copyToWorktree(
   // Both folders as they really are, once: every step below starts from these and passes no link.
   val from = try { project.toRealPath() } catch (_: IOException) { return CopyResult(refused = paths.distinct().map { it to NOT_COPIED }) }
   val to = try { worktree.toRealPath() } catch (_: IOException) { return CopyResult(refused = paths.distinct().map { it to NOT_COPIED }) }
-  if (!Files.isDirectory(from, LinkOption.NOFOLLOW_LINKS) || !Files.isDirectory(to, LinkOption.NOFOLLOW_LINKS) || from == to) {
+  if (!j3.disk.isRealFolder(from) || !j3.disk.isRealFolder(to) || from == to) {
     return CopyResult(refused = paths.distinct().map { it to NOT_COPIED })
   }
   // Which folders these are, as the disk knows them: a folder or a link put under one of the names later is another.

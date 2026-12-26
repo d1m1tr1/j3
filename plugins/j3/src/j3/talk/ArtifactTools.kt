@@ -169,10 +169,10 @@ private fun currentTurnNotices(items: List<TranscriptItem>): List<TranscriptItem
 
 private fun hasSymlinkAlong(root: Path, relative: Path): Boolean {
   var current = root
-  if (Files.isSymbolicLink(current)) return true
+  if (j3.disk.isLink(current)) return true
   for (part in relative) {
     current = current.resolve(part)
-    if (Files.isSymbolicLink(current)) return true
+    if (j3.disk.isLink(current)) return true
   }
   return false
 }

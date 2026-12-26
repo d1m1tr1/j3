@@ -36,7 +36,7 @@ internal fun runHead(folder: String, command: String): String? {
   var current = root
   for (part in root.relativize(path.normalize())) {
     current = current.resolve(part)
-    if (Files.isSymbolicLink(current)) return null
+    if (j3.disk.isLink(current)) return null
   }
   if (!Files.isDirectory(current) || !current.toRealPath().startsWith(root.toRealPath())) return null
   return ChangesReader().head(current.toString())

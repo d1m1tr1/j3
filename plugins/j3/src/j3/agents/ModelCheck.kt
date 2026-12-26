@@ -283,7 +283,7 @@ class ModelChecks(
   /** [place] as a folder of its own, made when it is not there; null when something else stands there, a link too. */
   private fun ready(place: Path): Path? = try {
     if (!Files.exists(place, LinkOption.NOFOLLOW_LINKS)) Files.createDirectories(place)
-    place.takeIf { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
+    place.takeIf { j3.disk.isRealFolder(it) }
   }
   catch (_: Exception) {
     null
