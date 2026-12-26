@@ -122,7 +122,7 @@ class AgentUpdateTranslatorTest {
         val cancel: () -> Unit = { cancelled = true }
         cancel
       },
-      emitAsync = { asyncEvents += it },
+      emitAsync = { asyncEvents += it; true },
     )
     val tr = AntigravityAgentTranslator()
 
@@ -158,6 +158,7 @@ class AgentUpdateTranslatorTest {
     assertFalse(other.filterIsInstance<AgentEvent.ToolCallUpdated>().any { it.id == "call_bg_1" && it.background != null })
 
     // 500ms later, even with NO other update arriving, the scheduled timer promotes call_bg_1 via emitAsync!
+    assertEquals(500L, scheduled.last().first, "scheduled delay must match WaitMsBeforeAsync")
     now = 81_300L
     scheduled.last().second.invoke()
     val bgUpdate = asyncEvents.filterIsInstance<AgentEvent.ToolCallUpdated>().single { it.id == "call_bg_1" }
@@ -185,6 +186,95 @@ class AgentUpdateTranslatorTest {
     scheduled.last().second.invoke()
     val endEvents = tr.onPromptResponse(json("""{"stopReason":"end_turn"}"""), final = true, cancelled = false, ctx = ctx)
     assertTrue(endEvents.contains(AgentEvent.BackgroundEnded("call_bg_2", BackgroundState.GONE)), "$endEvents")
+  }
+
+  @Test
+  fun `A2 and A8 - repeated IN_PROGRESS does not reset timer, unconfirmed call never promotes, and promotion strictly precedes BackgroundEnded`() {
+    var now = 1_000L
+    val scheduled = ArrayList<Pair<Long, () -> Unit>>()
+    val orderedEvents = java.util.concurrent.CopyOnWriteArrayList<AgentEvent>()
+    val ctx = TranslatorContext(
+      nowMs = { now },
+      schedule = { delayMs, action ->
+        var cancelled = false
+        scheduled += delayMs to { if (!cancelled) action() }
+        val cancel: () -> Unit = { cancelled = true }
+        cancel
+      },
+      emitAsync = { orderedEvents += it; true },
+    )
+    val tr = AntigravityAgentTranslator()
+
+    // 1. Call with status = null (unconfirmed execution) must NEVER promote in fallback even after WaitMsBeforeAsync!
+    val unconfirmedIn = json("""{"CommandLine":"sleep 5","WaitMsBeforeAsync":500,"toolSummary":"Unconfirmed"}""")
+    tr.map(SessionUpdate.ToolCall(ToolCallId("call_unconf"), title = "sleep 5", kind = ToolKind.EXECUTE, status = null, rawInput = unconfirmedIn), ctx)
+    assertTrue(scheduled.isEmpty(), "unconfirmed command must not schedule timer")
+    now = 2_000L
+    val otherAfter = tr.map(SessionUpdate.ToolCall(ToolCallId("call_x"), title = "read_file", kind = ToolKind.READ, status = ToolCallStatus.IN_PROGRESS), ctx)
+    assertFalse(otherAfter.any { it is AgentEvent.ToolCallUpdated && it.id == "call_unconf" && it.background != null }, "unconfirmed command must not promote in fallback: $otherAfter")
+
+    // 2. Repeated IN_PROGRESS updates every 300ms must NOT reset runningSinceMs or restart the 500ms timer!
+    now = 10_000L
+    val progIn = json("""{"CommandLine":"long-build","WaitMsBeforeAsync":500,"toolSummary":"Build"}""")
+    tr.map(SessionUpdate.ToolCall(ToolCallId("call_prog"), title = "long-build", kind = ToolKind.EXECUTE, status = ToolCallStatus.IN_PROGRESS, rawInput = progIn), ctx)
+    assertEquals(1, scheduled.size)
+    assertEquals(500L, scheduled[0].first)
+    now = 10_300L
+    tr.map(SessionUpdate.ToolCallUpdate(ToolCallId("call_prog"), status = ToolCallStatus.IN_PROGRESS, rawInput = progIn), ctx)
+    assertEquals(1, scheduled.size, "repeated IN_PROGRESS must not restart timer")
+    now = 10_600L
+    // At t=10_600 (600ms since first IN_PROGRESS, only 300ms since second IN_PROGRESS), fallback sees 600 >= 500 and promotes!
+    val promotedOnElapsed = tr.map(SessionUpdate.ToolCall(ToolCallId("call_y"), title = "read_file", kind = ToolKind.READ, status = ToolCallStatus.IN_PROGRESS), ctx)
+    assertTrue(
+      promotedOnElapsed.any { it is AgentEvent.ToolCallUpdated && it.id == "call_prog" && it.background != null },
+      "command must promote 500ms after FIRST IN_PROGRESS despite repeated progress updates: $promotedOnElapsed",
+    )
+
+    // 3. Promotion and concurrent completion: emitAsync runs while completion waits, so promotion ALWAYS precedes BackgroundEnded!
+    tr.onTurnStart()
+    scheduled.clear()
+    orderedEvents.clear()
+    val inEmit = java.util.concurrent.CountDownLatch(1)
+    val releaseEmit = java.util.concurrent.CountDownLatch(1)
+    val raceCtx = TranslatorContext(
+      nowMs = { now },
+      schedule = { delayMs, action ->
+        var cancelled = false
+        scheduled += delayMs to { if (!cancelled) action() }
+        val cancel: () -> Unit = { cancelled = true }
+        cancel
+      },
+      emitAsync = { ev ->
+        inEmit.countDown()
+        releaseEmit.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        orderedEvents += ev
+        true
+      },
+    )
+    now = 20_000L
+    val raceIn = json("""{"CommandLine":"race-cmd","WaitMsBeforeAsync":500,"toolSummary":"Race"}""")
+    tr.map(SessionUpdate.ToolCall(ToolCallId("call_race"), title = "race-cmd", kind = ToolKind.EXECUTE, status = ToolCallStatus.IN_PROGRESS, rawInput = raceIn), raceCtx)
+    val timerThread = Thread { scheduled.single().second.invoke() }
+    timerThread.start()
+    assertTrue(inEmit.await(2, java.util.concurrent.TimeUnit.SECONDS))
+    val finishThread = Thread {
+      val fin = tr.map(
+        SessionUpdate.ToolCallUpdate(
+          ToolCallId("call_race"), status = ToolCallStatus.COMPLETED, rawInput = raceIn,
+          rawOutput = json("""{"exit_code":0}"""),
+        ),
+        raceCtx,
+      )
+      orderedEvents.addAll(fin)
+    }
+    finishThread.start()
+    Thread.sleep(60)
+    releaseEmit.countDown()
+    timerThread.join(2_000)
+    finishThread.join(2_000)
+    val promoIdx = orderedEvents.indexOfFirst { it is AgentEvent.ToolCallUpdated && it.id == "call_race" && it.background != null }
+    val endIdx = orderedEvents.indexOfFirst { it is AgentEvent.BackgroundEnded && it.taskId == "call_race" }
+    assertTrue(promoIdx >= 0 && endIdx > promoIdx, "promotion ($promoIdx) must strictly precede BackgroundEnded ($endIdx): $orderedEvents")
   }
 
   @Test

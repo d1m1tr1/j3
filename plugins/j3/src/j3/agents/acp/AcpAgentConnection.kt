@@ -630,21 +630,29 @@ class AcpAgentConnection(
   /** The raw JSON result of the last prompt response that closed the open turn. Written with [turnLock] held. */
   private var lastPromptResult: JsonObject? = null
 
+  /** Volatile mirror of [turn] so scheduled promotions bind to their originating turn without acquiring [turnLock] inside translator locks. */
+  @Volatile private var currentTurnSink: SendChannel<AgentEvent>? = null
+
   private val translatorContext: TranslatorContext by lazy {
     TranslatorContext(
       modeAnnounced = ::modeAnnounced,
       commands = ::commands,
       schedule = { delayMs, action ->
+        val expectedSink = currentTurnSink
         val job = scope.launch {
           kotlinx.coroutines.delay(delayMs)
-          action()
+          if (expectedSink != null && currentTurnSink === expectedSink) action()
         }
         val cancel: () -> Unit = { job.cancel() }
         cancel
       },
       emitAsync = { ev ->
-        val sink = synchronized(turnLock) { turn }
-        if (sink != null && sink.trySend(ev).isSuccess) noteToolCall(ev)
+        val sink = currentTurnSink
+        if (sink != null && sink.trySend(ev).isSuccess) {
+          noteToolCall(ev)
+          true
+        }
+        else false
       },
     )
   }
@@ -1528,6 +1536,7 @@ class AcpAgentConnection(
       planReviews.clear()
       turnCancelled = false
       turn = this
+      currentTurnSink = this
     }
     try {
       commandsOrder.withLock { commandsOutsideTurn.getAndSet(null)?.let { send(it) } }
@@ -1570,6 +1579,7 @@ class AcpAgentConnection(
         codex?.abortPending()
         openPrompts.over()
         turn = null
+        currentTurnSink = null
       }
     }
   }

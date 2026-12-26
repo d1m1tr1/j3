@@ -33,8 +33,8 @@ internal data class TranslatorContext(
   val commands: (SessionUpdate.AvailableCommandsUpdate) -> AgentEvent.CommandsAvailable = { AgentEvent.CommandsAvailable(emptyList()) },
   /** Schedules [action] after [delayMs] and returns a cancel function. Used for elapsed-time background command promotion. */
   val schedule: (delayMs: Long, action: () -> Unit) -> (() -> Unit) = { _, _ -> {} },
-  /** Emits an asynchronous event into the active turn (e.g. when a command's `WaitMsBeforeAsync` timer fires). */
-  val emitAsync: (AgentEvent) -> Unit = {},
+  /** Emits an asynchronous event into the active turn; returns true iff the event was accepted into that turn's queue. */
+  val emitAsync: (AgentEvent) -> Boolean = { true },
 )
 
 /**
@@ -230,21 +230,24 @@ internal class CodexAgentTranslator : ClaudeAgentTranslator() {
  */
 internal class AntigravityAgentTranslator : BaseAgentTranslator() {
   private class TrackedCommand(
-    var runningSinceMs: Long,
+    var runningSinceMs: Long?,
     val waitMs: Long,
     var waitingPermission: Boolean,
     var promoted: Boolean = false,
     var cancelTimer: (() -> Unit)? = null,
+    val turnEpoch: Long,
   )
 
   private val swallowedStepCalls = HashSet<String>()
   private val trackedCommands = LinkedHashMap<String, TrackedCommand>()
   private val subagentCalls = HashSet<String>()
   private val runningSubagents = LinkedHashSet<String>()
+  private var turnEpoch = 0L
 
   @Synchronized
   override fun onTurnStart() {
     super.onTurnStart()
+    turnEpoch++
     cancelAllTimers()
     swallowedStepCalls.clear()
     trackedCommands.clear()
@@ -292,6 +295,7 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
   override fun onPromptResponse(result: JsonObject?, final: Boolean, cancelled: Boolean, ctx: TranslatorContext): List<AgentEvent> {
     val base = super.onPromptResponse(result, final, cancelled, ctx)
     if (!final) return base
+    turnEpoch++
     cancelAllTimers()
     val out = ArrayList<AgentEvent>(base)
     val subState = if (cancelled) BackgroundState.STOPPED else BackgroundState.FINISHED
@@ -307,17 +311,19 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
   private fun schedulePromotion(id: String, cmd: TrackedCommand, ctx: TranslatorContext) {
     cmd.cancelTimer?.invoke()
     cmd.cancelTimer = ctx.schedule(cmd.waitMs) {
-      val event = synchronized(this@AntigravityAgentTranslator) {
-        val active = trackedCommands[id] ?: return@synchronized null
-        if (active !== cmd || active.promoted || active.waitingPermission) return@synchronized null
-        active.promoted = true
-        active.cancelTimer = null
-        AgentEvent.ToolCallUpdated(
+      synchronized(this@AntigravityAgentTranslator) {
+        val active = trackedCommands[id] ?: return@synchronized
+        if (active !== cmd || active.turnEpoch != turnEpoch || active.promoted || active.waitingPermission) return@synchronized
+        val event = AgentEvent.ToolCallUpdated(
           id, status = null, title = null, output = null, diff = null,
           backgroundAsked = true, background = BackgroundStart(id, "", BackgroundKind.COMMAND),
         )
+        // Enqueue promotion under the translator lock so a concurrent completion cannot emit BackgroundEnded first.
+        if (ctx.emitAsync(event)) {
+          active.promoted = true
+          active.cancelTimer = null
+        }
       }
-      if (event != null) ctx.emitAsync(event)
     }
   }
 
@@ -369,9 +375,15 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
     val waitMs = waitMsBeforeAsync(update.rawInput)
     if (waitMs != null && commandOf(update.rawInput) != null) {
       val waitingPerm = update.status == ToolCallStatus.PENDING
-      val cmd = TrackedCommand(runningSinceMs = now, waitMs = waitMs, waitingPermission = waitingPerm)
+      val startedRunning = update.status == ToolCallStatus.IN_PROGRESS
+      val cmd = TrackedCommand(
+        runningSinceMs = if (startedRunning) now else null,
+        waitMs = waitMs,
+        waitingPermission = waitingPerm,
+        turnEpoch = turnEpoch,
+      )
       trackedCommands[id] = cmd
-      if (!waitingPerm && update.status == ToolCallStatus.IN_PROGRESS) schedulePromotion(id, cmd, ctx)
+      if (startedRunning) schedulePromotion(id, cmd, ctx)
     }
     val started = AgentEvent.ToolCallStarted(
       id, update.title, update.kind?.name?.lowercase() ?: "other", paths(update.locations, update.content),
@@ -412,13 +424,17 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
       when (update.status) {
         ToolCallStatus.PENDING -> {
           tracked.waitingPermission = true
+          tracked.runningSinceMs = null
           tracked.cancelTimer?.invoke()
           tracked.cancelTimer = null
         }
         ToolCallStatus.IN_PROGRESS -> {
           tracked.waitingPermission = false
-          tracked.runningSinceMs = now
-          if (!tracked.promoted) schedulePromotion(id, tracked, ctx)
+          // Start the promotion timer once, on the first IN_PROGRESS; repeated progress updates must not reset it.
+          if (tracked.runningSinceMs == null) {
+            tracked.runningSinceMs = now
+            if (!tracked.promoted) schedulePromotion(id, tracked, ctx)
+          }
         }
         ToolCallStatus.COMPLETED, ToolCallStatus.FAILED -> {
           tracked.cancelTimer?.invoke()
@@ -435,7 +451,7 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
     return listOf(base)
   }
 
-  /** Fallback check on incoming updates: promotes ONLY when `now - runningSinceMs >= waitMs` (never early). */
+  /** Fallback check on incoming updates: promotes ONLY when confirmed running and `now - runningSinceMs >= waitMs`. */
   private fun promoteElapsedCommands(update: SessionUpdate, now: Long): List<AgentEvent> {
     if (trackedCommands.isEmpty()) return emptyList()
     val currentId = when (update) {
@@ -446,9 +462,10 @@ internal class AntigravityAgentTranslator : BaseAgentTranslator() {
     val promoted = ArrayList<AgentEvent>()
     for ((id, cmd) in trackedCommands) {
       if (cmd.promoted || cmd.waitingPermission) continue
+      val since = cmd.runningSinceMs ?: continue
       if (id == currentId && update is SessionUpdate.ToolCallUpdate &&
           (update.status == ToolCallStatus.COMPLETED || update.status == ToolCallStatus.FAILED)) continue
-      if (now - cmd.runningSinceMs >= cmd.waitMs) {
+      if (now - since >= cmd.waitMs) {
         cmd.promoted = true
         cmd.cancelTimer?.invoke()
         cmd.cancelTimer = null
