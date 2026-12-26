@@ -40,10 +40,15 @@ class ThreadSessionLinesTest {
       val f = fixture(background, home, repository = true)
       f.session.send("pwd")
       f.awaitLines(0 to 0)
-      // What an agent would do in its turn: Replay writes no files, so the test does.
+      // What an agent would do in its turn: Replay writes no files, so the test does, while the turn waits for an answer.
+      // Between two turns the files would be of neither, once the snapshot after the first is taken.
+      val turn = background.launch { f.session.send("showcase") }
+      withTimeout(10_000) { while (f.store.get(f.id)!!.state != j3.threads.ThreadState.WAITING) delay(10) }
       Files.writeString(f.project.resolve("README.md"), "hello again\nand more\n")
       Files.writeString(f.project.resolve("notes.txt"), "one\ntwo\nthree\n")
-      f.session.send("pwd")
+      val asked = f.store.transcript(f.id).filterIsInstance<j3.threads.TranscriptItem.Permission>().single { !it.resolved }
+      f.session.answer(asked.key, asked.choices.first { !it.allows }.id, asked.revision)
+      turn.join()
       val updatedAt = f.store.get(f.id)!!.updatedAt
       f.awaitLines(5 to 1)
       // On disk too.
