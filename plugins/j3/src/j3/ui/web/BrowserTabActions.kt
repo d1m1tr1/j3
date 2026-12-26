@@ -152,7 +152,9 @@ internal class EditorTabsAddAction : DumbAwareAction() {
         TabsAddKind.THREAD -> Triple(browserWord("tabs.add.thread"), BrowserIcons.of("thread"), "j3.NewThread")
         TabsAddKind.BROWSER -> Triple(browserWord("tabs.add.browser"), WebTabIcon(works = false), "j3.NewBrowserTab")
       }
-      group.add(object : DumbAwareAction(text, null, icon) {
+      group.add(object : DumbAwareAction(text, null, icon), j3.ui.RowIcon {
+        override val rowIcon: javax.swing.Icon = icon
+
         init {
           manager.getAction(actionId)?.let { copyShortcutFrom(it) }
         }

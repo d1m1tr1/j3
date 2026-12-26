@@ -127,6 +127,10 @@ internal class DevCommands : ProjectActivity {
           LOG.info("j3 dev page-size-trial: " + pageSizeTrial(project, ::rememberDevThread))
           return@watched
         }
+        if (command == "links-tabs-trial") {
+          LOG.info("j3 dev links-tabs-trial: " + linksTabsTrial(project, ::rememberDevThread))
+          return@watched
+        }
         // `browser-hand [part…]`: one line for each part, and the count of those that failed at the end.
         if (command.substringBefore(' ') == "browser-hand") {
           val parts = command.split(' ').drop(1).filter { it.isNotEmpty() }
