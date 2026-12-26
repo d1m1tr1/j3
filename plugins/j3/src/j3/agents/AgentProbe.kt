@@ -17,7 +17,6 @@ import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
-import kotlin.io.path.deleteRecursively
 
 /**
  * What is known of an agent on this machine. [signedIn] is null when it was not found out. [detail] says what was
@@ -148,8 +147,7 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       j3.settings.CliInfo(path, version, program.located, updates, program = program)
     }
     finally {
-      @OptIn(kotlin.io.path.ExperimentalPathApi::class)
-      try { folder.deleteRecursively() } catch (_: Exception) {}
+      try { j3.disk.deleteWhole(folder) } catch (_: Exception) {}
     }
   }
 
@@ -172,8 +170,7 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       printed(listOf(path, "--version"), env, folder, limitMs, CLI_OUTPUT_READ, withErrors = false)?.let { j3.settings.versionIn(it) }
     }
     finally {
-      @OptIn(kotlin.io.path.ExperimentalPathApi::class)
-      try { folder.deleteRecursively() } catch (_: Exception) {}
+      try { j3.disk.deleteWhole(folder) } catch (_: Exception) {}
     }
   }
 
@@ -206,8 +203,7 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       printed(listOf(path) + args, env, folder, limitMs, HELP_READ, withErrors = false, whole = whole)
     }
     finally {
-      @OptIn(kotlin.io.path.ExperimentalPathApi::class)
-      try { folder.deleteRecursively() } catch (_: Exception) {}
+      try { j3.disk.deleteWhole(folder) } catch (_: Exception) {}
     }
   }
 
@@ -223,8 +219,7 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       printed(helpArgv(command), env, folder, limitMs, HELP_READ, withErrors = true)
     }
     finally {
-      @OptIn(kotlin.io.path.ExperimentalPathApi::class)
-      try { folder.deleteRecursively() } catch (_: Exception) {}
+      try { j3.disk.deleteWhole(folder) } catch (_: Exception) {}
     }
   }
 
@@ -366,8 +361,7 @@ class AgentProbe(private val limitMs: Long = 20_000) {
       }
     }
     finally {
-      @OptIn(kotlin.io.path.ExperimentalPathApi::class)
-      try { folder.deleteRecursively() } catch (_: Exception) {}
+      try { j3.disk.deleteWhole(folder) } catch (_: Exception) {}
     }
     trackEnd(CompletableFuture.completedFuture(end))
     currentCoroutineContext().ensureActive()
@@ -403,8 +397,7 @@ class AgentProbe(private val limitMs: Long = 20_000) {
     }
     finally {
       // With what the program left in it. A link in it is removed, not followed.
-      @OptIn(kotlin.io.path.ExperimentalPathApi::class)
-      try { folder.deleteRecursively() } catch (_: Exception) {}
+      try { j3.disk.deleteWhole(folder) } catch (_: Exception) {}
     }
   }
 

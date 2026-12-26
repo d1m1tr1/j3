@@ -160,6 +160,8 @@ internal fun ownPath(given: Path): Path {
   catch (_: java.nio.file.InvalidPathException) {
     return whole
   }
+  // The JDK has no key on Windows, and j3's own is asked by the text, which is what is in doubt here.
+  if (j3.agents.ON_WINDOWS) return if (runCatching { whole.toRealPath().toString() == made.toRealPath().toString() }.getOrDefault(false)) made else whole
   val key = keyOf(whole)
   return if (key != null && key == keyOf(made)) made else whole
 }

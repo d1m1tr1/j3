@@ -20,8 +20,6 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.UUID
-import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.deleteRecursively
 import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
 import kotlin.io.path.listDirectoryEntries
@@ -1312,7 +1310,7 @@ open class ThreadStore(
         val mark = folder.resolve(DELETED)
         // A folder that is a link leads to another place: the mark would be made there, and the move would take
         // the link and leave that place marked as deleted.
-        if (Files.isSymbolicLink(folder)) throw java.io.IOException("The thread was not deleted: its folder is a link to another place.")
+        if (j3.disk.isLink(folder)) throw java.io.IOException("The thread was not deleted: its folder is a link to another place.")
         val marked = makeMark(mark)
         try {
           moveFolder(folder, to)
@@ -1378,8 +1376,7 @@ open class ThreadStore(
    * a deletion gives. Nothing else that lies there is touched. On a thread of its own: it can take long.
    */
   private fun emptyTrash() {
-    val none = java.nio.file.LinkOption.NOFOLLOW_LINKS
-    if (!Files.isDirectory(trash, none)) return
+    if (!j3.disk.isRealFolder(trash)) return
     val sweep = Thread({ removeTrashed() }, "j3-trash")
     sweep.isDaemon = true
     sweep.start()
@@ -1389,7 +1386,7 @@ open class ThreadStore(
     val none = java.nio.file.LinkOption.NOFOLLOW_LINKS
     try {
       for (entry in trash.listDirectoryEntries()) {
-        if (!TRASHED_NAME.matches(entry.fileName.toString()) || !Files.isDirectory(entry, none) || !Files.isRegularFile(entry.resolve(DELETED), none)) continue
+        if (!TRASHED_NAME.matches(entry.fileName.toString()) || !j3.disk.isRealFolder(entry) || !Files.isRegularFile(entry.resolve(DELETED), none)) continue
         try { removeFolder(entry) } catch (_: Exception) {}
       }
     }
@@ -1409,7 +1406,7 @@ open class ThreadStore(
       refused += root.fileName.toString()
       return emptyList()
     }
-    return entries.filter { Files.isDirectory(it, java.nio.file.LinkOption.NOFOLLOW_LINKS) }.mapNotNull { read(it.fileName.toString(), refused) }
+    return entries.filter { j3.disk.isRealFolder(it) }.mapNotNull { read(it.fileName.toString(), refused) }
   }
 
   /** [thread] with its folders in the form of [j3.pathForm]: a record of an older j3 on Windows, and a caller, can have another. */
@@ -1550,8 +1547,7 @@ internal fun notLoadedNotice(count: Int, folder: Path): String? = when (count) {
   else -> "$count threads were not loaded: their records cannot be used. They are kept in $folder."
 }
 
-@OptIn(ExperimentalPathApi::class)
-internal fun removeWhole(folder: Path) = folder.deleteRecursively()
+internal fun removeWhole(folder: Path) = j3.disk.deleteWhole(folder)
 
 /** Removes the snapshots of [thread] from its repository. They are shared by a repository and its worktrees: the first folder that still is a checkout is asked. */
 internal fun deleteCheckpointsOf(thread: J3Thread) {

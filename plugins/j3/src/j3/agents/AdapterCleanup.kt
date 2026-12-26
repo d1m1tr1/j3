@@ -9,8 +9,6 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.deleteRecursively
 
 private val LOG = logger<AgentInstaller>()
 
@@ -34,12 +32,12 @@ private val ADAPTER_FOLDERS = listOf("claude-acp", "codex-acp")
 fun removeHalfInstalls(root: Path, folders: List<String> = ADAPTER_FOLDERS): Unit = synchronized(INSTALL_LOCK) {
   for (id in folders) {
     val folder = root.resolve(id)
-    if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) continue
+    if (!j3.disk.isRealFolder(folder)) continue
     val there = try { Files.newDirectoryStream(folder).use { it.toList() } } catch (_: IOException) { continue }
     for (each in there) {
       val name = each.fileName.toString()
       val half = name.startsWith(STAGING) && name.length > STAGING.length && name.removePrefix(STAGING).all(Char::isDigit)
-      if ((half || isLeftover(name)) && Files.isDirectory(each, LinkOption.NOFOLLOW_LINKS)) delete(each)
+      if ((half || isLeftover(name)) && j3.disk.isRealFolder(each)) delete(each)
     }
   }
 }
@@ -56,14 +54,13 @@ fun removeOldAdapters(root: Path, pkg: AgentPackage, running: () -> List<String>
  * processes that j3 can see, null when they cannot be listed. No link is followed or deleted, and nothing whose name is no version.
  * One that could not be deleted is tried again the next time.
  */
-@OptIn(ExperimentalPathApi::class)
 fun removeOldAdapters(root: Path, id: String, pinned: String, running: () -> List<String>?): List<String> {
   val gone = ArrayList<String>()
   try {
     // The folder itself, and each in it, by its real place at this moment.
     val folder = root.toRealPath().resolve(id)
-    if (!Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) return emptyList()
-    val there = Files.newDirectoryStream(folder).use { it.toList() }.filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
+    if (!j3.disk.isRealFolder(folder)) return emptyList()
+    val there = Files.newDirectoryStream(folder).use { it.toList() }.filter { j3.disk.isRealFolder(it) }
     for (left in there) if (isLeftover(left.fileName.toString())) delete(left)
     val old = there.filter { it.fileName.toString().let { name -> name != pinned && isVersion(name) } }
     if (old.isEmpty()) return emptyList()
@@ -84,9 +81,8 @@ fun removeOldAdapters(root: Path, id: String, pinned: String, running: () -> Lis
   return gone
 }
 
-@OptIn(ExperimentalPathApi::class)
 private fun delete(folder: Path) {
-  try { folder.deleteRecursively() } catch (e: Exception) { LOG.info("j3 adapters: an old one was not deleted whole (${e.javaClass.simpleName})") }
+  try { j3.disk.deleteWhole(folder) } catch (e: Exception) { LOG.info("j3 adapters: an old one was not deleted whole (${e.javaClass.simpleName})") }
 }
 
 /** Whether one of [commands] names something in one of [places]: a folder as j3 writes its path, and as the system does. */

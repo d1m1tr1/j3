@@ -454,6 +454,13 @@ class WorktreeManager(
     }
     val args = if (evenWithWork) arrayOf("worktree", "remove", "--force", worktree) else arrayOf("worktree", "remove", worktree)
     git(repository, *args).orThrow()
+    // git on Windows leaves a junction and the folders above it, and says nothing: a folder of packages has many.
+    if (j3.agents.ON_WINDOWS) try {
+      j3.disk.deleteWhole(Path.of(worktree))
+    }
+    catch (e: IOException) {
+      throw WorktreeException("git removed this worktree, but its folder could not be deleted whole: ${shownFullPath(worktree)}.")
+    }
     return true
   }
 

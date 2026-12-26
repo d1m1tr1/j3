@@ -12,8 +12,6 @@ import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.deleteRecursively
 
 /** Where a repository is cloned from and the folder it becomes, or why the address is not taken. */
 sealed interface CloneTarget {
@@ -291,14 +289,13 @@ private fun cloneBlocking(
 }
 
 /** Removes a folder j3 made, without following links out of it. A process that was just stopped may still be letting go of files. */
-@OptIn(ExperimentalPathApi::class)
 private fun removeTree(folder: Path) {
   // The thread may carry an interruption, and file calls refuse to work while it does.
   val interrupted = Thread.interrupted()
   try {
     repeat(5) {
       try {
-        folder.deleteRecursively()
+        j3.disk.deleteWhole(folder)
         return
       }
       catch (_: java.io.IOException) {

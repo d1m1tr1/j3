@@ -74,10 +74,14 @@ object Scratch {
    */
   fun delete(folder: String): Boolean {
     val path = runCatching { Path.of(folder) }.getOrNull() ?: return false
-    if (!path.isAbsolute || !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) return false
+    if (!path.isAbsolute || !j3.disk.isRealFolder(path)) return false
     try {
       val root = J3Paths.scratch().toRealPath()
       if (path.toRealPath().parent != root) return false
+      if (j3.agents.ON_WINDOWS) {
+        j3.disk.deleteWhole(path)
+        return true
+      }
       // walkFileTree does not follow links unless asked to.
       Files.walkFileTree(path, object : SimpleFileVisitor<Path>() {
         override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {

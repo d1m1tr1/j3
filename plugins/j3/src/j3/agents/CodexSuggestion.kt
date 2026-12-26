@@ -20,8 +20,6 @@ import java.nio.file.Path
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
-import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.deleteRecursively
 
 /** The most of an answer that is read, in characters. */
 private const val ANSWER_READ = 500
@@ -72,8 +70,7 @@ internal class CodexSuggestion(
           if (outcome == null) SuggestionAnswer.Failed("start") else outcome.said
         }
         finally {
-          @OptIn(ExperimentalPathApi::class)
-          try { folder.deleteRecursively() } catch (_: Exception) {}
+          try { j3.disk.deleteWhole(folder) } catch (_: Exception) {}
         }
       }.also { if (it == SuggestionAnswer.Unavailable) unable += key }
     }

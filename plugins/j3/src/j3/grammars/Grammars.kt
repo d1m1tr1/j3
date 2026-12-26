@@ -96,6 +96,7 @@ private val PUBLISHING = Any()
  * [java.io.IOException], as any other failure: the walk reports it unchecked.
  */
 private fun deleteFolder(folder: Path) {
+  if (j3.agents.ON_WINDOWS) return j3.disk.deleteWhole(folder)
   try {
     Files.walk(folder).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) } }
   }

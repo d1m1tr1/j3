@@ -55,7 +55,7 @@ internal abstract class FolderContract {
   protected fun keyOf(names: List<String>): Any? = factsOf(disk, names.fold(top) { at, name -> at.resolve(name) }, follow = false).key
 
   @Test
-  fun `a file is made, read, added to, emptied and deleted`() = inTop { held ->
+  fun `a file is made, read, added to, emptied and deleted`(): Unit = inTop { held ->
     held.write("a.txt", "one two three four")
     assertEquals("one two three four", held.read("a.txt"))
     held.newByteChannel(p("a.txt"), setOf(APPEND)).use { it.write(ByteBuffer.wrap(" five six seven".toByteArray())) }
@@ -80,7 +80,7 @@ internal abstract class FolderContract {
   }
 
   @Test
-  fun `each file has a key of its own and keeps it under another name`() = inTop { held ->
+  fun `each file has a key of its own and keeps it under another name`(): Unit = inTop { held ->
     held.write("a", "a")
     held.write("b", "a")
     val key = held.facts("a").fileKey()
@@ -143,7 +143,27 @@ internal abstract class FolderContract {
   }
 
   @Test
-  fun `a name is one entry of the folder`() = inTop { held ->
+  fun `a folder is deleted with what is in it, and a link in it as the link`() {
+    folder("real")
+    folder("full")
+    folder("inner", listOf("full"))
+    lead("link", "real")
+    inTop { held ->
+      held.newDirectoryStream(p("real")).use { it.write("kept", "kept") }
+      held.newDirectoryStream(p("full")).use { full ->
+        held.move(p("link"), full, p("link"))
+        full.write("a", "a")
+        full.newDirectoryStream(p("inner")).use { it.write("b", "b") }
+      }
+      deleteIn(held, p("full"))
+      deleteIn(held, p("full"))
+      assertEquals("kept", held.newDirectoryStream(p("real")).use { it.read("kept") })
+    }
+    assertEquals(listOf(top.resolve("real")), inTop { it.toList() })
+  }
+
+  @Test
+  fun `a name is one entry of the folder`(): Unit = inTop { held ->
     for (name in listOf("..", ".", "a/b")) assertThrows(IOException::class.java, { held.newByteChannel(p(name), setOf(CREATE_NEW, WRITE)) }, name)
     // A stream of a file, which a list of the folder does not show; the JDK refuses this name itself on Windows.
     for (name in listOf("a:b", "a\\b", "..\\b", "")) assertThrows(IOException::class.java, { ops { it.makeFolder(emptyList(), name, keyOf(emptyList())) } }, name)
@@ -183,7 +203,7 @@ internal abstract class FolderContract {
   }
 
   @Test
-  fun `the time of a file is set and read`() = inTop { held ->
+  fun `the time of a file is set and read`(): Unit = inTop { held ->
     held.write("a", "a")
     val time = FileTime.fromMillis(1_700_000_000_123)
     held.getFileAttributeView(p("a"), BasicFileAttributeView::class.java).setTimes(time, null, null)

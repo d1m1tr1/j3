@@ -11,7 +11,6 @@ import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
-import kotlin.io.path.deleteRecursively
 
 /*
  * The PATH of the user's login shell. An app started from the Dock gets launchd's short PATH, and the agents the
@@ -38,7 +37,6 @@ private const val LOOK_MS = 20L
  * the file is there, or after [limitMs]. Null when the shell is not there, gave no PATH in time, or is not of the
  * `sh` family (`$0` names the file).
  */
-@OptIn(kotlin.io.path.ExperimentalPathApi::class)
 fun readLoginPath(shell: String, limitMs: Long = LOGIN_PATH_LIMIT_MS): String? {
   if (!shell.startsWith("/") || !Files.isExecutable(Path.of(shell))) return null
   val folder = try { Files.createTempDirectory("j3-login-path") } catch (_: IOException) { return null }
@@ -80,7 +78,7 @@ fun readLoginPath(shell: String, limitMs: Long = LOGIN_PATH_LIMIT_MS): String? {
     return null
   }
   finally {
-    try { folder.deleteRecursively() } catch (_: Exception) {}
+    try { j3.disk.deleteWhole(folder) } catch (_: Exception) {}
   }
 }
 

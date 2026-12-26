@@ -26,8 +26,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
-import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.deleteRecursively
 import kotlin.io.path.exists
 import kotlin.io.path.inputStream
 
@@ -367,13 +365,11 @@ internal fun moveWhole(from: Path, to: Path, waitMs: Long = HELD_WAIT_MS, move: 
 private const val HELD_LOOK_MS = 100L
 
 /** Takes away what an install does not need any more. What is held stays until the next start of j3, and is no reason for the install to fail, nor hides why it did. */
-@OptIn(ExperimentalPathApi::class)
 internal fun cleanUp(folder: Path) {
-  try { folder.deleteRecursively() } catch (e: IOException) { logger<AgentInstaller>().info("j3: a folder of an install was left (${e.javaClass.simpleName})") }
+  try { j3.disk.deleteWhole(folder) } catch (e: IOException) { logger<AgentInstaller>().info("j3: a folder of an install was left (${e.javaClass.simpleName})") }
 }
 
 /** Puts [made] in the place of [target]. What was there goes out of the way first and is deleted only when the new one is in its place. */
-@OptIn(ExperimentalPathApi::class)
 internal fun replaceFolder(made: Path, target: Path, move: (Path, Path) -> Unit = { from, to -> moveWhole(from, to) }) {
   val old = if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) goingPlace(target).also { move(target, it) } else null
   try {
@@ -384,7 +380,7 @@ internal fun replaceFolder(made: Path, target: Path, move: (Path, Path) -> Unit 
     throw e
   }
   // One that cannot be deleted whole is no version any more, and goes at the next start.
-  old?.let { runCatching { it.deleteRecursively() } }
+  old?.let { runCatching { j3.disk.deleteWhole(it) } }
 }
 
 /** How long the download of an adapter may take. */
