@@ -41,8 +41,8 @@ private fun notInList(q: Char): Boolean =
   q == ' ' || q == '\t' || q == '\n' || q == '\r' || q == ';' || q == '&' || q == '|' || q == '$' || q == '`' || q == '\'' || q == '"' || q == '\\' || q == '(' || q == ')' || q == '<' || q == '>'
 
 /** A home folder as it is put in the place of `~` and `$HOME`: a whole path of plain characters without its last `/`; null for anything else, and then nothing is put in. */
-internal fun homePath(home: String?): String? {
-  if (home == null || home.length > HOME_MAX || !home.startsWith("/")) return null
+internal fun homePath(home: String?, windows: Boolean = j3.agents.ON_WINDOWS): String? {
+  if (home == null || home.length > HOME_MAX || !j3.isWholePath(home, windows)) return null
   if (home.any { it < ' ' || it == '\u007f' || it == '*' }) return null
   return home.trimEnd('/').ifEmpty { null }
 }

@@ -490,6 +490,22 @@ class CommandRulesTest {
   }
 
   @Test
+  fun `on Windows a rule holds for each way to write the same path`() {
+    fun verdict(command: String, never: String) = ruleVerdict("execute", command, rules(listOf(never)), listOf("cat*"), "C:/Users/Ada", windows = true)
+    val key = "cat ~/.ssh/*"
+    for (command in listOf(
+      "cat ~/.ssh/id_rsa", "cat \$HOME/.ssh/id_rsa", "cat C:/Users/Ada/.ssh/id_rsa", "cat c:/users/ada/.SSH/id_rsa", "cat /c/Users/Ada/.ssh/id_rsa",
+      "cat C:\\Users\\Ada\\.ssh\\id_rsa", "cat \"C:\\Users\\Ada\\.ssh\\id_rsa\"", "cat 'C:\\Users\\Ada\\.ssh\\id_rsa'",
+    )) assertEquals(RuleVerdict.Never(key), verdict(command, key), command)
+    assertEquals(RuleVerdict.Never("rm C:\\work\\*"), verdict("rm /c/work/a.txt", "rm C:\\work\\*"), "a rule that is written the way of Windows")
+    // Another folder, and capitals outside of a path, stay what they are.
+    assertEquals(RuleVerdict.Allow("cat*"), verdict("cat C:/Users/Ada/notes.txt", key))
+    assertEquals(RuleVerdict.None, verdict("git branch -d old", "git branch -D*"))
+    // On any other system `\\` and `/c/` are what they say.
+    assertEquals(RuleVerdict.None, ruleVerdict("execute", "rm /c/work/a.txt", rules(listOf("rm C:/work/*")), emptyList(), "/Users/x", windows = false))
+  }
+
+  @Test
   fun `the home folder - one that is no whole plain path puts nothing in, and many tildes are answered in time`() {
     for (home in listOf("", "relative/x", "/", "/a*b", "/a\nb", "/a\u0001b", "/" + "x".repeat(2_000))) {
       assertEquals(RuleVerdict.None, atHome("rm -rf /Users/x/.j3", home = home), home.take(20))

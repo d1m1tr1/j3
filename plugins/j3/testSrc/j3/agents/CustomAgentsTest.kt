@@ -68,7 +68,9 @@ class CustomAgentsTest {
       listOf("env", "OPENAI_API_KEY=sk-123", "agent"), listOf("agent", "--api-key", "sk-123"), listOf("agent", "--api-key=sk-123"),
       listOf("agent", "--token", "abc"), listOf("agent", "--auth-token=abc"), listOf("agent", "PASSWORD=x"), listOf("agent", "--client-secret", "x"),
       listOf("agent", "ANTHROPIC_AUTH_TOKEN=x"),
-    )) assertEquals(secret, customAgentProblem("X", command), command.toString())
+      listOf("C:\\tools\\bash", "-c", "agent --api-key secret123"), listOf("C:/tools/Bash.exe", "-c", "agent --api-key secret123"),
+      listOf("cmd.exe", "/c", "agent --api-key secret123"), listOf("powershell", "-Command", "agent --api-key secret123"),
+    )) assertEquals(secret, customAgentProblem("X", command, windows = true), command.toString())
   }
 
   @Test

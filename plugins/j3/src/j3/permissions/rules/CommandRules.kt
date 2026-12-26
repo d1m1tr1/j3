@@ -169,6 +169,20 @@ fun ruleMatches(pattern: String, segment: String, home: String? = null): Boolean
   return starMatches(withHome(pattern, folder), withHome(text, folder))
 }
 
+private val BACKSLASHES = Regex("\\\\+")
+private val WORD = Regex("\\S+")
+
+/** The drive of a path as a Unix shell on Windows writes it, `/c/work`, at the start of a word. */
+private val SHELL_DRIVE = Regex("(^|[\\s\"'=])/([A-Za-z])(?=/)")
+
+/**
+ * [text] with the paths of Windows in one form to compare them: `C:\work`, `/c/Work` and `c:/work` are all `c:/work`.
+ * Capitals change only in a word with a slash, for `-d` and `-D` are two flags. Only for a rule that refuses or asks:
+ * it finds more than the text says, never less.
+ */
+private fun onePathForm(text: String): String =
+  text.replace(BACKSLASHES, "/").replace(SHELL_DRIVE, "$1$2:").replace(WORD) { if ('/' in it.value) it.value.lowercase() else it.value }
+
 /** How many words of one part of a command are tried as the start of a command: a program that runs another takes few words before it. */
 private const val STARTS_MAX = 256
 
@@ -491,13 +505,13 @@ private fun hits(pattern: String, reading: Reading): Boolean {
  * An allow rule is honoured only for one plain command ([isPlainCommand]) for which j3 would offer a rule itself
  * ([alwaysRule]): never for a line with a second command, and never for one that pushes, posts or runs other text.
  */
-fun ruleVerdict(kind: String, command: String?, rules: ProjectRules, allow: List<String>, home: String? = null): RuleVerdict {
+fun ruleVerdict(kind: String, command: String?, rules: ProjectRules, allow: List<String>, home: String? = null, windows: Boolean = j3.agents.ON_WINDOWS): RuleVerdict {
   if (!kind.equals("execute", ignoreCase = true)) return RuleVerdict.None
   val any = rules.never.isNotEmpty() || rules.ask.isNotEmpty()
   if (command == null || command.isBlank()) return if (any) RuleVerdict.Ask("") else RuleVerdict.None
   if (any) {
     val reading = Reading()
-    val whole = homePath(home)
+    val whole = homePath(home, windows)
     // A command that says `HOME` itself may change it: nothing is put in, and what `~` and `$HOME` become is not followed.
     val changed = namesHome(command)
     val folder = if (changed) null else whole
@@ -505,9 +519,12 @@ fun ruleVerdict(kind: String, command: String?, rules: ProjectRules, allow: List
     if (changed && command.indexOf('~') >= 0) reading.followed = false
     // The command is also tried as it is written, for a pattern that names the tilde itself (`ls ~*`).
     val written = if (folder != null && (command.indexOf('~') >= 0 || command.contains("HOME"))) Reading().also { read(command, 0, it, null) } else null
+    // Windows has many ways to write one path: the command and the pattern are also compared with their paths in one form.
+    val formed = if (windows) Reading().also { read(onePathForm(command), 0, it, folder?.let { home -> onePathForm("$home/").trimEnd('/') }) } else null
     // The pattern is tried as written and with its own `~` and `$HOME` made the folder: a quoted `'~'` of the command stays what it is.
     fun hit(pattern: String): Boolean =
-      hits(pattern, reading) || (folder != null && withHome(pattern, folder).let { it != pattern && hits(it, reading) }) || (written != null && hits(pattern, written))
+      hits(pattern, reading) || (folder != null && withHome(pattern, folder).let { it != pattern && hits(it, reading) }) || (written != null && hits(pattern, written)) ||
+      (formed != null && hits(onePathForm(if (folder == null) pattern else withHome(pattern, folder)), formed))
     for (pattern in rules.never) if (hit(pattern)) return RuleVerdict.Never(pattern)
     for (pattern in rules.ask) if (hit(pattern)) return RuleVerdict.Ask(pattern)
     if (written != null && written.skipped) reading.followed = false

@@ -85,7 +85,7 @@ class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json"
   }
 
   /** [paths] of the file in the form of [j3.pathForm]: an older j3 wrote them on Windows as the system does. */
-  private fun formed(paths: List<String>): List<String> = if (windows) paths.map { j3.pathForm(it, windows = true) }.distinct() else paths
+  private fun formed(paths: List<String>): List<String> = if (windows) paths.map { if (j3.isWholePath(it, windows = true)) normalise(it, windows = true) else j3.pathForm(it, windows = true) }.distinct() else paths
 
   private fun read(): List<String> {
     if (!file.exists()) return emptyList()

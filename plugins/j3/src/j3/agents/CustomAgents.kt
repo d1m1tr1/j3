@@ -114,10 +114,13 @@ private val SECRET_HEADER = Regex("(?i)(api[_-]?key|token|secret|password|passwd
 private val VARIABLE = Regex("\\$(\\{[A-Za-z_][A-Za-z0-9_]*\\}|[A-Za-z_][A-Za-z0-9_]*)")
 
 /** The shells that take a script as a word of the command, after `-c`. */
-private val SHELLS = setOf("sh", "bash", "zsh", "dash", "ksh", "fish")
+private val SHELLS = setOf("sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "powershell", "pwsh")
 
-/** The flags a script follows: `-c`, also among other letters as in `-lc` and `-cl`. */
-private val SCRIPT_FLAG = Regex("-[A-Za-z]*c[A-Za-z]*")
+/** The flags a script follows: `-c`, also among other letters as in `-lc` and `-cl`; `-Command` and, of Windows' `cmd`, `/c` and `/k`. */
+private val SCRIPT_FLAG = Regex("-[A-Za-z]*c[A-Za-z]*|(?i:-command|/[ck])")
+
+/** The name of the program that [word] starts, without its folder and the `.exe` of Windows. */
+private fun programName(word: String): String = word.substringAfterLast('/').substringAfterLast('\\').lowercase().removeSuffix(".exe")
 
 /** How deep a script inside a script is looked into. */
 private const val SCRIPT_DEPTH = 4
@@ -166,7 +169,7 @@ private fun namedSecrets(command: List<String>): List<String> = command.withInde
  * Where the scripts are that [command] hands to a shell: for each shell in it, also behind `env` or `exec`, the word after the
  * first flag with a `c` in it. The words between, such as `-o pipefail`, are passed over.
  */
-private fun inlineScripts(command: List<String>): List<Int> = command.indices.filter { command[it].substringAfterLast('/') in SHELLS }.mapNotNull { shell ->
+private fun inlineScripts(command: List<String>): List<Int> = command.indices.filter { programName(command[it]) in SHELLS }.mapNotNull { shell ->
   val flag = (shell + 1 until command.size).firstOrNull { SCRIPT_FLAG.matches(command[it]) } ?: return@mapNotNull null
   (flag + 1).takeIf { it < command.size }
 }

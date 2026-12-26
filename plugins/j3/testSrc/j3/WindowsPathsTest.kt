@@ -53,6 +53,16 @@ class WindowsPathsTest {
   }
 
   @Test
+  fun `a share of an older list is there once, also with its last slash`(@TempDir dir: Path) = withHome(dir.toString()) {
+    val file = dir.resolve("projects.json")
+    Files.writeString(file, """["\\\\server\\share\\"]""")
+    val projects = J3Projects(file, windows = true)
+    assertEquals(listOf("//server/share"), projects.list())
+    projects.remove("\\\\server\\share")
+    assertEquals(emptyList<String>(), projects.list())
+  }
+
+  @Test
   fun `a thread keeps its project in the form of j3`() = withTempHome {
     val made = ThreadStore(windows = true).create(SHOP_NATIVE, "claude", null, "T")
     assertEquals(SHOP, made.projectPath)
