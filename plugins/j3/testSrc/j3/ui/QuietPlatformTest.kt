@@ -22,6 +22,7 @@ class QuietPlatformTest {
     assertEquals("false", QUIET_REGISTRY["csat.survey.enabled"])
     assertEquals("false", QUIET_REGISTRY["jdk.updater"])
     assertEquals("false", QUIET_REGISTRY["upgrade.feedback.survey.enabled"])
+    assertEquals("false", QUIET_REGISTRY["ide.check.windows.defender.rules"])
     // Each is declared in j3's own descriptor, over the platform's: read before any project opens.
     for ((key, value) in QUIET_REGISTRY) {
       assertTrue(Regex("""<registryKey key="${Regex.escape(key)}" defaultValue="$value" overrides="true"\s+description="[^"]+"/>""").containsMatchIn(plugin), key)

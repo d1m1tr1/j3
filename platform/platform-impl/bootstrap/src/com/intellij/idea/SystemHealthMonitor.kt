@@ -145,7 +145,8 @@ internal object SystemHealthMonitor {
     }
 
     LOG.info("${CpuArch.CURRENT} appears to be emulated")
-    if (CpuArch.isIntel64()) {
+    // j3: there is no build for Windows on ARM to download
+    if (CpuArch.isIntel64() && OS.CURRENT != OS.Windows) {
       val downloadAction = ExternalProductResourceUrls.getInstance().downloadPageUrl?.let { downloadPageUrl ->
         NotificationAction.createSimpleExpiring(IdeBundle.message("bundled.jre.arch.mismatch.download")) {
           BrowserUtil.browse(downloadPageUrl.toExternalForm())

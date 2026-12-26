@@ -29,6 +29,8 @@ val QUIET_REGISTRY: Map<String, String> = linkedMapOf(
   "csat.survey.enabled" to "false",
   "upgrade.feedback.survey.enabled" to "false",
   "jdk.updater" to "false",
+  // Not the net: a notice that lay over the first page on Windows, with advice about the antivirus.
+  "ide.check.windows.defender.rules" to "false",
 )
 
 /**

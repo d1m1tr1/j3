@@ -193,11 +193,15 @@ private fun prepareConfigurationFiles(nsiConfDir: Path, uninstallerFileName: Str
     }
   }
 
+  // j3: the list of installed programs shows the version of j3, not that of the platform
+  val j3Version = Files.readString(context.paths.communityHomeDir.resolve("plugins/j3/resources/j3/version.txt")).trim()
+
   Files.writeString(nsiConfDir.resolve("config.nsi"), $$"""
     !define INSTALLER_ARCH $${expectedArch}
     !define IMAGES_LOCATION "$${customizer.installerImagesPath ?: context.productProperties.imagesDirectoryPath!!.resolve("win")}"
 
     !define MANUFACTURER "$${appInfo.shortCompanyName}"
+    !define J3_VERSION "$${j3Version}"
     !define MUI_PRODUCT "$${customizer.getFullNameIncludingEdition(appInfo)}"
     !define MUI_PRODUCT_ALT "$${customizer.getAlternativeFullNameIncludingEdition(appInfo) ?: ""}"
     !define PRODUCT_EXE_FILE "$${context.productProperties.baseFileName}64.exe"

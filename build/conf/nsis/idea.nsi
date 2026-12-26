@@ -544,9 +544,9 @@ Function UninstallRecord
   WriteRegStr SHCTX $0 "QuietUninstallString" '"$INSTDIR\bin\Uninstall.exe" /S'
   WriteRegStr SHCTX $0 "InstallLocation" "$INSTDIR"
   WriteRegStr SHCTX $0 "DisplayIcon" "$productLauncher"
-  WriteRegStr SHCTX $0 "DisplayVersion" "${MUI_VERSION_MAJOR}.${MUI_VERSION_MINOR}"
-  WriteRegStr SHCTX $0 "Publisher" "detachhead"
-  WriteRegStr SHCTX $0 "URLInfoAbout" "https://www.jetbrains.com/products"
+  WriteRegStr SHCTX $0 "DisplayVersion" "${J3_VERSION}"
+  WriteRegStr SHCTX $0 "Publisher" "${MANUFACTURER}"
+  WriteRegStr SHCTX $0 "URLInfoAbout" "https://github.com/d1m1tr1/j3"
   WriteRegDWORD SHCTX $0 "NoModify" 1
   WriteRegDWORD SHCTX $0 "NoRepair" 1
 FunctionEnd

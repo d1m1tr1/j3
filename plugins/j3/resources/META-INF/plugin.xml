@@ -73,6 +73,8 @@
                  description="j3: no survey after an update"/>
     <registryKey key="jdk.updater" defaultValue="false" overrides="true"
                  description="j3: no check for updates of a JDK"/>
+    <registryKey key="ide.check.windows.defender.rules" defaultValue="false" overrides="true"
+                 description="j3: no advice at the start to take folders out of the antivirus of Windows"/>
     <applicationInitializedListener implementation="j3.settings.NoPluginServerAtStart"/>
     <applicationInitializedListener implementation="j3.ui.LeaveAppStarter"/>
     <fileEditorProvider implementation="j3.ui.chat.ThreadEditorProvider"/>
