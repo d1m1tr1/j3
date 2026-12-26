@@ -180,6 +180,8 @@ open class RebasedProperties(private val communityHomeDir: Path) : JetBrainsProd
       }
       additionalIdeJvmArguments += "-Djcef.native.bundle.path=\$APP_PACKAGE/Contents/plugins/${layout.directoryName}/jcef"
     }
+    // The platform goes by the name of the Linux; j3 asks the system itself before it starts the engine (BrowserSandbox.kt).
+    else additionalIdeJvmArguments += "-Dide.browser.jcef.sandbox.disable_linux_os_check=true"
     productLayout.bundledPluginModules += module
     additionalIdeJvmArguments += listOf(
       "-Djcef.remote.enabled=false",

@@ -20,7 +20,6 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
-import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.testFramework.LightVirtualFile
 import com.intellij.ui.components.JBLabel
@@ -102,7 +101,7 @@ private fun seenOf(tab: BrowserTabFile, mark: ThreadMark?, agent: String, user: 
 private fun agentNameOf(thread: j3.threads.J3Thread?): String = thread?.agentId?.let(j3.agents.AgentDefinitions::byId)?.name ?: "Agent"
 
 internal class BrowserEditorProvider : FileEditorProvider, DumbAware {
-  override fun accept(project: Project, file: VirtualFile) = file is BrowserTabFile && SystemInfo.isMac && J3Workspace.isWorkspace(project)
+  override fun accept(project: Project, file: VirtualFile) = file is BrowserTabFile && J3Workspace.isWorkspace(project)
   override fun acceptRequiresReadAction() = false
   override fun createEditor(project: Project, file: VirtualFile): FileEditor = BrowserEditor(project, file as BrowserTabFile)
   override fun getEditorTypeId() = "J3BrowserEditor"
@@ -243,7 +242,7 @@ internal fun openBrowserTab(
   onStartupFailure: (() -> Unit)? = null,
 ): BrowserTabFile? {
   ApplicationManager.getApplication().assertIsDispatchThread()
-  if (!SystemInfo.isMac || project.isDisposed || !J3Workspace.isWorkspace(project) || !browserEnabled()) return null
+  if (project.isDisposed || !J3Workspace.isWorkspace(project) || !browserEnabled()) return null
   val url = if (address.isEmpty()) "" else browserUrl(address) ?: return null
   val locked = takenOver || !hasThread(threadId)
   val file = BrowserTabFile(

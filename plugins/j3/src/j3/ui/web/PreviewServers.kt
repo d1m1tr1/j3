@@ -17,6 +17,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.Path
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -40,7 +42,7 @@ internal fun lsofListeners(text: String): List<Listener> {
         pid = value.toLongOrNull()?.takeIf { it > 0 }
         command = ""
       }
-      'c' -> command = value.takeIf { it.length in 1..48 && it.all { c -> c.isLetterOrDigit() || c in "_-+." } } ?: ""
+      'c' -> command = programName(value)
       'n' -> {
         val owner = pid ?: continue
         val port = value.substringAfterLast(':').toIntOrNull()?.takeIf { it in 1..65535 } ?: continue
@@ -52,6 +54,34 @@ internal fun lsofListeners(text: String): List<Listener> {
   }
   return found.toList()
 }
+
+/** The short name of a program for the list, or nothing when it is no plain name. */
+private fun programName(value: String): String = value.takeIf { it.length in 1..48 && it.all { c -> c.isLetterOrDigit() || c in "_-+." } } ?: ""
+
+/** The sockets that wait for calls to this computer, from `/proc/net/tcp` or `tcp6` of Linux: the number of each and its port. */
+internal fun procListeners(text: String): Map<Long, Int> = text.lineSequence().mapNotNull { line ->
+  val words = line.trim().split(Regex("\\s+"))
+  if (words.size < 10 || words[3] != "0A") return@mapNotNull null
+  val host = words[1].substringBefore(':')
+  // Each four bytes are written as one number of a little-endian processor: 127.0.0.1 is 0100007F.
+  val here = host.all { it == '0' } || host == "00000000000000000000000001000000" ||
+             host.endsWith("7F") && (host.length == 8 || host.startsWith("0000000000000000FFFF0000"))
+  val port = words[1].substringAfter(':').toIntOrNull(16)?.takeIf { it in 1..65535 }
+  val socket = words[9].toLongOrNull()?.takeIf { it > 0 }
+  if (here && port != null && socket != null) socket to port else null
+}.toMap()
+
+/** The process and the port of each program that waits for calls to this computer, from `netstat -ano` in any language of Windows. */
+internal fun netstatListeners(text: String): Set<Pair<Long, Int>> = text.lineSequence().mapNotNull { line ->
+  val words = line.trim().split(Regex("\\s+"))
+  // The word for the state is in the language of the system; that nobody is at the other end is not.
+  if (words.size < 5 || words[0] != "TCP" || words[2] !in setOf("0.0.0.0:0", "[::]:0")) return@mapNotNull null
+  val host = words[1].substringBeforeLast(':')
+  if (host !in setOf("0.0.0.0", "[::]") && !loopbackName(host)) return@mapNotNull null
+  val port = words[1].substringAfterLast(':').toIntOrNull()?.takeIf { it in 1..65535 } ?: return@mapNotNull null
+  val pid = words.last().toLongOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+  pid to port
+}.toSet()
 
 internal fun loopbackName(value: String): Boolean {
   val host = value.lowercase().removeSuffix(".")
@@ -104,7 +134,6 @@ internal object PreviewRoots {
   val processes = ConcurrentHashMap<Long, PreviewRoot>()
 
   fun started(threadId: String, process: Process, agent: Boolean = false) {
-    if (!SystemInfoRt.isMac) return
     try {
       if (!process.isAlive) return
       val handle = ProcessHandle.of(process.pid()).orElse(null) ?: return
@@ -141,17 +170,75 @@ private fun processTree(roots: List<PreviewRoot>): ProcessTree {
   return ProcessTree(started, owners)
 }
 
-private suspend fun listeners(): List<Listener>? = coroutineScope {
-  val user = System.getProperty("user.name") ?: return@coroutineScope null
-  if (!user.matches(Regex("[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}"))) return@coroutineScope null
-  val process = ProcessBuilder(j3.sessions.lsofProgram(), "-nP", "-a", "-u", user, "-iTCP", "-sTCP:LISTEN", "-Fpcn")
-    .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+private suspend fun listeners(): List<Listener>? = when {
+  SystemInfoRt.isLinux -> linuxListeners()
+  SystemInfoRt.isWindows -> windowsListeners()
+  else -> macListeners()
+}
+
+/** Whether [process] is one of this user: Windows and Linux say so only of those. */
+private fun mine(process: ProcessHandle): Boolean {
+  val self = ProcessHandle.current().info().user().orElse(null) ?: return false
+  return process.info().user().orElse(null) == self
+}
+
+/** The sockets of Linux from its own files: `lsof` is not on every Linux. */
+private fun linuxListeners(): List<Listener>? {
+  val sockets = HashMap<Long, Int>()
+  for (name in listOf("tcp", "tcp6")) {
+    val file = Path.of("/proc/net", name)
+    if (Files.exists(file)) sockets += procListeners(Files.readString(file))
+  }
+  if (sockets.isEmpty()) return emptyList()
+  val found = linkedSetOf<Listener>()
+  ProcessHandle.allProcesses().use { all ->
+    for (process in all) {
+      if (!mine(process)) continue
+      try {
+        val folder = Path.of("/proc", process.pid().toString())
+        val ports = Files.newDirectoryStream(folder.resolve("fd")).use { open ->
+          open.mapNotNull { file ->
+            // One that was closed meanwhile tells nothing, and the others still count.
+            val target = try { Files.readSymbolicLink(file).toString() } catch (_: IOException) { return@mapNotNull null }
+            if (target.startsWith("socket:[")) sockets[target.removePrefix("socket:[").removeSuffix("]").toLongOrNull()] else null
+          }.toSet()
+        }
+        if (ports.isEmpty()) continue
+        val name = programName(Files.readString(folder.resolve("comm")).trim())
+        ports.forEach { found += Listener(process.pid(), it, name) }
+      }
+      catch (_: IOException) {} // It ended, or keeps its files to itself.
+      catch (_: java.nio.file.DirectoryIteratorException) {}
+    }
+  }
+  return found.toList()
+}
+
+private suspend fun windowsListeners(): List<Listener>? {
+  val netstat = Path.of(System.getenv("SystemRoot") ?: return null, "System32", "netstat.exe")
+  val text = listing(ProcessBuilder(netstat.toString(), "-ano")) ?: return null
+  return netstatListeners(text).mapNotNull { (pid, port) ->
+    val process = ProcessHandle.of(pid).orElse(null)?.takeIf(::mine) ?: return@mapNotNull null
+    val program = process.info().command().orElse("").substringAfterLast('\\')
+    Listener(pid, port, programName(if (program.endsWith(".exe", ignoreCase = true)) program.dropLast(4) else program))
+  }
+}
+
+private suspend fun macListeners(): List<Listener>? {
+  val user = System.getProperty("user.name") ?: return null
+  if (!user.matches(Regex("[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}"))) return null
+  return listing(ProcessBuilder(j3.sessions.lsofProgram(), "-nP", "-a", "-u", user, "-iTCP", "-sTCP:LISTEN", "-Fpcn"))?.let(::lsofListeners)
+}
+
+/** What [command] prints, when it ends well and soon. */
+private suspend fun listing(command: ProcessBuilder): String? = coroutineScope {
+  val process = command.redirectError(ProcessBuilder.Redirect.DISCARD).start()
   try {
     val limit = 1_048_576
     val output = async(Dispatchers.IO) { process.inputStream.use { it.readNBytes(limit + 1) } }
     if (!process.waitFor(2, TimeUnit.SECONDS) || process.exitValue() != 0) return@coroutineScope null
     val bytes = output.await()
-    if (bytes.size > limit) null else lsofListeners(bytes.toString(Charsets.UTF_8))
+    if (bytes.size > limit) null else bytes.toString(Charsets.UTF_8)
   }
   finally {
     if (process.isAlive) process.destroyForcibly()
@@ -217,7 +304,6 @@ internal class PreviewServers(scope: CoroutineScope) {
   init {
     scope.launch(Dispatchers.IO) {
       val sessions = ThreadSessions.getInstance()
-      if (!SystemInfoRt.isMac) return@launch
       previewLoop(requested, latest, ::browserEnabled, roots = {
         PreviewRoots.processes.values.removeIf { sessions.store.get(it.threadId) == null }
         PreviewRoots.processes.values.toList()

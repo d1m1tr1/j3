@@ -4,7 +4,6 @@ import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.SystemInfoRt
 import j3.checkpoints.jdkFileSystem
 import j3.workspace.J3Workspace
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +35,6 @@ internal suspend fun clearBrowserData(project: Project): Boolean = withContext(D
 fun prepareBrowserData(started: () -> Boolean): Boolean = withBrowserProfile { browserClearing.prepare(it, started) }
 
 private fun withBrowserProfile(work: (Path) -> Boolean): Boolean = safely {
-  if (!SystemInfoRt.isMac) return@safely false
   val system = PathManager.getSystemDir()
   val default = system.resolve("jcef_cache")
   val profile = Path.of(System.getProperty("ide.browser.jcef.cache.path", default.toString()))
@@ -45,6 +43,9 @@ private fun withBrowserProfile(work: (Path) -> Boolean): Boolean = safely {
       system == trial.resolve("system") && trial.toRealPath() == trial)) return@safely false
   work(jdkFileSystem().getPath(profile.toString()))
 }
+
+/** Whether a link, or a junction of Windows, lies at [path]. */
+fun isBrowserLink(path: Path): Boolean = j3.disk.isLink(path)
 
 private inline fun safely(work: () -> Boolean): Boolean = try {
   work()
@@ -111,7 +112,7 @@ private fun inParent(profile: Path, work: (Held, Path, List<Path>) -> Boolean): 
     if (index == parent.nameCount) return work(current, fs.getPath(MARKER), listOf(profile.fileName, fs.getPath("jcef_cache_temp")))
     return current.newDirectoryStream(parent.getName(index), NOFOLLOW_LINKS).use { descend(it, index + 1) }
   }
-  return Files.newDirectoryStream(parent.root).use { opened ->
+  return j3.disk.openFolder(parent.root).use { opened ->
     descend(opened as? Held ?: return false, 0)
   }
 }

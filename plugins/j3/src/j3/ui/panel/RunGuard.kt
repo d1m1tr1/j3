@@ -164,7 +164,7 @@ fun saysNothingRan(exit: Int?, text: String): Boolean = exit == RUN_GONE_EXIT &&
  * user's alone, and the file is made readable by the user alone before anything is written. Not for the UI thread.
  */
 fun writeRunFile(dir: Path, command: String): Path {
-  if (Files.isSymbolicLink(dir)) throw java.io.IOException("the folder for commands is a link")
+  if (j3.disk.isLink(dir)) throw java.io.IOException("the folder for commands is a link")
   if (j3.agents.ON_WINDOWS) {
     Files.createDirectories(dir.toAbsolutePath().parent)
     try { j3.makeForOwner(dir, folder = true) } catch (_: java.nio.file.FileAlreadyExistsException) {}
@@ -184,7 +184,7 @@ fun writeRunFile(dir: Path, command: String): Path {
 
 /** Removes the files of [dir] that were written more than [RUN_FILE_KEPT_MS] before [now]: commands of runs that never started. Not for the UI thread. */
 fun sweepRunFiles(dir: Path, now: Long) {
-  if (Files.isSymbolicLink(dir) || !Files.isDirectory(dir)) return
+  if (j3.disk.isLink(dir) || !Files.isDirectory(dir)) return
   // Java takes a junction for a folder: what is behind one is not j3's.
   if (j3.agents.ON_WINDOWS && folderIdentity(dir) == null) return
   runCatching {

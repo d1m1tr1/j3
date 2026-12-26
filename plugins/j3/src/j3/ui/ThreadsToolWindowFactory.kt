@@ -1125,7 +1125,7 @@ internal class ThreadsController(private val project: Project, private val scope
     val thread = sessions.store.get(threadId) ?: return null
     // By the path alone: no file system here.
     val scratch = java.nio.file.Path.of(thread.projectPath).startsWith(j3.J3Paths.scratch())
-    val browser = com.intellij.openapi.util.SystemInfo.isMac && j3.ui.web.browserEnabled()
+    val browser = j3.ui.web.browserEnabled()
     val entries = rowMenu(thread, isUnread(thread, inFront = visibleId() == threadId), scratch, browser, com.intellij.openapi.util.SystemInfo.isMac, terminal)
     fun run(act: RowAct) {
       when (act) {

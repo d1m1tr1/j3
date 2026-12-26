@@ -102,8 +102,10 @@ private fun prepareProfile(): Path {
   check(plugin.isBundled && safeSettings())
   check(j3.ui.web.prepareBrowserData { JBCefApp.isStarted() })
   val root = PathManager.getHomeDir().toRealPath()
-  val bundle = Path.of(checkNotNull(System.getProperty("jcef.native.bundle.path"))).toRealPath()
   val bundled = plugin.pluginPath.toRealPath()
+  // On a Mac the launcher says where the engine lies; elsewhere it is in the folder of its plugin.
+  val said = System.getProperty("jcef.native.bundle.path")
+  val bundle = if (SystemInfoRt.isMac) Path.of(checkNotNull(said)).toRealPath() else bundled.resolve("jcef").also { check(said == null && Files.isDirectory(it, NOFOLLOW_LINKS)) }
   check(bundled.startsWith(root.resolve("plugins")) && (bundle == bundled.resolve("jcef") || bundle == root))
   val system = PathManager.getSystemDir()
   val default = system.resolve("jcef_cache")
@@ -112,7 +114,7 @@ private fun prepareProfile(): Path {
   check(profile == default || (ApplicationManager.getApplication().isInternal && profile == trial.resolve("jcef") &&
                                 system == trial.resolve("system") && trial.toRealPath() == trial))
   val temporary = profile.resolveSibling("jcef_cache_temp")
-  check(!Files.isSymbolicLink(profile) && !Files.isSymbolicLink(temporary))
+  check(!j3.ui.web.isBrowserLink(profile) && !j3.ui.web.isBrowserLink(temporary))
   val properties = PropertiesComponent.getInstance()
   val cleanup = properties.getValue("cef_cleanup_temporary_cache_folder")
   check(cleanup.isNullOrEmpty() || cleanup == temporary.toString())
@@ -127,29 +129,15 @@ private fun prepareProfile(): Path {
   return profile
 }
 
-private fun sandboxedRenderer(): Boolean = ProcessHandle.current().descendants().use { children ->
-  var renderer = false
-  val processes = children.iterator()
-  while (processes.hasNext()) {
-    val process = processes.next()
-    val info = process.info()
-    if (!info.command().orElse("").contains("jcef Helper")) continue
-    val args = info.arguments().orElse(null) ?: return@use false
-    if (args.any { it == "--no-sandbox" || it.startsWith("--no-sandbox=") || it.startsWith("--remote-debugging-port") }) return@use false
-    if ("--type=renderer" in args) renderer = true
-  }
-  renderer
-}
-
 class WebEngineImpl : WebEngine {
-  override val supportsLocalHtml: Boolean get() = SystemInfoRt.isMac && CpuArch.isArm64() && safeSettings()
+  override val supportsLocalHtml: Boolean get() = (!SystemInfoRt.isMac || CpuArch.isArm64()) && safeSettings()
 
   private val pages = mutableSetOf<ChromiumPage>()
 
   override fun open(ownerThread: String, privateProfile: Boolean, events: WebEvents): WebPage? {
     check(SwingUtilities.isEventDispatchThread())
     if (ownerThread.isBlank() || !supportsLocalHtml) {
-      events.blocked("The browser needs the bundled Apple silicon engine with its sandbox on and remote debugging off.")
+      events.blocked("The browser needs the engine that comes with j3, with its sandbox on and remote debugging off.")
       return null
     }
     return ChromiumPage(ownerThread, privateProfile, events) { pages.remove(it) }.also {
@@ -205,7 +193,8 @@ internal class ChromiumPage(
     scope.launch {
       try {
         val profile = withContext(Dispatchers.IO) { prepareProfile() }
-        check(safeSettings() && JBCefApp.isSupported())
+        // Chromium ends the whole program where it finds no sandbox on Linux.
+        check(safeSettings() && j3.ui.web.sandboxCanWork() && JBCefApp.isSupported())
         val engine = JBCefApp.getInstance()
         check(runtimeSafe())
         val cache = Path.of(checkNotNull(engine.cefSettings).cache_path)
@@ -220,7 +209,7 @@ internal class ChromiumPage(
         show(checkNotNull(client))
         val verified = withTimeoutOrNull(12_000) {
           while (!CefClient.isNativeBrowserCreated(checkNotNull(browser).cefBrowser) ||
-                 !withContext(Dispatchers.IO) { sandboxedRenderer() }) delay(100)
+                 !withContext(Dispatchers.IO) { j3.ui.web.browserPagesAreSafe() }) delay(100)
           true
         }
         check(verified == true && runtimeSafe())
