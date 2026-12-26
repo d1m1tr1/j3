@@ -747,6 +747,13 @@ Function .onInit
   ${EndIf}
 
   ${GetNativeMachineArchitecture} $R0
+  ; j3: there is one installer, for x64, and Windows 11 on ARM runs x64 programs
+  ${If} $R0 = 0xAA64
+  ${AndIf} ${INSTALLER_ARCH} = 0x8664
+  ${AndIf} ${AtLeastBuild} 22000
+    ${LogText} "Architecture: x64 on ARM64"
+    StrCpy $R0 ${INSTALLER_ARCH}
+  ${EndIf}
   ${If} $R0 <> ${INSTALLER_ARCH}
     IntFmt $R0 "0x%04X" $R0
     IntFmt $R1 "0x%04X" ${INSTALLER_ARCH}
