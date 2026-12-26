@@ -415,7 +415,8 @@ class ThreadSessionOwnTurnTest {
       val call = f.items()[2] as TranscriptItem.ToolCall
       assertEquals(WAKE_COMMAND, call.command)
       assertEquals(ToolStatus.DONE, call.status)
-      assertEquals(TranscriptItem.AgentMessage("t1-o1-m1", "ended"), f.items()[3])
+      val msg1 = f.items()[3] as TranscriptItem.AgentMessage
+      assertEquals(TranscriptItem.AgentMessage("t1-o1-m1", "ended"), msg1.copy(startedAt = null))
       val done = f.thread()
       assertEquals(ThreadState.IDLE, done.state)
       assertEquals(TurnOutcome.DONE, done.outcome)
@@ -647,7 +648,8 @@ class ThreadSessionOwnTurnTest {
       // The failure of the first turn, then each row of the second turn.
       val keys = f.keys()
       assertEquals(listOf("t1-u", "t1-m1", "t1-o1-m1", "t1-o1-n1", "t1-o2-tool-wake-2", "t1-o2-m1"), keys.take(6), "$keys")
-      assertEquals(TranscriptItem.AgentMessage("t1-o2-m1", "ended"), f.items()[5])
+      val msg2 = f.items()[5] as TranscriptItem.AgentMessage
+      assertEquals(TranscriptItem.AgentMessage("t1-o2-m1", "ended"), msg2.copy(startedAt = null))
       assertEquals(ToolStatus.DONE, (f.items()[4] as TranscriptItem.ToolCall).status)
       // The second turn has no end: its connection closed.
       assertEquals("closed", agent.woken[1].endedBy)
