@@ -38,6 +38,7 @@ import j3.ui.rowMenu
 import j3.ui.windows.detailsChangeScope
 import j3.usage.ThreadUsage
 import j3.withTempHome
+import kotlinx.coroutines.async
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -261,18 +262,22 @@ class DetailsJoinedTest {
     assertEquals("Task 6", capped.leftOpen.first().text, "must keep newest 50 tasks, not oldest")
     assertEquals("Task 55", capped.leftOpen.last().text)
 
-    // A5b: after rewind (turns 2..4 cut away, leaving t1-u, t5-u, t6-u), clearing through actual turn 5 hides t1 and t5,
-    // while a post-rewind turn t6-u (only 3rd visible turn!) is NOT hidden!
-    val postRewind = listOf(
+    // A5b + Mend 6: after rewind (turns 2..4 cut away, leaving t1-u, t5-u, t6-u), compute Clear cutoff via maxEarlierTaskTurn
+    // over the transcript when Clear is pressed (at turn 6 start), then confirm turn 6's later unfinished task stays visible!
+    val atClear = listOf(
       TranscriptItem.UserMessage("t1-u", "turn 1"),
       TranscriptItem.Plan("t1-plan", listOf(PlanEntry("Before rewind", done = false))),
       TranscriptItem.UserMessage("t5-u", "turn 5"),
       TranscriptItem.Plan("t5-plan", listOf(PlanEntry("At cutoff", done = false))),
       TranscriptItem.UserMessage("t6-u", "turn 6"),
+    )
+    val cutoff = maxEarlierTaskTurn(atClear)
+    assertEquals(5, cutoff)
+    val postRewind = atClear + listOf(
       TranscriptItem.Plan("t6-plan", listOf(PlanEntry("After rewind", done = false))),
       TranscriptItem.UserMessage("t7-u", "turn 7"),
     )
-    val clearedAfterRewind = threadWork(thread(state = ThreadState.WORKING), postRewind, clearedBeforeTurn = 5).tasks!!
+    val clearedAfterRewind = threadWork(thread(state = ThreadState.WORKING), postRewind, clearedBeforeTurn = cutoff).tasks!!
     assertEquals(listOf("After rewind"), clearedAfterRewind.leftOpen.map { it.text })
 
     // A14: continuous running task keeps its original start time across plan republishes,
@@ -396,6 +401,51 @@ class DetailsJoinedTest {
     assertNotEquals(a, diffBase)
     assertNotEquals(a, diffBranch)
     assertNotEquals(a, diffScope)
+  }
+
+  @Test
+  fun `Mend 2 and 3 - reusableSinceStart requires matching sinceStartBase, snapshotChangeKey ignores age, and DetailsChangesCache coalesces bursts`() = kotlinx.coroutines.runBlocking {
+    // Mend 2: sinceStart read against oldBase MUST NOT be reused once thread.baseCommit advances to newBase!
+    val oldChanges = ThreadChanges(listOf(FileChange("old.kt", ChangeKind.MODIFIED, 1, 0, false, false)), null)
+    val tNewBase = thread().copy(baseCommit = "new-sha")
+    val mismatchedState = threadPanelState(tNewBase, null, null, changes = oldChanges, sinceStartBase = "old-sha")!!
+    assertEquals("new-sha", mismatchedState.baseCommit)
+    assertNull(
+      j3.ui.windows.reusableSinceStart(mismatchedState, tNewBase, ChangeScope.SINCE_START),
+      "must not pair sinceStart from old-sha with thread at new-sha",
+    )
+    val matchingState = threadPanelState(tNewBase, null, null, changes = oldChanges, sinceStartBase = "new-sha")!!
+    assertEquals(oldChanges, j3.ui.windows.reusableSinceStart(matchingState, tNewBase, ChangeScope.SINCE_START))
+
+    // Mend 3b: snapshotChangeKey stays equal when snapshot age ticks from "now" to "1m", and changes only on a new snapshot!
+    val snapNow = j3.ui.panel.SnapshotsSection(listOf(j3.ui.panel.SnapshotRow(2, "Turn 2", "now", "before turn 2", "now"), j3.ui.panel.SnapshotRow(1, "Start", "1m", "start", "1m")), older = 0)
+    val snapLater = j3.ui.panel.SnapshotsSection(listOf(j3.ui.panel.SnapshotRow(2, "Turn 2", "1m", "before turn 2", "1m"), j3.ui.panel.SnapshotRow(1, "Start", "2m", "start", "2m")), older = 0)
+    val snapAdded = j3.ui.panel.SnapshotsSection(listOf(j3.ui.panel.SnapshotRow(3, "Turn 3", "now", "before turn 3", "now"), j3.ui.panel.SnapshotRow(2, "Turn 2", "1m", "before turn 2", "1m")), older = 1)
+    assertEquals(j3.ui.windows.snapshotChangeKey(snapNow), j3.ui.windows.snapshotChangeKey(snapLater))
+    assertNotEquals(j3.ui.windows.snapshotChangeKey(snapNow), j3.ui.windows.snapshotChangeKey(snapAdded))
+
+    // Mend 3a: DetailsChangesCache.readCoalesced drops superseded waiters while one git read is in flight!
+    val enteredFirst = java.util.concurrent.CountDownLatch(1)
+    val releaseFirst = java.util.concurrent.CountDownLatch(1)
+    val calls = java.util.concurrent.atomic.AtomicInteger(0)
+    val cache = j3.ui.windows.DetailsChangesCache { _, _ ->
+      val n = calls.incrementAndGet()
+      if (n == 1) {
+        enteredFirst.countDown()
+        releaseFirst.await(5, java.util.concurrent.TimeUnit.SECONDS)
+      }
+      ThreadChanges(emptyList(), null)
+    }
+    val first = async(kotlinx.coroutines.Dispatchers.Default) { cache.readCoalesced(tNewBase) }
+    assertTrue(enteredFirst.await(5, java.util.concurrent.TimeUnit.SECONDS))
+    val burst = (1..4).map { async(kotlinx.coroutines.Dispatchers.Default) { cache.readCoalesced(tNewBase) } }
+    // Give burst coroutines a moment to register their tickets while first holds the lock.
+    kotlinx.coroutines.delay(50)
+    releaseFirst.countDown()
+    assertNotNull(first.await())
+    val burstResults = burst.map { it.await() }
+    assertEquals(2, calls.get(), "only the in-flight read and the single latest waiter may run git, never all 5")
+    assertEquals(1, burstResults.count { it != null })
   }
 
   @Test

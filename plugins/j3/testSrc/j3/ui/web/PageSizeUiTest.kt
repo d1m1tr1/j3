@@ -554,4 +554,26 @@ class PageSizeUiTest {
     assertTrue(j3.dev.devOnlyProblem("links-tabs-trial", "/Users/tester/.j3", "/Users/tester") != null)
     assertNull(j3.dev.devOnlyProblem("page-size-trial", "/Users/tester/.j3-dev-nav", "/Users/tester"))
   }
+
+  @Test
+  fun `Mend 4 - TalkService stopped with null turnStartedAt does not clear a newer turn page size`() = j3.withTempHome {
+    val home = j3.J3Paths.home()
+    val store = j3.threads.ThreadStore()
+    val threadId = store.create("/repo", "claude", null, "Stop race").id
+    val cleared = mutableListOf<Pair<String, Long?>>()
+    j3.talk.TalkService(
+      store, home, agentName = { "Claude Code" },
+      deliverer = { _, _, _, _, _ -> error("not used") },
+      levels = { j3.talk.Level.OFF },
+      browserTurnEnded = { id, turnAt -> cleared += id to turnAt },
+    ).use { talk ->
+      // Turn A already ended before Stop read turnStartedAt -> started is null -> must NOT call browserTurnEnded!
+      talk.stopped(threadId, null)
+      assertTrue(cleared.isEmpty(), "stopped(threadId, null) must not clear page size of a newer turn: $cleared")
+
+      // Turn A still running when Stop read turnStartedAt=100L -> passes 100L so only turn 100L is cleared!
+      talk.stopped(threadId, 100L)
+      assertEquals(listOf(threadId to 100L), cleared)
+    }
+  }
 }

@@ -7399,7 +7399,7 @@ class ThreadSession(
       }
       // A card of j3's messaging tools that waits for the user is withdrawn first: the agent's call ends, and so can the turn.
       val started = store.get(threadId)?.turnStartedAt
-    talk.stopped(threadId, started)
+      talk.stopped(threadId, started)
       synchronized(gate) {
         if (only != null && (turnNumber != only || !running.get())) return@synchronized null
         stops++

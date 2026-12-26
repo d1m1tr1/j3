@@ -354,7 +354,16 @@ internal class LiveTab(
       fallback()
       return
     }
-    state.update { it.copy(notice = reason) }
+    show { it.arrived() }
+    val asked = goal.takeIf { it.isNotEmpty() }
+    state.update {
+      it.copy(
+        address = if (!it.loaded && asked != null) asked else it.address,
+        loading = false,
+        unavailable = !it.loaded,
+        notice = reason,
+      )
+    }
   }
 
   override fun download(address: String, name: String, answer: (Path?) -> Unit) {

@@ -1329,8 +1329,11 @@ class TalkService(
       asks.entries.filter { it.value.first == threadId }.mapNotNull { (key, ask) -> ask.takeIf { asks.remove(key, it) } }
     }
     for ((_, waiting) in withdrawn) waiting.cancel(false)
-    try { browserTurnEnded(threadId, turnStartedAt) }
-    catch (_: Exception) {}
+    // When turnStartedAt is null the turn already ended (its own turnFinished cleans up); never pass null to browserTurnEnded.
+    if (turnStartedAt != null) {
+      try { browserTurnEnded(threadId, turnStartedAt) }
+      catch (_: Exception) {}
+    }
   }
 
   override fun agentChanged(threadId: String, waiting: Set<String>) {

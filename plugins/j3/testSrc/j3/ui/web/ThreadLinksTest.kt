@@ -255,7 +255,7 @@ class ThreadLinksTest {
       tab4.startupFailed("late failure")
       assertEquals(0, fallbacks4, "certificateProblem must cancel startup fallback")
 
-      // 4. User navigating to a new address B cancels fallback bound to A.
+      // 4. User navigating to a new address B cancels fallback bound to A, ends loading, shows notice, and names B.
       var fallbacks5 = 0
       val tab5 = createBrowserView(
         testProject(), thread, UUID.randomUUID().toString(), urlA, agentCreated = false,
@@ -266,6 +266,8 @@ class ThreadLinksTest {
       tab5.startupFailed("late engine failure")
       assertEquals(0, fallbacks5, "navigate(urlB) must cancel initial fallback for urlA")
       assertEquals("late engine failure", tab5.state.value.notice)
+      assertFalse(tab5.state.value.loading, "startupFailed after navigate(B) must end loading")
+      assertEquals(urlB, tab5.state.value.address, "startupFailed after navigate(B) must name B, the address asked for last")
 
       // 5. User pressing Stop cancels fallback bound to A.
       var fallbacks6 = 0

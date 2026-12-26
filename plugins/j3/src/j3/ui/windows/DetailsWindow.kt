@@ -3,6 +3,7 @@ package j3.ui.windows
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.flow.sample
+import kotlinx.coroutines.sync.withLock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -73,6 +74,13 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       val currentFolder = remember { java.util.concurrent.atomic.AtomicReference<String?>(null) }
       androidx.compose.runtime.SideEffect { currentFolder.set(state?.folder) }
       var folderFileVersion by remember { androidx.compose.runtime.mutableStateOf(0L) }
+      var settledFileVersion by remember { androidx.compose.runtime.mutableStateOf(0L) }
+      androidx.compose.runtime.LaunchedEffect(folderFileVersion) {
+        if (folderFileVersion > 0L) {
+          kotlinx.coroutines.delay(DETAILS_CHANGES_DEBOUNCE_MS)
+          settledFileVersion = folderFileVersion
+        }
+      }
       androidx.compose.runtime.DisposableEffect(project) {
         val bus = project.messageBus.connect()
         bus.subscribe(com.intellij.openapi.vfs.VirtualFileManager.VFS_CHANGES, object : com.intellij.openapi.vfs.newvfs.BulkFileListener {
@@ -87,32 +95,27 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         })
         onDispose { bus.disconnect() }
       }
+      val snapshotsKey = snapshotChangeKey(state?.snapshots)
       val changesRead by produceState<Pair<DetailsChangesKey, j3.changes.ThreadChanges?>?>(
-        null, threadId, state?.folder, state?.baseCommit, state?.baseBranch, state?.worktree, state?.sinceStart, state?.turns, state?.snapshots, folderFileVersion, again,
+        null, threadId, state?.folder, state?.baseCommit, state?.baseBranch, state?.worktree, state?.sinceStart, state?.sinceStartBase, state?.turns, snapshotsKey, settledFileVersion, again,
       ) {
         val id = threadId ?: run {
           cachedChanges.set(null)
           value = null
           return@produceState
         }
-        val pair = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-          val thread = sessions.store.get(id) ?: return@withContext null
-          val scope = detailsChangeScope(thread)
-          val key = DetailsChangesKey(thread.id, thread.workDir, scope, thread.baseCommit, thread.baseBranch)
-          val read = if (scope == j3.ui.right.ChangeScope.SINCE_START && state?.sinceStart != null && state.folder == thread.workDir && state.baseCommit == thread.baseCommit) {
-            state.sinceStart
-          }
-          else changesCache.read(thread, scope)
-          // Reject stale results if folder or base changed while git ran.
-          val after = sessions.store.get(id) ?: return@withContext null
-          val afterKey = DetailsChangesKey(after.id, after.workDir, detailsChangeScope(after), after.baseCommit, after.baseBranch)
-          if (afterKey != key) return@withContext null
-          key to read
-        }
-        if (pair != null) {
-          cachedChanges.set(pair)
-          value = pair
-        }
+        val thread = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { sessions.store.get(id) } ?: return@produceState
+        val scope = detailsChangeScope(thread)
+        val key = DetailsChangesKey(thread.id, thread.workDir, scope, thread.baseCommit, thread.baseBranch)
+        val reused = reusableSinceStart(state, thread, scope)
+        val read = reused ?: (changesCache.readCoalesced(thread, scope) ?: return@produceState)
+        // Reject stale results if folder or base changed while git ran.
+        val after = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { sessions.store.get(id) } ?: return@produceState
+        val afterKey = DetailsChangesKey(after.id, after.workDir, detailsChangeScope(after), after.baseCommit, after.baseBranch)
+        if (afterKey != key) return@produceState
+        val pair = key to read
+        cachedChanges.set(pair)
+        value = pair
       }
       val model = remember {
         j3.ui.details.DetailsModel(
@@ -622,17 +625,56 @@ internal data class DetailsChangesKey(
   val baseBranch: String?,
 )
 
+/** Debounce window before reading git after a burst of VFS file changes in Details. */
+internal const val DETAILS_CHANGES_DEBOUNCE_MS: Long = 300L
+
 /** Details starts with the same comparison scope as Changes: Since start, in every thread. */
 internal fun detailsChangeScope(thread: j3.threads.J3Thread): j3.ui.right.ChangeScope = j3.ui.right.ChangeScope.SINCE_START
 
-/** Retains one [j3.changes.ChangesReader] per active folder and scope so Details does not discard git caches on every update. */
-internal class DetailsChangesCache {
+/**
+ * Reuses [state]'s already-read Since-start comparison only when it was provably read in [thread.workDir] against
+ * [thread.baseCommit] (via [ThreadPanelState.sinceStartBase]); returns null otherwise so Details reads with its own cache.
+ */
+internal fun reusableSinceStart(
+  state: j3.ui.panel.ThreadPanelState?,
+  thread: j3.threads.J3Thread,
+  scope: j3.ui.right.ChangeScope,
+): j3.changes.ThreadChanges? {
+  if (scope != j3.ui.right.ChangeScope.SINCE_START || state == null || state.sinceStart == null) return null
+  if (state.folder != thread.workDir || state.sinceStartBase != thread.baseCommit) return null
+  return state.sinceStart
+}
+
+/** Stable snapshot key that ignores ticking age text ("now" -> "1m") and changes only when snapshots are added or removed. */
+internal fun snapshotChangeKey(snapshots: j3.ui.panel.SnapshotsSection?): Any? =
+  snapshots?.let { it.older to it.rows.map { r -> r.index } }
+
+/**
+ * Retains one [j3.changes.ChangesReader] per active folder and scope, and coalesces concurrent triggers so at most
+ * one git read runs and superseded waiters drop out instead of queueing behind a blocking lock.
+ */
+internal class DetailsChangesCache(
+  private val loader: ((j3.threads.J3Thread, j3.ui.right.ChangeScope) -> j3.changes.ThreadChanges)? = null,
+) {
   private data class Key(val workDir: String, val scope: j3.ui.right.ChangeScope, val baseBranch: String?, val baseCommit: String?)
   private var key: Key? = null
   private var reader: j3.changes.ChangesReader? = null
+  private val runLock = kotlinx.coroutines.sync.Mutex()
+  private val latestTicket = java.util.concurrent.atomic.AtomicLong(0L)
+
+  suspend fun readCoalesced(thread: j3.threads.J3Thread, scope: j3.ui.right.ChangeScope = detailsChangeScope(thread)): j3.changes.ThreadChanges? {
+    val ticket = latestTicket.incrementAndGet()
+    return runLock.withLock {
+      if (latestTicket.get() != ticket) return@withLock null
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        if (latestTicket.get() != ticket) null else read(thread, scope)
+      }
+    }
+  }
 
   @Synchronized
   fun read(thread: j3.threads.J3Thread, scope: j3.ui.right.ChangeScope = detailsChangeScope(thread)): j3.changes.ThreadChanges {
+    if (loader != null) return loader.invoke(thread, scope)
     if (thread.baseCommit == null && thread.sessionId == null) return j3.changes.ThreadChanges(emptyList(), null)
     return try {
       val wanted = Key(thread.workDir, scope, thread.baseBranch, thread.baseCommit)

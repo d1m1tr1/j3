@@ -65,9 +65,11 @@ import j3.ui.kit.IconButtonSize
 import j3.ui.kit.Kit
 import j3.ui.kit.KitButton
 import j3.ui.kit.KitRadius
+import j3.ui.kit.KitRing
 import j3.ui.kit.KitSpace.dp as S
 import j3.ui.kit.KitSpace.stroke as KitStroke
 import j3.ui.kit.KitTooltip
+import j3.ui.kit.RingKind
 import j3.ui.kit.StatusDot
 import j3.ui.kit.kitFocusRing
 import j3.ui.kit.kitPress
@@ -92,7 +94,6 @@ private const val KV_KEY_W_PX = 68
 private const val SNAP_TURN_W_PX = 46
 private const val USER_BADGE_PX = 14
 private const val PROJECT_DOT_PX = 9
-private const val RING_STROKE_PX = 1.4f
 private const val GLYPH_STROKE_PX = 1.5f
 
 private val NARROW_CUT = NARROW_CUT_PX.dp
@@ -326,7 +327,7 @@ private fun StepPill(text: String, command: Boolean, elapsed: String, onClick: (
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(S.s1_5),
   ) {
-    MiniRing(Kit.colors.success, filled = false)
+    KitRing(RingKind.Live, Kit.colors.success, Kit.size.icon, turning = true, identity = text)
     Text(
       text,
       color = Kit.colors.ink,
@@ -379,7 +380,13 @@ private fun TasksGroup(tasks: WorkTasks, defaultFolded: Boolean, key: String?, n
           if (task.done) continue
           val taskElapsed = task.since?.takeIf { task.running }?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s1_5)) {
-            MiniRing(if (task.running) Kit.colors.success else Kit.colors.inkMuted, filled = false)
+            KitRing(
+              if (task.running) RingKind.Live else RingKind.Closed,
+              if (task.running) Kit.colors.success else Kit.colors.inkMuted,
+              Kit.size.icon,
+              turning = task.running,
+              identity = task.text,
+            )
             Text(
               task.text,
               color = if (task.running) Kit.colors.ink else Kit.colors.inkMuted,
@@ -442,7 +449,7 @@ private fun BackgroundGroup(
                 horizontalArrangement = Arrangement.spacedBy(S.s1_5),
               ) {
                 FoldChevron(open = false, color = Kit.colors.inkMuted)
-                MiniRing(if (asks) Kit.colors.warning else Kit.colors.success, filled = false)
+                KitRing(RingKind.Live, if (asks) Kit.colors.warning else Kit.colors.success, Kit.size.icon, turning = true, identity = item.key)
                 j3.ui.chat.LineIcon(
                   if (item.kind == BackgroundKind.COMMAND) listOf("M2.5 4.5l3.5 3.5-3.5 3.5", "M8 11.5h5.5")
                   else listOf("M8 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5z", "M3.5 13c.8-2 2.4-3 4.5-3s3.7 1 4.5 3"),
@@ -575,7 +582,7 @@ private fun EndedGroup(threadId: String?, items: List<WorkBackground>, live: Liv
               when (item.state) {
                 BackgroundState.FINISHED -> MiniTick(Kit.colors.success)
                 BackgroundState.FAILED -> MiniCross(Kit.colors.danger)
-                else -> MiniRing(Kit.colors.inkMuted, filled = false)
+                else -> KitRing(RingKind.Closed, Kit.colors.inkMuted, Kit.size.icon)
               }
               Text(
                 item.label,
@@ -614,7 +621,7 @@ private fun EarlierTasksGroup(threadId: String?, tasks: List<j3.threads.WorkTask
         }
         for (task in tasks) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s1_5)) {
-            MiniRing(Kit.colors.inkMuted, filled = false)
+            KitRing(RingKind.Closed, Kit.colors.inkMuted, Kit.size.icon)
             Text(task.text, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
           }
         }
@@ -1178,14 +1185,6 @@ private fun SimpleKv(key: String, value: String) {
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
     Text(key, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, softWrap = false, modifier = Modifier.width(KV_KEY_W_PX.dp))
     Text(value, color = Kit.colors.ink, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-  }
-}
-
-@Composable
-private fun MiniRing(color: Color, filled: Boolean) {
-  Canvas(Modifier.size(Kit.size.icon.dp)) {
-    if (filled) drawCircle(color, radius = size.minDimension / 2f)
-    else drawCircle(color, radius = size.minDimension / 2f - KitStroke.toPx(), style = Stroke(width = RING_STROKE_PX.dp.toPx()))
   }
 }
 
