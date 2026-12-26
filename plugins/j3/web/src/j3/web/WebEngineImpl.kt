@@ -269,7 +269,7 @@ internal class ChromiumPage(
     onEdt {
       scaledHost?.applyPageSize(size)
       if (usable()) {
-        scope.launch { controls?.applyEmulation(document, size) }
+        scope.launch { controls?.applyEmulation(size) }
       }
     }
   }
@@ -344,7 +344,7 @@ internal class ChromiumPage(
     val factory = JBCefOSRHandlerFactory.getInstance()
     val panel = factory.createComponent(true)
     val baseHandler = factory.createCefRenderHandler(panel)
-    val renderHandler = wrapRenderHandler(baseHandler) { scaledHost?.onCefFrame() }
+    val renderHandler = wrapRenderHandler(baseHandler, { scaledHost?.onCefFrame() }, { scaledHost?.onCefCursor(it) })
     val cef = CefBrowserOsrWithHandler(session.cefClient, "about:blank", context, renderHandler, panel, null, null)
     return JBCefBrowser.createBuilder().setClient(session).setOffScreenRendering(true).setCefBrowser(cef).build()
   }
@@ -401,7 +401,7 @@ internal class ChromiumPage(
       keepZoom()
       // Always reconcile all three CDP emulation settings on every committed document, including normal (null) state (#130).
       val desired = activePageSize
-      scope.launch { controls?.applyEmulation(document, desired) }
+      scope.launch { controls?.applyEmulation(desired) }
     }
   }
 
@@ -502,10 +502,15 @@ internal class ChromiumPage(
 }
 
 /**
- * Wraps JCEF's render handler so every painted frame (local or remote shared-memory) also repaints [ScaledPageHost]
- * when a centered scaled page is active, preventing stale frames when the drawn rectangle lies outside `(0, 0, pageW, pageH)`.
+ * Wraps JCEF's render handler so every painted frame (local or remote shared-memory) repaints [ScaledPageHost]
+ * and every Chromium cursor change updates the scaled overlay's cursor directly (AWT's `setCursor` does not fire a
+ * `PropertyChangeEvent`).
  */
-private fun wrapRenderHandler(base: org.cef.handler.CefRenderHandler, onFrame: () -> Unit): org.cef.handler.CefRenderHandler =
+private fun wrapRenderHandler(
+  base: org.cef.handler.CefRenderHandler,
+  onFrame: () -> Unit,
+  onCursor: (Int) -> Unit,
+): org.cef.handler.CefRenderHandler =
   if (base is org.cef.handler.CefNativeRenderHandler) {
     object : org.cef.handler.CefNativeRenderHandler by base {
       override fun onPaint(browser: CefBrowser, popup: Boolean, dirtyRects: Array<java.awt.Rectangle>, buffer: java.nio.ByteBuffer, width: Int, height: Int) {
@@ -517,6 +522,12 @@ private fun wrapRenderHandler(base: org.cef.handler.CefRenderHandler, onFrame: (
         base.onPaintWithSharedMem(browser, popup, dirtyRectsCount, sharedMemName, sharedMemHandle, width, height)
         onFrame()
       }
+
+      override fun onCursorChange(browser: CefBrowser, cursorType: Int): Boolean {
+        val handled = base.onCursorChange(browser, cursorType)
+        onCursor(cursorType)
+        return handled
+      }
     }
   }
   else {
@@ -524,6 +535,12 @@ private fun wrapRenderHandler(base: org.cef.handler.CefRenderHandler, onFrame: (
       override fun onPaint(browser: CefBrowser, popup: Boolean, dirtyRects: Array<java.awt.Rectangle>, buffer: java.nio.ByteBuffer, width: Int, height: Int) {
         base.onPaint(browser, popup, dirtyRects, buffer, width, height)
         onFrame()
+      }
+
+      override fun onCursorChange(browser: CefBrowser, cursorType: Int): Boolean {
+        val handled = base.onCursorChange(browser, cursorType)
+        onCursor(cursorType)
+        return handled
       }
     }
   }
@@ -533,7 +550,7 @@ private fun wrapRenderHandler(base: org.cef.handler.CefRenderHandler, onFrame: (
  * sizes [osrPanel] to the chosen page dimensions so `JBCefOsrHandler.getViewRect` and `Page.captureScreenshot`
  * render the full page at native DPR, paints it scaled to fit (never > 100%) centered on a sunken background,
  * forwards translated pointer/focus events directly to [inputTarget] (`cef.uiComponent`), clamps drags/releases
- * that began inside the page when dragged into the margin, and mirrors [inputTarget]'s cursor onto the overlay.
+ * that began inside the page when dragged into the margin, and mirrors Chromium's cursor onto the overlay.
  */
 private class ScaledPageHost(
   private val osrPanel: JComponent,
@@ -542,14 +559,11 @@ private class ScaledPageHost(
 ) : JPanel(null) {
   @Volatile private var pageSize: PageSize? = null
   @Volatile private var lastFit: ViewportFit? = null
+  @Volatile private var lastPageCursor: java.awt.Cursor = java.awt.Cursor.getDefaultCursor()
   private var pressedInPage: Boolean = false
   private var pointerInPage: Boolean = false
   private val ground = JBColor(0xF2F3F5, 0x1E1F22)
   private val edge = JBColor(0xD3D5DB, 0x393B40)
-
-  private val cursorSync = java.beans.PropertyChangeListener {
-    if (pointerInPage || pressedInPage) glass.cursor = inputTarget.cursor
-  }
 
   private val glass = object : JComponent() {
     init {
@@ -577,14 +591,11 @@ private class ScaledPageHost(
   init {
     isOpaque = true
     background = ground
-    inputTarget.addPropertyChangeListener("cursor", cursorSync)
     add(glass)
     add(osrPanel)
   }
 
-  fun dispose() {
-    inputTarget.removePropertyChangeListener("cursor", cursorSync)
-  }
+  fun dispose() {}
 
   fun onCefFrame() {
     if (pageSize == null) return
@@ -593,11 +604,20 @@ private class ScaledPageHost(
     }
   }
 
+  fun onCefCursor(cursorType: Int) {
+    val next = runCatching { java.awt.Cursor(cursorType) }.getOrDefault(java.awt.Cursor.getDefaultCursor())
+    lastPageCursor = next
+    SwingUtilities.invokeLater {
+      if (pageSize != null && (pointerInPage || pressedInPage)) glass.cursor = next
+    }
+  }
+
   fun applyPageSize(size: PageSize?) {
     pageSize = size
     if (size == null) {
       pressedInPage = false
       pointerInPage = false
+      lastPageCursor = java.awt.Cursor.getDefaultCursor()
       glass.cursor = java.awt.Cursor.getDefaultCursor()
     }
     revalidate()
@@ -670,7 +690,7 @@ private class ScaledPageHost(
     }
     pressedInPage = true
     pointerInPage = true
-    glass.cursor = inputTarget.cursor
+    glass.cursor = lastPageCursor
     inputTarget.requestFocusInWindow()
     dispatchMouse(e, pt)
   }
@@ -706,7 +726,7 @@ private class ScaledPageHost(
       return
     }
     pointerInPage = true
-    glass.cursor = inputTarget.cursor
+    glass.cursor = lastPageCursor
     dispatchMouse(e, pt)
   }
 

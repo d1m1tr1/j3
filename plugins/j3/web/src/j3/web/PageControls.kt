@@ -108,13 +108,43 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
 
   /**
    * Applies or clears all three CDP mobile/touch emulation settings without altering User-Agent (#130).
-   * If a document commit interrupts cleanup or setup, retries once against the current document while [size] is still desired.
+   * Emulation is tab-level (not tied to one DOM snapshot), so document commits during reload/navigation must never
+   * abort cleanup mid-flight; instead we guard strictly on [page.usable] and [page.activePageSize] == [size].
    */
-  suspend fun applyEmulation(document: Long, size: PageSize?) {
-    val ok = forUser(document) { emulate(size); true }
-    if (ok == null && page.usable() && page.activePageSize == size) {
-      val currentDoc = page.document
-      if (currentDoc != document) forUser(currentDoc) { emulate(size); true }
+  suspend fun applyEmulation(size: PageSize?) = lock.withLock {
+    try {
+      withContext(Dispatchers.IO) {
+        suspend fun sendTab(name: String, params: JsonObject = JsonObject(emptyMap())) {
+          val result = withContext(Dispatchers.EDT) {
+            currentCoroutineContext().ensureActive()
+            if (!page.usable() || page.activePageSize != size) throw Revoked()
+            checkNotNull(browser.devToolsClient).executeDevToolsMethod(name, params.toString())
+          }
+          result.get(3, TimeUnit.SECONDS)
+        }
+        if (size != null && size.touch) {
+          sendTab("Emulation.setDeviceMetricsOverride", buildJsonObject {
+            put("width", size.width)
+            put("height", size.height)
+            put("deviceScaleFactor", 0)
+            put("mobile", true)
+          })
+          sendTab("Emulation.setTouchEmulationEnabled", buildJsonObject { put("enabled", true); put("maxTouchPoints", 5) })
+          sendTab("Emulation.setEmitTouchEventsForMouse", buildJsonObject { put("enabled", true) })
+        }
+        else {
+          sendTab("Emulation.clearDeviceMetricsOverride")
+          sendTab("Emulation.setTouchEmulationEnabled", buildJsonObject { put("enabled", false) })
+          sendTab("Emulation.setEmitTouchEventsForMouse", buildJsonObject { put("enabled", false) })
+        }
+      }
+    }
+    catch (_: Revoked) {
+      Unit
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      logger<PageControls>().info("j3 browser: applyEmulation failed: ${e.javaClass.simpleName}")
     }
   }
 
