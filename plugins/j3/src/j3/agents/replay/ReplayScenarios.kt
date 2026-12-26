@@ -17,6 +17,7 @@ import com.agentclientprotocol.model.ToolCallId
 import com.agentclientprotocol.model.ToolCallLocation
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
+import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -111,6 +112,7 @@ internal object ReplayScenarios {
     "worklog-clear" -> workLogClear
     "worklog-parts" -> workLogParts
     "evidence" -> evidence
+    "terminal-output" -> terminalOutput
     "waiting" -> waiting
     "background" -> background
     "claude-command" -> claudeCommand
@@ -1250,6 +1252,26 @@ internal object ReplayScenarios {
     ReplayStep.Ask("ev-push", "git push origin j3/main", allowed = listOf(stepDone("ev-push"), stepDone("ev-lint", "clean")) + message("Pushed.", 1),
                    refused = listOf(failed("ev-push"), stepDone("ev-lint", "clean")) + message("Not pushed.", 1)),
   )
+
+  /** A command as Codex's adapter tells it to j3: its output in [pieces] and its exit code beside the call, as for a terminal. */
+  private fun inTerminal(id: String, command: String, exit: Int, pieces: List<String>): List<ReplayStep> {
+    fun update(status: ToolCallStatus? = null, meta: JsonObjectBuilder.() -> Unit) = ReplayStep.Send(SessionUpdate.ToolCallUpdate(ToolCallId(id), status = status, _meta = buildJsonObject(meta)))
+    return listOf(ReplayStep.Send(SessionUpdate.ToolCall(
+      ToolCallId(id), command, ToolKind.EXECUTE, ToolCallStatus.IN_PROGRESS, rawInput = buildJsonObject { put("command", command) },
+      _meta = buildJsonObject { put("terminal_info", buildJsonObject { put("terminal_id", id) }) },
+    ))) + pieces.map { piece ->
+      update { put("terminal_output_delta", buildJsonObject { put("data", piece); put("terminal_id", id) }) }
+    } + update(if (exit == 0) ToolCallStatus.COMPLETED else ToolCallStatus.FAILED) {
+      put("terminal_exit", buildJsonObject { put("exit_code", exit); put("terminal_id", id) })
+    }
+  }
+
+  /** Commands whose output comes as for a terminal: a plain one, one with exit code 1, and one with colours. */
+  val terminalOutput: List<ReplayStep> = message("Looking at the folder, then the checks.", 2) +
+    inTerminal("to-ls", "ls docs", 0, listOf("notes.md\npro", "gress.md\nspecs\n")) +
+    inTerminal("to-test", "go test ./internal/pricing/...", 1, listOf("--- FAIL: TestStaleQuote (0.00s)\n", "    feed_test.go:41: got 61s, want 60s\nFAIL\n")) +
+    inTerminal("to-lint", "npm run lint", 0, listOf("\u001B[1mlint\u001B[0m\r\n\u001B[3", "2m\u2713\u001B[39m 42 files, no problems\r\n")) +
+    message("One test fails: the feed keeps a quote one second too long.", 2)
 
   /**
    * The started thread of the drawing `StartThread`: it reads the feed, runs its tests, and works on for 30 seconds,

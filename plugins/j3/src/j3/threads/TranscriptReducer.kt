@@ -15,22 +15,25 @@ const val DIFF_SIDE_MAX_CHARS = 1_000_000
  * [text] cut to [OUTPUT_MAX_CHARS]: its start, a line that says how many characters were left out, and its end. The
  * number is true: the mark takes room from the end, and the number counts that too. The cut is made from the whole
  * text each time, so an output that grows keeps one mark.
+ *
+ * [missing] is for a [text] that lost so many characters in its middle before: they are counted too. It has more than
+ * [OUTPUT_MAX_CHARS] / 2 characters on each side of that place.
  */
-fun capOutput(text: String): String {
-  if (text.length <= OUTPUT_MAX_CHARS) return text
+fun capOutput(text: String, missing: Int = 0): String {
+  if (text.length + missing <= OUTPUT_MAX_CHARS) return text
   val head = OUTPUT_MAX_CHARS / 2
-  var left = text.length - OUTPUT_MAX_CHARS
+  var left = text.length + missing - OUTPUT_MAX_CHARS
   // The number is in the mark and the mark takes room from the end: the two settle after a few rounds.
   repeat(4) {
     val mark = markOf(left)
     val (headEnd, tailStart) = cutAt(text, head, OUTPUT_MAX_CHARS - head - mark.length)
-    val now = tailStart - headEnd
+    val now = tailStart - headEnd + missing
     if (now == left) return text.substring(0, headEnd) + mark + text.substring(tailStart)
     left = now
   }
   val mark = markOf(left)
   val (headEnd, tailStart) = cutAt(text, head, OUTPUT_MAX_CHARS - head - mark.length)
-  return text.substring(0, headEnd) + markOf(tailStart - headEnd) + text.substring(tailStart)
+  return text.substring(0, headEnd) + markOf(tailStart - headEnd + missing) + text.substring(tailStart)
 }
 
 private fun markOf(left: Int) = "\n[j3: ${"%,d".format(java.util.Locale.ROOT, left)} characters left out]\n"

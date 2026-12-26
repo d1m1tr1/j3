@@ -632,6 +632,7 @@ class AcpAgentConnection(
 
   /** Translates incoming protocol updates and prompt responses for this agent (Plan 2.4). */
   @Volatile private var translator: AgentUpdateTranslator = ClaudeAgentTranslator()
+  private val terminalOutput = TerminalOutput()
 
   /** The raw JSON result of the last prompt response that closed the open turn. Written with [turnLock] held. */
   private var lastPromptResult: JsonObject? = null
@@ -1552,6 +1553,7 @@ class AcpAgentConnection(
       promptOnWire = PromptOnWire.NOT_SENT
       lastPromptResult = null
       translator.onTurnStart()
+      terminalOutput.clear()
       settleCalls()
       planReviews.clear()
       turnCancelled = false
@@ -1959,7 +1961,8 @@ class AcpAgentConnection(
   /** [toolCommand] via the active [AgentUpdateTranslator]. */
   private fun commandOf(rawInput: JsonElement?): String? = translator.commandOf(rawInput)
 
-  private fun map(update: SessionUpdate): List<AgentEvent> = translator.map(update, translatorContext)
+  private fun map(update: SessionUpdate): List<AgentEvent> =
+    terminalOutput.plain(update)?.let { translator.map(it, translatorContext) }.orEmpty()
 
   private fun commands(update: SessionUpdate.AvailableCommandsUpdate) = AgentEvent.CommandsAvailable(
     update.availableCommands.map { AgentCommand(it.name, it.description, (it.input as? AvailableCommandInput.Unstructured)?.hint) }
