@@ -490,6 +490,7 @@ internal class DevCommands : ProjectActivity {
           }
           "changes-amend" -> changesPicture(project, "amend") { it.amendForDev(true) }
           "changes-long" -> changesPicture(project, "long", longNames = true) {}
+          "log-files" -> logFiles(project)
           "threads-filter-on" -> {
             devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return@watched LOG.info("j3 dev threads-filter-on: not run: $it") }
             val controller = project.service<j3.ui.ThreadsController>()
@@ -2133,6 +2134,87 @@ internal class DevCommands : ProjectActivity {
     val proto = backend.resolve("libs/proto")
     ok = ok && devGitOk(proto, "config", "user.name", "j3 dev") && devGitOk(proto, "config", "user.email", "j3-dev@example.invalid") && devGitOk(proto, "config", "commit.gpgsign", "false")
     return many.takeIf { ok }
+  }
+
+  /**
+   * The buttons over the changed files of the Git log (#133): `Show in Files` for no file, for one, and for one that is
+   * not on the disk, each as `dev-log-files-<state>-<theme>.png`, and what a press selects in Files.
+   */
+  private suspend fun logFiles(project: Project) {
+    val folder = devManyProject(project, "log-files") ?: return
+    showWindow(project, j3.ui.windows.J3Window.FILES)
+    showWindow(project, j3.ui.windows.J3Window.GIT_LOG)
+    project.service<j3.ui.ThreadsController>().showProject(folder)
+    // The log takes a moment to know new roots.
+    delay(8000)
+    val said = ArrayList<String>()
+    val file = java.nio.file.Path.of(folder, "web", "index.html")
+    val text = withContext(Dispatchers.IO) { Files.readString(file) }
+    val laf = com.intellij.ide.ui.LafManager.getInstance()
+    val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+    val ui = withContext(Dispatchers.EDT) {
+      com.intellij.vcs.log.impl.VcsLogContentUtil.findLogUi(project, com.intellij.vcs.log.ui.MainVcsLogUi::class.java, false) { it.id == com.intellij.vcs.log.impl.VcsLogManager.MAIN_LOG_ID }
+    } ?: return LOG.info("j3 dev log-files: no log")
+    val browser = withContext(Dispatchers.EDT) { com.intellij.util.ui.UIUtil.findComponentOfType(ui.mainComponent, com.intellij.vcs.log.ui.frame.VcsLogChangesBrowser::class.java) }
+                  ?: return LOG.info("j3 dev log-files: no list of files")
+    val tree = withContext(Dispatchers.EDT) { com.intellij.util.ui.UIUtil.findComponentOfType(browser, javax.swing.JTree::class.java) }
+               ?: return LOG.info("j3 dev log-files: no tree of files")
+    fun changed(): javax.swing.tree.TreePath? = com.intellij.util.ui.tree.TreeUtil.treePathTraverser(tree).firstOrNull { path ->
+      val node = path.lastPathComponent as? javax.swing.tree.DefaultMutableTreeNode
+      (node?.userObject as? com.intellij.openapi.vcs.changes.Change)?.afterRevision?.file?.name == "index.html"
+    }
+    var change: javax.swing.tree.TreePath? = null
+    for (row in 0 until withContext(Dispatchers.EDT) { ui.table.rowCount }) {
+      withContext(Dispatchers.EDT) { ui.table.selectionModel.setSelectionInterval(row, row) }
+      delay(1500)
+      change = withContext(Dispatchers.EDT) { changed() }
+      if (change != null) break
+    }
+    if (change == null) return LOG.info("j3 dev log-files: no commit with index.html in ${withContext(Dispatchers.EDT) { ui.table.rowCount }} rows")
+    val action = com.intellij.openapi.actionSystem.ActionManager.getInstance().getAction("j3.GitLog.ShowInFiles")
+    suspend fun picture(state: String, theme: String) {
+      withContext(Dispatchers.EDT) { browser.toolbar.updateActionsAsync() }
+      delay(1500)
+      withContext(Dispatchers.EDT) {
+        val buttons = com.intellij.util.ui.UIUtil.findComponentsOfType(browser.toolbar.component, com.intellij.openapi.actionSystem.impl.ActionButton::class.java)
+        said += "$state-$theme=" + buttons.map { "${it.presentation.text}:${if (it.isEnabled) "on" else "grey"}@${it.x}" }
+        val image = BufferedImage(browser.width * 2, browser.height * 2, BufferedImage.TYPE_INT_RGB)
+        val graphics = image.createGraphics()
+        graphics.scale(2.0, 2.0)
+        browser.paint(graphics)
+        graphics.dispose()
+        ImageIO.write(image, "png", J3Paths.home().resolve("dev-log-files-$state-$theme.png").toFile())
+      }
+    }
+    try {
+      for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
+        withContext(Dispatchers.EDT) { laf.setCurrentLookAndFeel(laf.installedThemes.first { it.id == theme }, false); laf.updateUI() }
+        delay(1500)
+        withContext(Dispatchers.EDT) { tree.clearSelection() }
+        picture("none", name)
+        withContext(Dispatchers.EDT) { tree.selectionPath = change }
+        picture("one", name)
+        withContext(Dispatchers.IO) { Files.delete(file) }
+        picture("gone", name)
+        withContext(Dispatchers.IO) { Files.writeString(file, text) }
+      }
+      // The file is back: the button learns of it with the next look at the row.
+      withContext(Dispatchers.EDT) { browser.toolbar.updateActionsAsync() }
+      delay(1000)
+      withContext(Dispatchers.EDT) {
+        val button = com.intellij.util.ui.UIUtil.findComponentsOfType(browser.toolbar.component, com.intellij.openapi.actionSystem.impl.ActionButton::class.java).first { it.action === action }
+        said += "pressed=${button.isEnabled}"
+        button.click()
+      }
+      delay(3000)
+      val tab = withContext(Dispatchers.EDT) { ToolWindowManager.getInstance(project).getToolWindow("Files")?.component?.let { com.intellij.util.ui.UIUtil.findComponentOfType(it, j3.ui.right.FilesTab::class.java) }?.describe() }
+      said += "files=[$tab]"
+    }
+    finally {
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { if (!Files.exists(file)) Files.writeString(file, text) }
+      withContext(kotlinx.coroutines.NonCancellable + Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+    }
+    LOG.info("j3 dev log-files: $said")
   }
 
   /** The j3 project `many`, scanned and attached. Gives its folder; null, with a line in the log, when it is not there. */
