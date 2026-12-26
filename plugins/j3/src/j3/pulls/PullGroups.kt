@@ -29,13 +29,14 @@ internal fun PullsView.ownRead(): PullsView.Shown? = when (this) {
   is PullsView.Failed, PullsView.Waiting -> null
 }
 
-/** A folder can become a repository after the last scan. Check only its own Git entry. */
-internal fun pullRepositories(folder: String, scan: List<Repo>?): List<Repo> {
+/** Include a new checkout or a project inside a checkout with a GitHub origin. */
+internal fun pullRepositories(folder: String, scan: List<Repo>?, projectSlug: () -> String? = { j3.git.originSlug(folder) }): List<Repo> {
   val repos = scan.orEmpty()
   val self = repos.firstOrNull { it.root == folder }
   if (self != null) return if (repos.first() == self) repos else listOf(self) + (repos - self)
   val git = Path.of(folder, ".git")
-  if (!Files.exists(git, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(git)) return repos
+  if (Files.isSymbolicLink(git)) return repos
+  if (!Files.exists(git, LinkOption.NOFOLLOW_LINKS) && projectSlug() == null) return repos
   return listOf(Repo(folder, folder, j3.repos.folderName(folder), RepoKind.SELF)) + repos
 }
 

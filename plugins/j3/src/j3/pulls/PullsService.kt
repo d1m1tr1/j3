@@ -92,10 +92,11 @@ class PullsService(@Suppress("unused") private val project: Project, private val
       reading.withLock {
         fun current() = wanted === ask && visible
         if (!current() || !pullsDue(devReads[folder], now())) return@withLock
-        val repos = pullRepositories(folder, j3.repos.RepoService.getInstance().repos.value[folder]?.repos)
+        val projectSlug by lazy { slugOf(folder) }
+        val repos = pullRepositories(folder, j3.repos.RepoService.getInstance().repos.value[folder]?.repos) { projectSlug }
         val view = reader.read(
           ask, repos, expanded, branch, now, ::current,
-          slugOf = { if (it.root == folder) slugOf(folder) else j3.git.originSlug(it.root) },
+          slugOf = { if (it.root == folder) projectSlug else j3.git.originSlug(it.root) },
           list = { repo, slug -> runner.list(repo.root, slug, ask.mine) },
           threads = branchThreads,
           prepareChips = { prepareChips(branchThreads) },

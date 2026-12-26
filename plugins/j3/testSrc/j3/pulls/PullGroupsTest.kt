@@ -34,12 +34,31 @@ class PullGroupsTest {
   ) {
     val root = folder.toString()
     val child = Repo("$root/api", root, "api", RepoKind.SIBLING)
-    assertEquals(emptyList<Repo>(), pullRepositories(root, null))
-    assertEquals(listOf(child), pullRepositories(root, listOf(child)))
+    assertEquals(emptyList<Repo>(), pullRepositories(root, null) { null })
+    assertEquals(listOf(child), pullRepositories(root, listOf(child)) { null })
     java.nio.file.Files.createDirectory(folder.resolve(".git"))
     val self = Repo(root, root, folder.fileName.toString(), RepoKind.SELF)
     assertEquals(listOf(self), pullRepositories(root, null))
     assertEquals(listOf(self, child), pullRepositories(root, listOf(child)))
+  }
+
+  @Test fun `a project inside a checkout keeps the enclosing origin before its children`(
+    @org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path,
+  ) {
+    val checkout = folder.toString()
+    assertTrue(j3.git.runGit(checkout, "init", "-q").ok)
+    assertTrue(j3.git.runGit(checkout, "remote", "add", "origin", "https://github.com/acme/shop.git").ok)
+    val root = java.nio.file.Files.createDirectories(folder.resolve("packages/app")).toString()
+    val slug = j3.git.originSlug(root)
+    assertEquals("acme/shop", slug)
+    val self = Repo(root, root, "app", RepoKind.SELF)
+    val child = Repo("$root/api", root, "api", RepoKind.SIBLING)
+    assertEquals(listOf(self), pullRepositories(root, null))
+    val repos = pullRepositories(root, listOf(child))
+    assertEquals(listOf(self, child), repos)
+    val info = shipRepositories(repos, root, slug, setOf(child.root))!!
+    assertEquals("acme/shop", info.slug)
+    assertEquals("Changes in api stay as they are. They are not part of this pull request.", info.note)
   }
 
   @Test fun `the project wins a duplicate address and keeps its thread link`() {

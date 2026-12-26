@@ -170,15 +170,21 @@ internal class ShipController(private val project: Project, private val scope: C
     // Without a base no pull request can be asked for: the sheet says why, and nothing runs.
     val plan = if (base == null && ShipStep.CREATE in planned.steps) planned.copy(steps = emptyList(), refusal = j3.pulls.SHIP_NO_BASE) else planned
     val known = j3.repos.RepoService.getInstance()
-    val repos = if (thread.worktreePath == null) j3.pulls.pullRepositories(workDir, known.repos.value[thread.projectPath]?.repos)
-                else known.worktreeRepos.value[threadId].orEmpty().filter { it.root == workDir || it.root.startsWith("$workDir/") }
+    var displaySlug = slug
+    val repos = if (thread.worktreePath == null) {
+      j3.pulls.pullRepositories(workDir, known.repos.value[thread.projectPath]?.repos) {
+        displaySlug = slug ?: pulls.slugOf(workDir)
+        displaySlug
+      }
+    }
+    else known.worktreeRepos.value[threadId].orEmpty().filter { it.root == workDir || it.root.startsWith("$workDir/") }
     val others = j3.changes.otherRepos(workDir, repos)
     val changed = if (others.isEmpty()) emptySet() else {
       val reads = j3.changes.readRepoChanges(others, j3.changes.ChangesReader(), max = others.size, environment = gitEnv)
       reads.filter { j3.changes.repoFileCount(listOf(it)) > 0 }.mapTo(HashSet()) { it.repo.root }
     }
     val sheet = j3.pulls.shipSheet(plan, selection.paths.size, message, thread.title, branch, push, slug, base.orEmpty(), pull?.takeIf { it.state == PullState.OPEN })
-    return ShipView.Ready(facts, plan, sheet.copy(repositories = j3.pulls.shipRepositories(repos, workDir, slug, changed)))
+    return ShipView.Ready(facts, plan, sheet.copy(repositories = j3.pulls.shipRepositories(repos, workDir, displaySlug, changed)))
   }
 
   /**
