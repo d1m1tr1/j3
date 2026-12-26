@@ -129,7 +129,7 @@ fun findWorktreeFiles(folder: Path, afterLook: (String) -> Unit = {}, tracked: (
   val candidates = ArrayList<String>()
   try {
     val top = folder.toRealPath()
-    fun kind(path: Path): BasicFileAttributes? = try { Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) } catch (_: java.nio.file.NoSuchFileException) { null }
+    fun kind(path: Path): BasicFileAttributes? = try { j3.disk.attributesOf(path, LinkOption.NOFOLLOW_LINKS) } catch (_: java.nio.file.NoSuchFileException) { null }
     fun isFile(path: Path) = kind(path)?.isRegularFile == true
     fun isFolder(path: Path) = kind(path)?.let { it.isDirectory && !it.isSymbolicLink } == true
     /** The names of the regular files of [dir] that [wanted] says yes to, sorted, a few of them. */

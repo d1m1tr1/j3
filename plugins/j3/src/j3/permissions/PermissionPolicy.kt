@@ -64,13 +64,13 @@ fun decide(
  * True when any segment of [path] is `.git`, whatever its case, as the path is written and once links are followed.
  * A worktree has a `.git` file in place of the folder, and that file counts too. Git runs the hooks and the config
  * of a `.git` folder at the next commit, so an edit there is code that runs without the user. A path that cannot be
- * parsed or resolved counts as one.
+ * parsed or resolved counts as one. On [windows] the other spellings of that name do too ([j3.disk.isGitName]).
  */
-private fun inGitFolder(path: String): Boolean {
+internal fun inGitFolder(path: String, windows: Boolean = j3.agents.ON_WINDOWS): Boolean {
   try {
     val written = Path.of(path)
-    if (written.any { it.toString().equals(".git", ignoreCase = true) }) return true
-    return real(written.normalize()).any { it.toString().equals(".git", ignoreCase = true) }
+    if (written.any { j3.disk.isGitName(it.toString(), windows) }) return true
+    return real(written.normalize()).any { j3.disk.isGitName(it.toString(), windows) }
   }
   catch (_: InvalidPathException) {
     return true
@@ -128,7 +128,7 @@ private fun isOneOf(path: String, files: List<String>): Boolean {
       // The file itself, where it is said to be: one that is a link, or lies in a folder that is one, could be any
       // file of the disk by now, and is not written without the user. Above that folder links are the user's own.
       val folder = named.parent
-      named.isAbsolute && folder != null && !Files.isSymbolicLink(named) && !Files.isSymbolicLink(folder) &&
+      named.isAbsolute && folder != null && !j3.disk.isLink(named) && !j3.disk.isLink(folder) &&
       (!Files.exists(named, LinkOption.NOFOLLOW_LINKS) || oneName(named)) && real(named.normalize()).let { own ->
         // Exactly the thread's own file: under its own name, in the folder it is named in.
         own == real && own.fileName == named.fileName && own.parent?.fileName == folder.fileName
@@ -149,7 +149,7 @@ private fun isOneOf(path: String, files: List<String>): Boolean {
  * cannot be read, the answer is no.
  */
 private fun oneName(file: Path): Boolean = try {
-  Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && (Files.getAttribute(file, "unix:nlink", LinkOption.NOFOLLOW_LINKS) as? Number)?.toInt() == 1
+  Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && j3.disk.linksOf(file, LinkOption.NOFOLLOW_LINKS) == 1
 }
 catch (_: IOException) { false }
 catch (_: UnsupportedOperationException) { false }
