@@ -6,6 +6,8 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.Disposer
+import j3.browser.PageSize
+import j3.browser.SizeOwner
 import j3.browser.WebCommand
 import j3.browser.WebEdit
 import j3.browser.WebEngine
@@ -13,6 +15,8 @@ import j3.browser.WebEvents
 import j3.browser.WebPage
 import j3.browser.WebReply
 import j3.browser.WebSpot
+import j3.browser.pageSizeError
+import j3.browser.validPageSize
 import j3.talk.AtResume
 import j3.talk.BrowserGate
 import j3.ui.chat.ThreadVirtualFile
@@ -92,7 +96,7 @@ internal fun startsTakenOver(takenOver: Boolean, segment: Int, now: Int): Boolea
 /** Keep observations tied to one document. An action can itself navigate the tab. */
 internal fun WebCommand.acceptsDocument(before: Long, after: Long): Boolean = when (this) {
   WebCommand.Read, WebCommand.Diagnostics, WebCommand.Screenshot -> before == after
-  is WebCommand.Click, is WebCommand.Type, is WebCommand.Press, is WebCommand.Scroll, is WebCommand.Navigate -> true
+  is WebCommand.Click, is WebCommand.Type, is WebCommand.Press, is WebCommand.Scroll, is WebCommand.Navigate, is WebCommand.Resize -> true
 }
 
 private val tabs = ConcurrentHashMap<String, LiveTab>()
@@ -130,6 +134,15 @@ internal fun browserAgentChanged(thread: String) {
   val of = tabs.values.filter { it.owner == thread }
   for (tab in of) tab.agentGone()
   if (of.isNotEmpty()) com.intellij.openapi.application.ApplicationManager.getApplication()?.invokeLater { for (tab in of) tab.takeOverFromGone() }
+}
+
+/** An agent turn ended: clear any agent-set page size on tabs of [thread], keeping user-set page sizes (#130). */
+internal fun browserTurnEnded(thread: String) {
+  val of = tabs.values.filter { it.owner == thread }
+  if (of.isEmpty()) return
+  val app = com.intellij.openapi.application.ApplicationManager.getApplication()
+  if (app != null) app.invokeLater { for (tab in of) tab.clearAgentPageSize() }
+  else for (tab in of) tab.clearAgentPageSize()
 }
 
 /** A tab that is to be opened beside another one, as [openBrowserTab] takes it. */
@@ -372,6 +385,18 @@ internal class LiveTab(
     state.update { it.copy(zoom = next) }
     page?.zoomTo(next)
   }
+
+  override fun setPageSize(size: PageSize?) {
+    if (size != null && !validPageSize(size.width, size.height)) return
+    state.update { it.copy(pageSize = size) }
+    page?.pageSize(size)
+  }
+
+  /** Resets an agent-set page size while leaving a user-set page size intact (#130). */
+  internal fun clearAgentPageSize() {
+    if (closed) return
+    if (state.value.pageSize?.byAgent == true) setPageSize(null)
+  }
   override var onMenu: ((WebSpot) -> Unit)? = null
   override var onLeave: ((next: Boolean) -> Unit)? = null
   override fun leaves(next: Boolean) {
@@ -417,7 +442,9 @@ internal class LiveTab(
     access.takeOver()
     keep(takenOver = true, userOnly = false)
     page?.diagnosticsEnabled(false)
-    state.update { it.copy(control = BrowserControl.USER, userOnly = false, actedIn = null) }
+    val clearAgentSize = state.value.pageSize?.byAgent == true
+    state.update { it.copy(control = BrowserControl.USER, userOnly = false, actedIn = null, pageSize = if (clearAgentSize) null else it.pageSize) }
+    if (clearAgentSize) page?.pageSize(null)
   }
 
   /** Where the tab is, or where it failed to go: what Resume gives. */
@@ -488,6 +515,13 @@ internal class LiveTab(
   suspend fun act(thread: String, command: WebCommand, gate: BrowserGate, valid: () -> Boolean): WebReply {
     val stamp = access.version
     if (local != null && command.acts()) return localReadOnly()
+    if (command is WebCommand.Resize) {
+      val current = state.value.pageSize
+      if (current != null && current.owner == SizeOwner.USER) {
+        return WebReply("The user set this tab's page size (${current.width} × ${current.height}). It holds until Reset.", error = true)
+      }
+      command.size?.let { ps -> pageSizeError(ps.width, ps.height)?.let { return WebReply(it, error = true) } }
+    }
     val (revision, address) = shown
     val target = (command as? WebCommand.Navigate)?.url ?: address
     val preview = local == null && command.acts() && userPreview(thread, target)
@@ -496,13 +530,25 @@ internal class LiveTab(
     fun allowed() = access.allows(thread, stamp) && available(thread) && valid() && (!preview || userPreview(thread, target))
     return serial.withLock {
       if (!allowed() || revision != document) return@withLock refused()
+      if (command is WebCommand.Resize) {
+        val current = state.value.pageSize
+        if (current != null && current.owner == SizeOwner.USER) {
+          return@withLock WebReply("The user set this tab's page size (${current.width} × ${current.height}). It holds until Reset.", error = true)
+        }
+      }
       val target = withContext(host.ui()) {
         if (!allowed()) return@withContext null
         state.update { it.copy(control = BrowserControl.AGENT, actedIn = host.turn()) }
         page
       } ?: return@withLock refused()
       val result = target.perform(command, revision, ::allowed)
-      if (allowed() && command.acceptsDocument(revision, document)) result else refused()
+      if (allowed() && command.acceptsDocument(revision, document)) {
+        if (command is WebCommand.Resize && !result.error) {
+          state.update { it.copy(pageSize = command.size) }
+        }
+        result
+      }
+      else refused()
     }
   }
 

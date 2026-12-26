@@ -1,5 +1,8 @@
 package j3.talk
 
+import j3.browser.PageSize
+import j3.browser.SizeOwner
+import j3.browser.SizePreset
 import j3.browser.WebCommand
 import j3.browser.WebReply
 import j3.permissions.PermissionMode
@@ -42,13 +45,20 @@ class BrowserToolsTest {
     browserRequest("browser_$operation", Json.parseToJsonElement(arguments).jsonObject)
 
   @Test
-  fun `all ten tools have closed schemas and produce typed commands`() {
-    assertEquals(10, browserSchemas.size)
+  fun `all eleven tools have closed schemas and produce typed commands`() {
+    assertEquals(11, browserSchemas.size)
     for (schema in browserSchemas) {
+      val name = schema.getValue("name").jsonPrimitive.content
       val input = schema.getValue("inputSchema").jsonObject
       assertFalse(input.getValue("additionalProperties").jsonPrimitive.boolean)
       val required = input.getValue("required").jsonArray.map { it.jsonPrimitive.content }.toSet()
-      assertEquals(input.getValue("properties").jsonObject.keys, required)
+      if (name == "browser_resize") {
+        assertEquals(setOf("tab"), required)
+        assertTrue(schema.getValue("description").jsonPrimitive.content.contains("never resize the window"))
+      }
+      else {
+        assertEquals(input.getValue("properties").jsonObject.keys, required)
+      }
     }
     assertEquals("list", request("list", "{}")?.operation)
     assertEquals(WebCommand.Navigate(url), request("open", """{"url":"$url"}""")?.command)
@@ -60,6 +70,20 @@ class BrowserToolsTest {
     assertEquals(WebCommand.Type("abc"), request("type", """{"tab":"$tab","text":"abc"}""")?.command)
     assertEquals(WebCommand.Press("Enter"), request("press", """{"tab":"$tab","key":"Enter"}""")?.command)
     assertEquals(WebCommand.Scroll(-4096), request("scroll", """{"tab":"$tab","down":-4096}""")?.command)
+    assertEquals(WebCommand.Resize(PageSize(390, 844, SizePreset.PHONE, SizeOwner.AGENT)), request("resize", """{"tab":"$tab","preset":"phone"}""")?.command)
+    assertEquals(WebCommand.Resize(PageSize(768, 1024, SizePreset.TABLET, SizeOwner.AGENT)), request("resize", """{"tab":"$tab","preset":"tablet"}""")?.command)
+    assertEquals(WebCommand.Resize(PageSize(1280, 800, SizePreset.DESKTOP, SizeOwner.AGENT)), request("resize", """{"tab":"$tab","preset":"desktop"}""")?.command)
+    assertEquals(WebCommand.Resize(PageSize(412, 915, null, SizeOwner.AGENT)), request("resize", """{"tab":"$tab","width":412,"height":915}""")?.command)
+    assertEquals(WebCommand.Resize(null), request("resize", """{"tab":"$tab","reset":true}""")?.command)
+    // Out of range reports a clear message to the agent.
+    val outOfRange = request("resize", """{"tab":"$tab","width":100,"height":800}""")!!
+    assertNull(outOfRange.command)
+    assertTrue(outOfRange.error!!.contains("240") && outOfRange.error.contains("3840"))
+    // Mixed or incomplete resize arguments are rejected.
+    assertNull(request("resize", """{"tab":"$tab"}"""))
+    assertNull(request("resize", """{"tab":"$tab","preset":"phone","reset":true}"""))
+    assertNull(request("resize", """{"tab":"$tab","width":400}"""))
+    assertNull(request("resize", """{"tab":"$tab","reset":false}"""))
   }
 
   @Test

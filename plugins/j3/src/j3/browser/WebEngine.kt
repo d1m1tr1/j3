@@ -98,6 +98,8 @@ interface WebPage : Disposable {
   fun download(url: String, document: Long)
   /** Clear the page history on both sides of manual control. */
   fun diagnosticsEnabled(enabled: Boolean) {}
+  /** Sets or clears a fixed page size independent of the tab size (#130). Call on the event thread. */
+  fun pageSize(size: PageSize?) {}
   /** The caller must check the session, tab and control generation in [allowed], including after suspension. */
   suspend fun perform(command: WebCommand, document: Long, allowed: () -> Boolean): WebReply
 }
@@ -111,6 +113,8 @@ sealed interface WebCommand {
   data class Press(val key: String) : WebCommand
   data class Scroll(val down: Int) : WebCommand
   data class Navigate(val url: String) : WebCommand
+  /** Set a fixed page size, or null to reset to the tab size (#130). */
+  data class Resize(val size: PageSize?) : WebCommand
 }
 
 data class WebReply(val text: String, val png: ByteArray? = null, val error: Boolean = false)

@@ -9,6 +9,7 @@ import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.SystemInfoRt
 import com.intellij.openapi.util.registry.Registry
+import com.intellij.ui.JBColor
 import com.intellij.ui.jcef.JBCefApp
 import com.intellij.ui.jcef.JBCefBrowser
 import com.intellij.ui.jcef.JBCefClient
@@ -17,6 +18,9 @@ import com.intellij.util.system.CpuArch
 import com.jetbrains.cef.JCefAppConfig
 import j3.browser.BrowserDiagnostics
 import j3.browser.MainLoad
+import j3.browser.PagePoint
+import j3.browser.PageSize
+import j3.browser.ViewportFit
 import j3.browser.WebCommand
 import j3.browser.WebEdit
 import j3.browser.WebEngine
@@ -24,6 +28,17 @@ import j3.browser.WebEvents
 import j3.browser.WebPage
 import j3.browser.WebReply
 import j3.browser.WebSpot
+import j3.browser.fitViewport
+import j3.browser.pageToTab
+import j3.browser.tabToPage
+import java.awt.Graphics
+import java.awt.Graphics2D
+import java.awt.RenderingHints
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import java.awt.event.MouseMotionAdapter
+import java.awt.event.MouseWheelEvent
+import javax.swing.JComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -158,9 +173,12 @@ internal class ChromiumPage(
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.EDT)
   private var client: JBCefClient? = null
   private var browser: JBCefBrowser? = null
+  private var scaledHost: ScaledPageHost? = null
   private var pending: String? = null
   private var lastFind = ""
   @Volatile private var controls: PageControls? = null
+  @Volatile var activePageSize: PageSize? = null
+    private set
   val diagnostics = BrowserDiagnostics()
   @Volatile var consoleReady = false
     private set
@@ -236,10 +254,31 @@ internal class ChromiumPage(
     check(!isolated || cef.requestContext === context)
     installHandlers(this, session, cef)
     controls = PageControls(this, cef)
-    component.add(view.component, BorderLayout.CENTER)
+    val host = ScaledPageHost(view.component, cef)
+    scaledHost = host
+    activePageSize?.let { host.applyPageSize(it) }
+    component.add(host, BorderLayout.CENTER)
     component.revalidate()
     component.repaint()
     if (!CefClient.isNativeBrowserCreationStarted(cef)) view.createImmediately()
+  }
+
+  override fun pageSize(size: PageSize?) {
+    activePageSize = size
+    onEdt {
+      scaledHost?.applyPageSize(size)
+      if (usable()) {
+        scope.launch { controls?.applyEmulation(document, size) }
+      }
+    }
+  }
+
+  /** Applies [size] to the Swing host on EDT without re-entering [PageControls]. */
+  internal suspend fun applyHostPageSize(size: PageSize?) {
+    activePageSize = size
+    withContext(Dispatchers.EDT) {
+      if (!closed) scaledHost?.applyPageSize(size)
+    }
   }
 
   /** The last right click, and the frame that it was in. */
@@ -252,12 +291,14 @@ internal class ChromiumPage(
   /** The user made a right click in the frame [frame]; [make] reads what is there, [source] is the address of a picture. On the engine's thread. */
   fun rightClick(frame: String, source: String, make: (id: Long, document: Long) -> WebSpot) {
     if (!usable()) return
-    val made = make(spots.incrementAndGet(), document)
+    val raw = make(spots.incrementAndGet(), document)
+    val mapped = scaledHost?.toTabPoint(raw.x, raw.y)
+    val made = if (mapped != null) raw.copy(x = mapped.x, y = mapped.y) else raw
     spot = made to frame
     if (!made.hasPicture) return onEdt { events.menu(made) }
     // It can be cut out only when it is found by its place: not in a frame of another site, and not while the engine is busy.
     scope.launch {
-      val found = async { controls?.pictureAt(made.document, made.x, made.y, source) }
+      val found = async { controls?.pictureAt(made.document, raw.x, raw.y, source) }
       val node = withTimeoutOrNull(PICTURE_WAIT_MS) { found.await() }
       if (closed || spot?.first !== made) return@launch
       pictureNode = node?.let { made.id to it }
@@ -353,7 +394,12 @@ internal class ChromiumPage(
     loading = true
     title = ""
     changed()
-    if (committed) onEdt(::keepZoom)
+    if (committed) onEdt {
+      keepZoom()
+      activePageSize?.takeIf { it.touch }?.let { ps ->
+        scope.launch { controls?.applyEmulation(document, ps) }
+      }
+    }
   }
 
   /** [address]: the main page was not let there. */
@@ -443,8 +489,133 @@ internal class ChromiumPage(
     scope.cancel()
     remove(this)
     browser?.cefBrowser?.closeDevTools()
+    scaledHost = null
+    activePageSize = null
     controls = null
     client?.let { if (!it.isDisposed) Disposer.dispose(it) }
     component.removeAll()
+  }
+}
+
+/**
+ * Hosts the off-screen JCEF component at a fixed CSS page size (#130, Approach 1):
+ * sizes [osrPanel] to the chosen page dimensions so `JBCefOsrHandler.getViewRect` and `Page.captureScreenshot`
+ * render the full page at native DPR, paints it scaled to fit (never > 100%) centered on a sunken background,
+ * and divides user pointer coordinates by the scale before forwarding to [osrPanel].
+ */
+private class ScaledPageHost(private val osrPanel: JComponent, private val cef: CefBrowser) : JPanel(null) {
+  @Volatile private var pageSize: PageSize? = null
+  @Volatile private var lastFit: ViewportFit? = null
+  private val ground = JBColor(0xF2F3F5, 0x1E1F22)
+  private val edge = JBColor(0xD3D5DB, 0x393B40)
+
+  private val glass = object : JComponent() {
+    init {
+      isOpaque = false
+      isVisible = false
+      addMouseListener(object : MouseAdapter() {
+        override fun mousePressed(e: MouseEvent) { forwardMouse(e, focus = true) }
+        override fun mouseReleased(e: MouseEvent) { forwardMouse(e) }
+        override fun mouseClicked(e: MouseEvent) { forwardMouse(e) }
+        override fun mouseEntered(e: MouseEvent) { forwardMouse(e) }
+        override fun mouseExited(e: MouseEvent) { forwardMouse(e) }
+      })
+      addMouseMotionListener(object : MouseMotionAdapter() {
+        override fun mouseMoved(e: MouseEvent) { forwardMouse(e) }
+        override fun mouseDragged(e: MouseEvent) { forwardMouse(e) }
+      })
+      addMouseWheelListener { e -> forwardWheel(e) }
+    }
+  }
+
+  init {
+    isOpaque = true
+    background = ground
+    add(glass)
+    add(osrPanel)
+  }
+
+  fun applyPageSize(size: PageSize?) {
+    pageSize = size
+    revalidate()
+    doLayout()
+    cef.wasResized(0, 0)
+    repaint()
+  }
+
+  fun toTabPoint(pageX: Int, pageY: Int): PagePoint? {
+    val fit = lastFit ?: return null
+    return if (pageSize != null) pageToTab(pageX, pageY, fit) else null
+  }
+
+  override fun doLayout() {
+    val ps = pageSize
+    if (ps == null) {
+      lastFit = null
+      glass.isVisible = false
+      osrPanel.setBounds(0, 0, width.coerceAtLeast(1), height.coerceAtLeast(1))
+    }
+    else {
+      lastFit = fitViewport(width, height, ps.width, ps.height)
+      osrPanel.setBounds(0, 0, ps.width, ps.height)
+      glass.setBounds(0, 0, width.coerceAtLeast(1), height.coerceAtLeast(1))
+      glass.isVisible = true
+    }
+  }
+
+  override fun paintComponent(g: Graphics) {
+    if (pageSize != null) {
+      g.color = ground
+      g.fillRect(0, 0, width, height)
+    }
+    else {
+      super.paintComponent(g)
+    }
+  }
+
+  override fun paintChildren(g: Graphics) {
+    val ps = pageSize
+    if (ps == null) {
+      super.paintChildren(g)
+      return
+    }
+    val fit = fitViewport(width, height, ps.width, ps.height)
+    lastFit = fit
+    val copy = g.create() as Graphics2D
+    try {
+      copy.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+      copy.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+      copy.translate(fit.offsetX, fit.offsetY)
+      copy.scale(fit.scale, fit.scale)
+      copy.clipRect(0, 0, ps.width, ps.height)
+      osrPanel.paint(copy)
+    }
+    finally {
+      copy.dispose()
+    }
+    g.color = edge
+    g.drawRect(fit.offsetX, fit.offsetY, (fit.drawnWidth - 1).coerceAtLeast(0), (fit.drawnHeight - 1).coerceAtLeast(0))
+  }
+
+  private fun forwardMouse(e: MouseEvent, focus: Boolean = false) {
+    val ps = pageSize ?: return
+    val fit = lastFit ?: fitViewport(width, height, ps.width, ps.height)
+    val pt = tabToPage(e.x, e.y, fit, ps.width, ps.height) ?: return
+    if (focus) osrPanel.requestFocusInWindow()
+    osrPanel.dispatchEvent(
+      MouseEvent(osrPanel, e.id, e.`when`, e.modifiersEx, pt.x, pt.y, e.xOnScreen, e.yOnScreen, e.clickCount, e.isPopupTrigger, e.button)
+    )
+  }
+
+  private fun forwardWheel(e: MouseWheelEvent) {
+    val ps = pageSize ?: return
+    val fit = lastFit ?: fitViewport(width, height, ps.width, ps.height)
+    val pt = tabToPage(e.x, e.y, fit, ps.width, ps.height) ?: return
+    osrPanel.dispatchEvent(
+      MouseWheelEvent(
+        osrPanel, e.id, e.`when`, e.modifiersEx, pt.x, pt.y, e.xOnScreen, e.yOnScreen, e.clickCount,
+        e.isPopupTrigger, e.scrollType, e.scrollAmount, e.wheelRotation, e.preciseWheelRotation,
+      )
+    )
   }
 }

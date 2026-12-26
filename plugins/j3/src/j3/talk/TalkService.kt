@@ -313,6 +313,8 @@ class TalkService(
   private val approveNotes: suspend (String, Long, String, String, Boolean) -> Boolean = { _, _, _, _, _ -> false },
   /** Tells the browser tabs of a thread that the user changed its agent. */
   private val browserAgentChanged: (thread: String) -> Unit = {},
+  /** Tells the browser tabs of a thread that its turn ended, clearing any agent-set page size (#130). */
+  private val browserTurnEnded: (thread: String) -> Unit = {},
   /** Which program an agent is now, by its id: what the user approves is approved for it. */
   private val agentIdentity: (agentId: String) -> j3.threads.AgentIdentity = { j3.threads.AgentIdentity(it) },
   /** GitHub repository (`owner/repo`) for `wait_for`, null when the project has none on GitHub. */
@@ -1138,6 +1140,7 @@ class TalkService(
     }
     if (!valid() || j3.projects.hiddenByRemoval(self.project, removedNow())) return denied()
     val request = browserRequest(name, args) ?: return toolResult("Invalid browser arguments.", true)
+    request.error?.let { return toolResult(it, true) }
     if ((review || mode == PermissionMode.PLAN) && name !in browserReadToolNames) return toolResult(BROWSER_READ_ONLY, true)
     var refusedSite = false
     val gate = BrowserGate { address, userPreview ->
@@ -1289,6 +1292,8 @@ class TalkService(
       asks.entries.filter { it.value.first == threadId }.mapNotNull { (key, ask) -> ask.takeIf { asks.remove(key, it) } }
     }
     for ((_, waiting) in withdrawn) waiting.cancel(false)
+    try { browserTurnEnded(threadId) }
+    catch (_: Exception) {}
   }
 
   override fun agentChanged(threadId: String, waiting: Set<String>) {

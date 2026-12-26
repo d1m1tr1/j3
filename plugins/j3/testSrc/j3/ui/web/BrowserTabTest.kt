@@ -281,7 +281,7 @@ class BrowserTabTest {
     panel.showState(BrowserState(shop))
     panel.sized(672)
     val saved = BrowserEntries(history = (1..14).map { "https://tern.example/$it" }, bookmarks = listOf(shop))
-    assertEquals("Remove bookmark", panel.menu(saved).rows()[4].text)
+    assertEquals("Remove bookmark", panel.menu(saved).rows()[5].text)
     val history = panel.row("History", saved) as javax.swing.JMenu
     val rows = history.popupMenu.rows()
     assertEquals(12, rows.count { it.text.startsWith("https://") })
@@ -709,7 +709,7 @@ class BrowserTabTest {
     for (control in listOf(BrowserControl.AGENT, BrowserControl.USER)) {
       panel.showThread(threadMark(ownThread, "t", false))
       panel.showState(BrowserState(shop, control = control))
-      val button = parts(panel).filterIsInstance<LineButton>().single()
+      val button = parts(panel).filterIsInstance<LineButton>().first { it.text != browserWord("size.reset") }
       assertTrue(button.parent.isVisible)
       panel.showThread(null)
       assertFalse(button.parent.isVisible, "$control")

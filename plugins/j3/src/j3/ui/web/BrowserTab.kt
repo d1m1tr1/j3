@@ -169,9 +169,14 @@ private class BrowserEditor(private val project: Project, private val tab: Brows
     }
     scope.launch {
       // The store tells of each word of a reply: only what the mark is made of goes on.
-      combine(view.state, j3.sessions.ThreadSessions.getInstance().store.revision, threads.selection) { state, _, selected -> markOf(selected, state) to agentName() }
-        .distinctUntilChanged().flowOn(Dispatchers.Default).collect { (mark, _) ->
+      combine(view.state, j3.sessions.ThreadSessions.getInstance().store.revision, threads.selection) { state, _, selected ->
+        val threadNow = if (noThread) null else threadThere(tab.threadId)
+        val turnDone = threadNow != null && threadNow.state != j3.threads.ThreadState.WORKING && threadNow.state != j3.threads.ThreadState.WAITING
+        Triple(markOf(selected, state), agentName(), turnDone && state.pageSize?.byAgent == true)
+      }
+        .distinctUntilChanged().flowOn(Dispatchers.Default).collect { (mark, _, clearAgentSize) ->
           if (project.isDisposed || isDisposed) return@collect
+          if (clearAgentSize) view.clearAgentPageSize()
           panel.showThread(mark)
           showTab(mark)
         }

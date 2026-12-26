@@ -96,13 +96,21 @@ class BrowserDiagnostics {
 
   /** Width and height are CSS pixels. Discard a capture that straddles navigation or Take over. */
   @Synchronized
-  fun snapshot(generation: Long, width: Int, height: Int): String? {
+  fun snapshot(generation: Long, width: Int, height: Int, pageSize: PageSize? = null): String? {
     if (!enabled || generation != this.generation || width <= 0 || height <= 0) return null
     return buildJsonObject {
       put("authority", "context_only")
       putJsonObject("viewport") {
         put("width", width)
         put("height", height)
+      }
+      pageSize?.let { ps ->
+        putJsonObject("pageSize") {
+          put("width", ps.width)
+          put("height", ps.height)
+          ps.preset?.let { put("preset", it.label.lowercase()) }
+          put("setBy", if (ps.byAgent) "agent" else "user")
+        }
       }
       putJsonArray("resources") {
         for ((failure, count) in failures) addJsonObject {

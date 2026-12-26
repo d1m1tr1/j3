@@ -11,6 +11,10 @@ import com.intellij.ui.scale.JBUIScale
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import j3.J3Paths
+import j3.browser.PAGE_SIZE_MAX
+import j3.browser.PAGE_SIZE_MIN
+import j3.browser.PageSize
+import j3.browser.SizeOwner
 import j3.browser.WebEdit
 import j3.browser.WebSpot
 import j3.ui.chat.ThreadTabIcon
@@ -247,6 +251,10 @@ internal class BrowserPanel(
     add(controlText, BorderLayout.CENTER)
     add(controlButton, BorderLayout.EAST)
   }
+  internal val sizeBar = PageSizeBar(
+    onPick = { size -> view.setPageSize(size) },
+    onOwn = { openOwnPageSize() },
+  )
   private val findText = JTextField(14).apply {
     getAccessibleContext().accessibleName = "Find on page"
     addActionListener { view.find(text) }
@@ -319,6 +327,7 @@ internal class BrowserPanel(
       add(bar)
       add(notice)
       add(control)
+      add(sizeBar)
       add(findBar)
     }, BorderLayout.NORTH)
     val unavailable = JPanel(GridBagLayout()).apply {
@@ -388,6 +397,15 @@ internal class BrowserPanel(
     thread.short = BarPart.THREAD_NAME !in parts
     mark.words.isVisible = BarPart.MARK_WORDS in parts && !mark.words.text.isNullOrEmpty()
     super.doLayout()
+    sizeBar.updateScale(pages.width.takeIf { it > 0 } ?: width, pages.height.takeIf { it > 0 } ?: height)
+  }
+
+  private fun openOwnPageSize() {
+    val cur = state.pageSize
+    val w = (cur?.width ?: pages.width.takeIf { it > 0 } ?: 412).coerceIn(PAGE_SIZE_MIN, PAGE_SIZE_MAX)
+    val h = (cur?.height ?: pages.height.takeIf { it > 0 } ?: 915).coerceIn(PAGE_SIZE_MIN, PAGE_SIZE_MAX)
+    view.setPageSize(PageSize(w, h, preset = null, owner = SizeOwner.USER))
+    sizeBar.focusWidth()
   }
 
   fun canRetry() = !editing
@@ -570,6 +588,7 @@ internal class BrowserPanel(
     notice.isVisible = !next.notice.isNullOrBlank() && next.notice != dismissed
     noticeText.text = next.notice.orEmpty()
     showControl()
+    sizeBar.show(next.pageSize, agentName(), pages.width.takeIf { it > 0 } ?: width, pages.height.takeIf { it > 0 } ?: height)
     downText.text = if (next.certificate) pageCard(PageMark.CERTIFICATE, next.address, null, privateTab)?.text else downWords(named(next).address)
     downMark.icon = BrowserIcons.of(if (next.certificate) "certificate" else "no-answer-quiet")
     retry.isVisible = !next.certificate
@@ -636,6 +655,7 @@ internal class BrowserPanel(
       bookmarked = if (url == null || saved == null) null else url in kept.bookmarks, hasBookmarks = kept.bookmarks.isNotEmpty(), hasHistory = kept.history.isNotEmpty())
     return browserMenuView(browserMenu(facts), { view.state.value.zoom }, view::zoom, lists = { act ->
       when (act) {
+        BrowserAct.PAGE_SIZE -> pageSizeMenuItems(state.pageSize, view::setPageSize, ::openOwnPageSize)
         BrowserAct.BOOKMARKS -> grouped(kept.bookmarks.map { address ->
           menuList(address, null, listOf(
             menuRow(browserWord("menu.open")) { navigate(address) }, menuRow(browserWord("menu.unbookmark")) { changePlaces { removeBookmark(address) } }))
