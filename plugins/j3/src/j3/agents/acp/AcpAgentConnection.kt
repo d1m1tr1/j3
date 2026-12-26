@@ -49,6 +49,8 @@ import j3.agents.attachmentProblem
 import j3.agents.countProblem
 import j3.agents.Message
 import j3.agents.PromptCapabilities
+import j3.agents.SessionInUse
+import j3.agents.SessionNotResumed
 import j3.agents.FileDiff
 import j3.agents.ModelChoice
 import j3.agents.PermissionChoice
@@ -307,6 +309,9 @@ internal fun errorForLog(e: Throwable): String {
   val code = try { e.javaClass.getMethod("getCode").invoke(e) as? Int } catch (_: Exception) { null }
   return e.javaClass.simpleName.ifEmpty { "an error" } + if (code == null) "" else " (code $code)"
 }
+
+/** For the log and a dev command: a thread says it in its own words. */
+private const val NOT_RESUMED = "The agent did not open the earlier conversation."
 
 /** The most characters of what an agent says of a failure in the data of its error. */
 private const val FAILURE_KEPT = 500
@@ -634,6 +639,10 @@ class AcpAgentConnection(
       if (!closed && codex == null) codex = CodexEvents()
     }
   }
+
+  @Volatile private var onlyResume = false
+
+  override fun resumeOnly() { onlyResume = true }
 
   private val suggestions = SuggestionWire()
 
@@ -1297,7 +1306,7 @@ class AcpAgentConnection(
     protocol.start()
     // Without this the agents do not ask: Claude switches its question tool off, Codex answers itself with nothing.
     val agent = protocolCall(AGENT_ENDED_AT_START) {
-      client.initialize(ClientInfo(capabilities = ClientCapabilities(elicitation = ElicitationCapabilities(form = ElicitationFormCapabilities()))))
+      client.initialize(ClientInfo(capabilities = ClientCapabilities(elicitation = ElicitationCapabilities(form = ElicitationFormCapabilities()), _meta = WRITER_GUARD)))
     }
     implementation = agent.implementation?.let { it.name to it.version }
     val announced = steeringAnnounced(agent._meta) || steeringAnnounced(agent.capabilities._meta)
@@ -1313,6 +1322,7 @@ class AcpAgentConnection(
     val takes = PromptCapabilities(images = agent.capabilities.promptCapabilities.image, files = true)
     val parameters = SessionCreationParameters(cwd.toString(), toolServers(tools), _meta = meta)
     var resumed = false
+    if (onlyResume && (resumeSessionId == null || agent.capabilities.sessionCapabilities.resume == null)) throw SessionNotResumed(NOT_RESUMED)
     val session = if (resumeSessionId != null && agent.capabilities.sessionCapabilities.resume != null) {
       val resumedSession = try {
         // Resume, not load: the transcript is already on j3's side, so the agent must not replay its history.
@@ -1324,6 +1334,15 @@ class AcpAgentConnection(
         throw java.io.IOException(AGENT_ENDED_AT_START, e)
       }
       catch (e: Exception) {
+        if (heldElsewhere(e)) {
+          LOG.info("j3 agent resume: another program has the session open")
+          throw SessionInUse("The conversation is open in another program.")
+        }
+        if (onlyResume) {
+          LOG.info("j3 agent resume: the session could not be resumed (${errorForLog(e)})")
+          // A request for a sign-in stays one: it has its own words and its own way out.
+          throw if (j3.agents.needsSignIn(e)) e else SessionNotResumed(NOT_RESUMED)
+        }
         LOG.info("j3 agent resume: the earlier session could not be resumed (${errorForLog(e)}); starting a new session")
         null
       }

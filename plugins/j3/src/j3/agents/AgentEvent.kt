@@ -411,6 +411,12 @@ interface AgentConnection {
    */
   fun takeSecondPrompts(wanted: () -> Boolean) {}
 
+  /**
+   * Call before start: the start takes up the session it is given and makes no other (#30). When the agent does not
+   * open it, the start fails with [SessionNotResumed], and nothing was begun.
+   */
+  fun resumeOnly() {}
+
   /** Whether the agent was asked: it goes on until its process ends. */
   val asksSuggestions: Boolean get() = false
 
@@ -616,6 +622,12 @@ fun needsSignIn(e: Throwable): Boolean {
 
 /** Why an agent did not start, in the words of j3: it holds nothing that the agent or its adapter said. */
 open class AgentStartProblem(message: String) : IllegalStateException(message)
+
+/** The agent did not take up the earlier session of the thread, and j3 began no new one. */
+open class SessionNotResumed(message: String) : AgentStartProblem(message)
+
+/** Another program has the session open: the agent's own one, or another app. */
+class SessionInUse(message: String) : SessionNotResumed(message)
 
 /** The agent of a thread is not among the agents that j3 knows: there is none to start. */
 class AgentNotSetUp(message: String) : AgentStartProblem(message)

@@ -357,6 +357,10 @@ class ProcessAgentConnection(
 
   override suspend fun setTitle(title: String): Boolean = if (closed) false else delegate?.setTitle(title) ?: false
 
+  @Volatile private var onlyResume = false
+
+  override fun resumeOnly() { onlyResume = true }
+
   @Volatile private var suggests: (() -> Boolean)? = null
 
   override fun askForSuggestions(wanted: () -> Boolean) { suggests = wanted }
@@ -513,6 +517,7 @@ class ProcessAgentConnection(
       startAgentProcess(connectionScope, resolved.command, cwd, resolved.env, { started = it }, lineMaxBytes, { lineTooLong = true }, pipe) { exit.complete(it) }
     }
     if (codex) connection.enableCodexBackground()
+    if (onlyResume) connection.resumeOnly()
     suggests?.let(connection::askForSuggestions)
     secondPrompts?.let(connection::takeSecondPrompts)
     delegate = connection

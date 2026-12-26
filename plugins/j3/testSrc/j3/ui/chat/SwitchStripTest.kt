@@ -137,6 +137,7 @@ class SwitchStripTest {
     assertEquals("Claude Code could not start. Your message is back in the box." to again, notStarted(Kind.START, detail = "Claude Code needs Node.js."))
     val version = switchLine(claude, "Claude Code", SwitchProblem(Kind.START, "claude", version = "2.1.357"), 0, signsIn = true, idle = true, cut = false)!!
     assertEquals("Claude Code 2.1.357 did not start. Your message is back in the box." to again, version.text to version.links)
+    assertEquals("Claude Code still has this conversation open somewhere else. Close it there, then try again. Your message is back in the box." to listOf(SwitchLink.TRY_AGAIN), notStarted(Kind.IN_USE))
     assertEquals("Claude Code did not start within 120 s. Your message is in the queue." to again, notStarted(Kind.TIME, detail = "120 s", inQueue = true))
   }
 

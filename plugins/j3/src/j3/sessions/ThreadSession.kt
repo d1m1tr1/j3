@@ -4611,6 +4611,7 @@ class ThreadSession(
       SwitchProblem.Kind.SIGN_IN -> switchWord("start.signIn", agent.name)
       SwitchProblem.Kind.TIME -> switchWord("start.time", agent.name, shown.orEmpty())
       SwitchProblem.Kind.OLD_AGENT -> switchWord("start.old", shown.orEmpty())
+      SwitchProblem.Kind.IN_USE -> switchWord("start.inUse", agent.name)
       SwitchProblem.Kind.CHANGED -> switchWord("start.changed", agent.name)
       SwitchProblem.Kind.MODE -> shown.orEmpty()
       SwitchProblem.Kind.START, SwitchProblem.Kind.NOT_INSTALLED, SwitchProblem.Kind.LOCATED_GONE, SwitchProblem.Kind.TOO_OLD ->
@@ -4628,6 +4629,7 @@ class ThreadSession(
       j3.agents.ProgramProblem.Kind.TOO_OLD -> SwitchProblem.Kind.TOO_OLD
     }, e.message)
     e is j3.agents.StartTooLong -> unstarted(SwitchProblem.Kind.TIME, e.within)
+    e is j3.agents.SessionInUse -> unstarted(SwitchProblem.Kind.IN_USE)
     else -> unstarted(SwitchProblem.Kind.START, (e as? j3.agents.AgentStartProblem)?.message, version)
   }
 

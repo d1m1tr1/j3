@@ -36,6 +36,7 @@ class NotStartedTest {
     Kind.LOCATED_GONE to { ProgramProblem.locatedGone("claude-test", "Claude Code", "/Users/me/bin/claude", "/Users/me") },
     Kind.TOO_OLD to { ProgramProblem.tooOld("claude-test", "Claude Code", "2.1.290", "2.1.327") },
     Kind.START to { AgentStartProblem("Claude Code needs Node.js.") },
+    Kind.IN_USE to { j3.agents.SessionInUse("The conversation is open somewhere else.") },
     Kind.TIME to { StartTooLong("Claude Code did not start within 120 s. Send the message again.", "120 s") },
   )
 

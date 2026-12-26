@@ -50,20 +50,30 @@ internal data class ReadPlace(val cursor: String?, val lastId: String?)
 internal class SessionRead(val messages: List<SaidMessage>, val place: ReadPlace)
 
 /**
+ * What j3 says of itself in the greeting, so that an adapter refuses a session that another program has open: Claude's
+ * lets a second writer in without it.
+ */
+internal val WRITER_GUARD: JsonObject = buildJsonObject {
+  // The adapters' own key for it, sent to them and never shown.
+  putJsonObject("jetbrains") {
+    putJsonObject("air") {
+      put("version", 1)
+      putJsonArray("capabilities") { add("sessionWriterGuard") }
+    }
+  }
+}
+
+/** Whether an agent refused a session as [e] because another program has it open. */
+internal fun heldElsewhere(e: Throwable): Boolean =
+  text(((e as? com.agentclientprotocol.protocol.JsonRpcException)?.data as? JsonObject)?.get("reason")) == "thread_active_writer"
+
+/**
  * What the reader says it can, always the same: a cursor holds only for a client that declares what the one before it
  * declared. The writer guard is of the reading too, as the trial of 26 December 2026 read with it.
  */
 private val READ_CAPABILITIES: JsonElement = buildJsonObject {
   putJsonObject("session") { putJsonObject("cursors") {} }
-  putJsonObject("_meta") {
-    // The adapters' own key for it, sent to them and never shown.
-    putJsonObject("jetbrains") {
-      putJsonObject("air") {
-        put("version", 1)
-        putJsonArray("capabilities") { add("sessionWriterGuard") }
-      }
-    }
-  }
+  put("_meta", WRITER_GUARD)
 }
 
 private const val READ_LIMIT_MS = 60_000L

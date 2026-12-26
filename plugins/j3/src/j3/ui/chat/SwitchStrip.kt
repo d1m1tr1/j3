@@ -68,6 +68,7 @@ private fun notStartedLine(thread: J3Thread, agentName: String, problem: SwitchP
     SwitchProblem.Kind.TIME -> switchWord("start.time", agentName, problem.detail.orEmpty()) to if (thread.opening) again else again + settings
     SwitchProblem.Kind.START -> (problem.version?.let { versionWord("start.didNotStart", agentName, it) } ?: switchWord("start.failed", agentName)) to if (thread.opening) again else again + settings
     SwitchProblem.Kind.OLD_AGENT -> switchWord("start.old", problem.detail.orEmpty()) to again
+    SwitchProblem.Kind.IN_USE -> switchWord("start.inUse", agentName) to again
     else -> problem.detail.orEmpty() to settings
   }
   val kept = thread.opening || (replies && problem.kind == SwitchProblem.Kind.NOT_INSTALLED)
