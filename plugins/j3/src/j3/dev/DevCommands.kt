@@ -129,6 +129,13 @@ internal class DevCommands : ProjectActivity {
           LOG.info("j3 dev browser-hand: " + browserHand(project, parts, ::rememberDevThread, { LOG.info("j3 browser-hand $it") }) { frame(project, it, quiet = true, logs = false) })
           return@watched
         }
+        // Issue #30: `visit-real <claude|codex|stand-in [answers|silent|ends]>`. With claude or codex it sends three real messages.
+        if (command.substringBefore(' ') == "visit-real") {
+          toFront(project)
+          val words = command.split(' ').drop(1).filter { it.isNotEmpty() }
+          LOG.info("j3 dev visit-real: " + visitReal(project, words, ::rememberDevThread) { frame(project, it, quiet = true, logs = false) })
+          return@watched
+        }
         if (command.startsWith("motion-parts")) {
           val only = command.removePrefix("motion-parts").trim().split(' ').filter { it.isNotEmpty() }
           LOG.info("j3 dev motion-parts: " + motionParts(only) { LOG.info("j3 dev motion-parts $it") })
