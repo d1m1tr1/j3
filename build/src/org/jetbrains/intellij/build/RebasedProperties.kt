@@ -93,7 +93,7 @@ open class RebasedProperties(private val communityHomeDir: Path) : JetBrainsProd
       // from upstream:
       //"intellij.javaFX.community"
     )
-    productLayout.pluginLayouts = lazy { getCommunityRepositoryPlugins() + persistentListOf(JavaPluginLayout.javaPlugin()) }
+    productLayout.pluginLayouts = lazy { getCommunityRepositoryPlugins() + persistentListOf(JavaPluginLayout.javaPlugin(), j3Plugin()) }
 
     productLayout.prepareCustomPluginRepositoryForPublishedPlugins = false
     productLayout.buildAllCompatiblePlugins = true
@@ -157,6 +157,9 @@ open class RebasedProperties(private val communityHomeDir: Path) : JetBrainsProd
     qodanaProductProperties = QodanaProductProperties("QDJVMC", "Qodana Community for JVM")
     additionalVmOptions = persistentListOf("-Dllm.show.ai.promotion.window.on.start=false")
   }
+
+  /** How the plugin with the main module [module] is packed, where that is said here; null when its modules alone say it. */
+  fun layoutOf(module: String): org.jetbrains.intellij.build.impl.PluginLayout? = productLayout.pluginLayouts.value.firstOrNull { it.mainModule == module }
 
   val bundlesJ3Browser: Boolean get() = "intellij.jcef.plugin" in productLayout.bundledPluginModules
 
@@ -363,6 +366,11 @@ inline fun ideaCommunityMacCustomizer(
   }
 
   configure()
+}
+
+/** j3: as its modules say, and the small program between an agent and j3 in a jar of its own: Java starts it by that jar alone. */
+private fun j3Plugin(): org.jetbrains.intellij.build.impl.PluginLayout = org.jetbrains.intellij.build.impl.PluginLayout.pluginAuto("intellij.j3") { spec ->
+  spec.withModule("intellij.j3.bridge", "j3-bridge.jar")
 }
 
 /**

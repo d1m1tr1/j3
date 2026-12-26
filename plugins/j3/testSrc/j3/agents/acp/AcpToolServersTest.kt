@@ -31,6 +31,16 @@ class AcpToolServersTest {
   }
 
   @Test
+  fun `on Windows the whole path of the bridge has a drive, and its arguments go as they are`() {
+    val argv = listOf("C:\\Program Files\\j3\\jbr\\bin\\java.exe", "-cp", "C:\\Program Files\\j3\\lib\\j3-bridge.jar", "j3.talk.Bridge", "C:\\Users\\Ann Lee\\.j3\\run\\talk-a.sock")
+    val server = toolServers(j3.agents.AgentTools(argv), windows = true).single() as com.agentclientprotocol.model.McpServer.Stdio
+    assertEquals(argv, listOf(server.command) + server.args)
+    assertEquals(emptyList<Any>(), toolServers(j3.agents.AgentTools(listOf("java.exe")), windows = true))
+    assertEquals(emptyList<Any>(), toolServers(j3.agents.AgentTools(listOf("/bin/sh")), windows = true), "a path of another system")
+    assertEquals(emptyList<Any>(), toolServers(j3.agents.AgentTools(argv), windows = false))
+  }
+
+  @Test
   fun `a resume that fails starts the new session with a fresh secret`() = j3.agents.agentTest { background ->
     val seen = java.util.concurrent.CopyOnWriteArrayList<String>()
     j3.agents.replay.ReplayAgent.onTools = { server -> seen += server.env.joinToString { it.value } }

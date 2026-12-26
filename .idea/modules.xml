@@ -310,6 +310,7 @@
       <module fileurl="file://$PROJECT_DIR$/build/launch/intellij.idea.tools.launch.iml" filepath="$PROJECT_DIR$/build/launch/intellij.idea.tools.launch.iml" />
       <module fileurl="file://$PROJECT_DIR$/build/launch/intellij.idea.tools.launch.tests.iml" filepath="$PROJECT_DIR$/build/launch/intellij.idea.tools.launch.tests.iml" />
       <module fileurl="file://$PROJECT_DIR$/platform/platform-impl/internal/jcef/intellij.internal.jcef.iml" filepath="$PROJECT_DIR$/platform/platform-impl/internal/jcef/intellij.internal.jcef.iml" />
+      <module fileurl="file://$PROJECT_DIR$/plugins/j3/bridge/intellij.j3.bridge.iml" filepath="$PROJECT_DIR$/plugins/j3/bridge/intellij.j3.bridge.iml" />
       <module fileurl="file://$PROJECT_DIR$/plugins/j3/intellij.j3.iml" filepath="$PROJECT_DIR$/plugins/j3/intellij.j3.iml" />
       <module fileurl="file://$PROJECT_DIR$/plugins/j3/intellij.j3.tests.iml" filepath="$PROJECT_DIR$/plugins/j3/intellij.j3.tests.iml" />
       <module fileurl="file://$PROJECT_DIR$/plugins/j3/web/intellij.j3.web.iml" filepath="$PROJECT_DIR$/plugins/j3/web/intellij.j3.web.iml" />

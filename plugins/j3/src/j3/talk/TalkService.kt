@@ -1291,7 +1291,7 @@ class TalkService(
         val opened = server.openGeneration(threadId, fresh)
         synchronized(lock) { current[threadId] = opened }
         generation = opened
-        j3.agents.AgentTools(bridgeCommand(home, threadId), mapOf(TALK_SECRET_ENV to fresh), renew = ::open, release = ::release, secrets = { given.toList() })
+        j3.agents.AgentTools(bridgeCommand(home, threadId), bridgeEnvironment(fresh), renew = ::open, release = ::release, secrets = { given.toList() })
       }
       catch (e: Exception) {
         synchronized(lock) { if (current[threadId] == -1L) current.remove(threadId) }

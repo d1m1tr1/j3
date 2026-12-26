@@ -283,8 +283,8 @@ const val TOOL_SERVER_NAME: String = "j3"
  * its environment (the session's secret goes there, never in the argv). Both adapters take a stdio server (handshake
  * of 2026-12-02), and both need its command as a whole path.
  */
-internal fun toolServers(tools: j3.agents.AgentTools?): List<com.agentclientprotocol.model.McpServer> {
-  val command = tools?.command?.firstOrNull()?.takeIf { it.startsWith("/") } ?: return emptyList()
+internal fun toolServers(tools: j3.agents.AgentTools?, windows: Boolean = j3.agents.ON_WINDOWS): List<com.agentclientprotocol.model.McpServer> {
+  val command = tools?.command?.firstOrNull()?.takeIf { if (windows) j3.agents.isWholeWindowsPath(it) else it.startsWith("/") } ?: return emptyList()
   val env = tools.env.map { (name, value) -> com.agentclientprotocol.model.EnvVariable(name, value) }
   return listOf(com.agentclientprotocol.model.McpServer.Stdio(TOOL_SERVER_NAME, command, tools.command.drop(1), env))
 }
