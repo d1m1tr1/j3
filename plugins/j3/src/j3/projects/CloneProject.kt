@@ -192,7 +192,7 @@ private class CloneFolders {
 
   /** Removes what was made, as far as it is still what was made. */
   fun remove() {
-    folder?.takeIf { it.isStillThere() }?.let { removeTree(it.path) }
+    folder?.let(::removeTree)
     root?.takeIf { it.isStillThere() }?.let { removeIfEmpty(it.path) }
   }
 }
@@ -289,13 +289,15 @@ private fun cloneBlocking(
 }
 
 /** Removes a folder j3 made, without following links out of it. A process that was just stopped may still be letting go of files. */
-private fun removeTree(folder: Path) {
+private fun removeTree(made: MadeFolder) {
   // The thread may carry an interruption, and file calls refuse to work while it does.
   val interrupted = Thread.interrupted()
   try {
     repeat(5) {
       try {
-        j3.disk.deleteWhole(folder)
+        // Looked at each time: another folder can take its place between two tries.
+        if (!made.isStillThere()) return
+        j3.disk.deleteWhole(made.path)
         return
       }
       catch (_: java.io.IOException) {

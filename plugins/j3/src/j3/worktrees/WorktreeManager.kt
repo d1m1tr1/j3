@@ -453,16 +453,20 @@ class WorktreeManager(
       throw WorktreeException("This worktree has ${parts.joinToString(" and ")}. It was not removed.")
     }
     val args = if (evenWithWork) arrayOf("worktree", "remove", "--force", worktree) else arrayOf("worktree", "remove", worktree)
+    val folder = Path.of(worktree)
+    val own = if (j3.agents.ON_WINDOWS) folderKey(folder) else null
     git(repository, *args).orThrow()
-    // git on Windows leaves a junction and the folders above it, and says nothing: a folder of packages has many.
-    if (j3.agents.ON_WINDOWS) try {
-      j3.disk.deleteWhole(Path.of(worktree))
+    // git on Windows leaves a junction and the folders above it, and says nothing: a folder of packages has many. What took its place is not j3's.
+    if (own != null && folderKey(folder) == own) try {
+      j3.disk.deleteWhole(folder)
     }
     catch (e: IOException) {
       throw WorktreeException("git removed this worktree, but its folder could not be deleted whole: ${shownFullPath(worktree)}.")
     }
     return true
   }
+
+  private fun folderKey(folder: Path): Any? = try { j3.disk.fileKeyOf(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS) } catch (_: IOException) { null }
 
   /** The folder at [worktree] as git may write it: as given, and with its parent as it really is. */
   private fun namesOf(worktree: String): Set<String> {
