@@ -23,9 +23,10 @@ const val NEW_FOLDER_THERE = "A folder with this name is already there."
 /**
  * The file that [typed] names below [base], the folder of the selected row from the top of the thread's folder
  * (empty for the top). `a/b.txt` names folders on the way. [existing] are the files that are listed. The disk is not
- * read here: [createNewFile] looks at it when the file is made.
+ * read here: [createNewFile] looks at it when the file is made. On [windows] a name that no file can have there is
+ * refused with its reason, and another case is the same name.
  */
-fun newFileTarget(base: String, typed: String, existing: Set<String>): NewFileTarget {
+fun newFileTarget(base: String, typed: String, existing: Set<String>, windows: Boolean = j3.agents.ON_WINDOWS): NewFileTarget {
   val name = typed.trim()
   if (name.isEmpty() || name.any { it.isISOControl() }) return NewFileTarget.Refused(NEW_FILE_NO_NAME)
   if (name.startsWith("/") || name.startsWith("~") || name.startsWith("\\")) return NewFileTarget.Refused(NEW_FILE_LEAVES)
@@ -33,10 +34,11 @@ fun newFileTarget(base: String, typed: String, existing: Set<String>): NewFileTa
   val names = (base.split('/') + name.split('/')).filter { it.isNotEmpty() && it != "." }
   if (names.any { it == ".." }) return NewFileTarget.Refused(NEW_FILE_LEAVES)
   // What git keeps for itself is not the thread's to write into.
-  if (names.any { it.equals(".git", ignoreCase = true) }) return NewFileTarget.Refused(NEW_FILE_LEAVES)
+  if (names.any { j3.disk.isGitName(it, windows) }) return NewFileTarget.Refused(NEW_FILE_LEAVES)
   if (names.isEmpty()) return NewFileTarget.Refused(NEW_FILE_NO_NAME)
+  if (windows) for (one in names) j3.disk.windowsNameProblem(one)?.let { return NewFileTarget.Refused("$one $it.") }
   val relative = names.joinToString("/")
-  return if (relative in existing) NewFileTarget.Refused(NEW_FILE_THERE) else NewFileTarget.Ok(relative)
+  return if (relative in existing || windows && existing.any { it.equals(relative, ignoreCase = true) }) NewFileTarget.Refused(NEW_FILE_THERE) else NewFileTarget.Ok(relative)
 }
 
 /**
@@ -63,7 +65,7 @@ fun createNewFile(folder: Path, relative: String, afterLook: () -> Unit = {}, be
       if (!Files.exists(at, LinkOption.NOFOLLOW_LINKS)) {
         try { Files.createDirectory(at) } catch (_: FileAlreadyExistsException) {}
       }
-      if (!Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) return NEW_FILE_LEAVES
+      if (!j3.disk.isRealFolder(at)) return NEW_FILE_LEAVES
     }
     beforeWrite()
     makeInside(root, names)
@@ -80,7 +82,7 @@ fun createNewFile(folder: Path, relative: String, afterLook: () -> Unit = {}, be
 private fun makeInside(root: Path, names: List<String>): String? {
   val files = j3.checkpoints.jdkFileSystem()
   val make = setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
-  val top = Files.newDirectoryStream(files.getPath(root.toString()))
+  val top = j3.disk.openFolder(files.getPath(root.toString()))
   var opened = top as? java.nio.file.SecureDirectoryStream<Path>
   if (opened == null) {
     top.close()
@@ -89,7 +91,7 @@ private fun makeInside(root: Path, names: List<String>): String? {
     var at = root
     for (name in names.dropLast(1)) {
       at = at.resolve(name)
-      if (!Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) return NEW_FILE_LEAVES
+      if (!j3.disk.isRealFolder(at)) return NEW_FILE_LEAVES
     }
     Files.newByteChannel(file, make).close()
     return null
@@ -123,9 +125,9 @@ private fun makeInside(root: Path, names: List<String>): String? {
  * end names the same folder. A listed file of that name is there; so is a folder that holds a listed file, also in
  * another case, as a disk that ignores case has it.
  */
-fun newFolderTarget(base: String, typed: String, existing: Set<String>): NewFileTarget {
+fun newFolderTarget(base: String, typed: String, existing: Set<String>, windows: Boolean = j3.agents.ON_WINDOWS): NewFileTarget {
   val name = typed.trim().let { if (it.length > 1) it.trimEnd('/') else it }
-  val target = newFileTarget(base, name, existing)
+  val target = newFileTarget(base, name, existing, windows)
   if (target !is NewFileTarget.Ok) return target
   val small = target.relative.lowercase() + "/"
   return if (existing.any { it.lowercase().startsWith(small) }) NewFileTarget.Refused(NEW_FOLDER_THERE) else target
@@ -142,14 +144,14 @@ fun newFolderTarget(base: String, typed: String, existing: Set<String>): NewFile
 fun createNewFolder(folder: Path, relative: String, base: String = "", afterLook: () -> Unit = {}, beforeMake: (String) -> Unit = {}): String? {
   val place = insideFolder(folder, relative) ?: return NEW_FILE_LEAVES
   if (place.relative != relative) return NEW_FILE_LEAVES
-  fun there(at: Path) = if (Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) NEW_FOLDER_THERE else NEW_FILE_THERE
+  fun there(at: Path) = if (j3.disk.isRealFolder(at)) NEW_FOLDER_THERE else NEW_FILE_THERE
   if (Files.exists(place.file, LinkOption.NOFOLLOW_LINKS)) return there(place.file)
-  if (base.isNotEmpty() && !Files.isDirectory(folder.resolve(base), LinkOption.NOFOLLOW_LINKS)) return "$base is not there any more."
+  if (base.isNotEmpty() && !j3.disk.isRealFolder(folder.resolve(base))) return "$base is not there any more."
   afterLook()
   return try {
     val root = folder.toRealPath()
     val names = relative.split('/')
-    val held = j3.checkpoints.NativeFolders.open(root, Files.readAttributes(root, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey())
+    val held = j3.checkpoints.NativeFolders.open(root, j3.disk.attributesOf(root).fileKey())
       ?: return makeByPath(root, names, beforeMake)
     held.use { ops ->
       for (index in names.indices) {
@@ -158,7 +160,7 @@ fun createNewFolder(folder: Path, relative: String, base: String = "", afterLook
         beforeMake((parent + name).joinToString("/"))
         val above = parent.fold(root) { at, next -> at.resolve(next) }
         // The folder above as it is now, with no link followed: the system makes the new one only in that folder.
-        val attributes = Files.readAttributes(above, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        val attributes = j3.disk.attributesOf(above, LinkOption.NOFOLLOW_LINKS)
         if (!attributes.isDirectory) return NEW_FILE_LEAVES
         try {
           ops.makeFolder(parent, name, attributes.fileKey())
@@ -166,7 +168,7 @@ fun createNewFolder(folder: Path, relative: String, base: String = "", afterLook
         catch (_: FileAlreadyExistsException) {
           if (index == names.size - 1) return there(above.resolve(name))
         }
-        if (!Files.isDirectory(above.resolve(name), LinkOption.NOFOLLOW_LINKS)) return NEW_FILE_LEAVES
+        if (!j3.disk.isRealFolder(above.resolve(name))) return NEW_FILE_LEAVES
       }
     }
     null
@@ -181,11 +183,11 @@ private fun makeByPath(root: Path, names: List<String>, beforeMake: (String) -> 
   var at = root
   for ((index, name) in names.withIndex()) {
     beforeMake(names.subList(0, index + 1).joinToString("/"))
-    if (!Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) return NEW_FILE_LEAVES
+    if (!j3.disk.isRealFolder(at)) return NEW_FILE_LEAVES
     at = at.resolve(name)
     try { Files.createDirectory(at) }
     catch (_: FileAlreadyExistsException) { if (index == names.size - 1) return if (Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) NEW_FOLDER_THERE else NEW_FILE_THERE }
-    if (!Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)) return NEW_FILE_LEAVES
+    if (!j3.disk.isRealFolder(at)) return NEW_FILE_LEAVES
   }
   return if (at.toRealPath().startsWith(root)) null else NEW_FILE_LEAVES
 }
@@ -201,6 +203,6 @@ fun lookAgain(folder: Path, path: String, kind: RowKind): String? {
   val above = path.substringBeforeLast('/', "")
   val parent = if (above.isEmpty()) top else insideFolder(top, above)?.takeIf { it.relative == above }?.file ?: return "$path is not inside the folder."
   val file = if (path.isEmpty()) top else parent.resolve(path.substringAfterLast('/'))
-  val refusal = outsideRefusal(kind, Files.exists(file, LinkOption.NOFOLLOW_LINKS), Files.isSymbolicLink(file), Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS))
+  val refusal = outsideRefusal(kind, Files.exists(file, LinkOption.NOFOLLOW_LINKS), j3.disk.isLink(file), j3.disk.isRealFolder(file))
   return refusal?.let { "${path.ifEmpty { folder.fileName?.toString() ?: path }}: $it" }
 }

@@ -64,7 +64,7 @@ private fun attributes(path: Path): BasicFileAttributes = try {
   Files.readAttributes(path, PosixFileAttributes::class.java, NOFOLLOW)
 }
 catch (_: UnsupportedOperationException) {
-  Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW)
+  j3.disk.attributesOf(path, NOFOLLOW)
 }
 
 private fun kindOf(seen: BasicFileAttributes): RowKind = when {
@@ -95,7 +95,7 @@ const val UNSAFE_SYSTEM = "On this system j3 cannot act on files without a risk 
  * ago; this one does not. Fails with [IOException] on a system that cannot hold a folder open: there j3 does not act.
  */
 private fun stillInside(top: Path, names: List<String>, key: Any?): Boolean {
-  val held = NativeFolders.open(top, Files.readAttributes(top, BasicFileAttributes::class.java).fileKey()) ?: throw IOException(UNSAFE_SYSTEM)
+  val held = NativeFolders.open(top, j3.disk.attributesOf(top).fileKey()) ?: throw IOException(UNSAFE_SYSTEM)
   return held.use { it.isFolder(names, key) }
 }
 
@@ -213,7 +213,7 @@ internal fun interface ExclusiveRename {
         NativeFolders.Renamed.DONE -> Moved.DONE
         NativeFolders.Renamed.OTHER_DISK -> Moved.OTHER_DISK
         NativeFolders.Renamed.NOT_HERE -> Moved.NOT_HERE
-        // A system with no known calls, as Windows: the JDK cannot rename there without a look first, so j3 does not.
+        // A system with no known calls: the JDK cannot rename there without a look first, so j3 does not.
         null -> throw IOException(UNSAFE_SYSTEM)
       }
     }
@@ -223,7 +223,8 @@ internal fun interface ExclusiveRename {
 /** Why [name] cannot be the name of a moved or copied file; null when it can. */
 private fun nameRefusal(name: String): String? = when {
   name.isEmpty() || name == "." || name == ".." || '/' in name || name.any { it.isISOControl() } -> "$name is not the name of one file."
-  name.equals(".git", ignoreCase = true) -> WHY_GIT
+  j3.disk.isGitName(name) -> WHY_GIT
+  j3.agents.ON_WINDOWS && j3.disk.windowsNameProblem(name) != null -> "$name ${j3.disk.windowsNameProblem(name)}."
   name.toByteArray(Charsets.UTF_8).size > NAME_BYTES -> "The name is too long."
   else -> null
 }
@@ -233,7 +234,7 @@ private fun inside(folder: Path, place: Path): Boolean {
   val key = attributes(folder).fileKey() ?: return place.toRealPath().startsWith(folder.toRealPath())
   var at: Path? = place
   while (at != null) {
-    val now = try { Files.readAttributes(at, BasicFileAttributes::class.java).fileKey() } catch (_: IOException) { null }
+    val now = try { j3.disk.attributesOf(at).fileKey() } catch (_: IOException) { null }
     if (sameKey(now, key)) return true
     at = at.parent
   }
@@ -258,7 +259,12 @@ internal fun holdsRepository(folder: Path, limit: Int = 200_000): Boolean? {
       return if (found || failed) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
     }
 
-    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes) = look(dir)
+    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+      val then = look(dir)
+      // A junction of Windows is a link, and is not entered. The JDK calls it a folder that is something else too.
+      return if (then == FileVisitResult.CONTINUE && dir != folder && attrs.isOther && j3.disk.isLink(dir)) FileVisitResult.SKIP_SUBTREE else then
+    }
+
     override fun visitFile(file: Path, attrs: BasicFileAttributes) = look(file)
     override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult {
       failed = true
@@ -585,7 +591,7 @@ internal class FileActs(
     val ops = NativeFolders.open(folder, key ?: throw IOException("${folder.fileName} could not be looked at")) ?: throw IOException(UNSAFE_SYSTEM)
     try {
       val files = j3.checkpoints.jdkFileSystem()
-      val stream = Files.newDirectoryStream(files.getPath(folder.toString()))
+      val stream = j3.disk.openFolder(files.getPath(folder.toString()))
       val held = stream as? SecureDirectoryStream<Path>
       if (held == null) {
         stream.close()
@@ -633,10 +639,10 @@ internal class FileActs(
   /** The folder of [into], held open; it must be the folder that was looked at. */
   private fun openDest(into: Into): Dest {
     // A system that cannot hold a folder open could be led out of it by a link that comes meanwhile: j3 does not copy there.
-    val ops = NativeFolders.open(into.root, Files.readAttributes(into.root, BasicFileAttributes::class.java).fileKey()) ?: throw IOException(UNSAFE_SYSTEM)
+    val ops = NativeFolders.open(into.root, j3.disk.attributesOf(into.root).fileKey()) ?: throw IOException(UNSAFE_SYSTEM)
     try {
       val files = j3.checkpoints.jdkFileSystem()
-      val stream = Files.newDirectoryStream(files.getPath(into.folder.toString()))
+      val stream = j3.disk.openFolder(files.getPath(into.folder.toString()))
       val held = stream as? SecureDirectoryStream<Path>
       if (held == null) {
         stream.close()
@@ -708,16 +714,16 @@ internal class FileActs(
 
 /**
  * The system's own Trash, for a [FileActs] of the app, through the platform's `TrashBin`: the Trash of macOS, and on
- * Linux that of the desktop. It fails when this system has no Trash ([supported]), and when [move] did not take a
- * row that is still there. Only macOS and Linux get here; Windows, where the system can erase on a disk with no Trash, acts on no file
- * ([UNSAFE_SYSTEM]). A Trash that says nothing and does nothing is found by the look that each caller makes
+ * Linux that of the desktop. On Windows it is j3's own call ([j3.disk.recycle]): the platform's erases, with no
+ * word, what the disk has no Trash for. It fails when this system has no Trash ([supported]), and when [move] did not take a
+ * row that is still there. A Trash that says nothing and does nothing is found by the look that each caller makes
  * afterwards with no link followed.
  */
 internal fun systemTrash(
   path: Path,
   /** Whether the system has a Trash: the platform's own look, also for the Trash of a Linux desktop. */
   supported: () -> Boolean = com.intellij.util.io.TrashBin::isSupported,
-  move: (Path) -> Unit = com.intellij.util.io.TrashBin::moveToTrash,
+  move: (Path) -> Unit = if (j3.agents.ON_WINDOWS) { it -> j3.disk.recycle(it) } else com.intellij.util.io.TrashBin::moveToTrash,
 ) {
   if (!supported()) throw IOException("This system has no Trash.")
   move(path)

@@ -218,7 +218,7 @@ fun folderMention(path: String): String = j3.ui.chat.mention(path.trimEnd('/') +
 const val WHY_GIT = "Git keeps this folder for itself."
 
 /** Whether [path] is `.git` or lies in it, at any depth and in any case of its letters. */
-fun touchesGit(path: String): Boolean = path.split('/').any { it.equals(".git", ignoreCase = true) }
+fun touchesGit(path: String, windows: Boolean = j3.agents.ON_WINDOWS): Boolean = path.split('/').any { j3.disk.isGitName(it, windows) }
 
 /**
  * Why a row of [kind] is not opened outside j3, as the disk has it now: it [exists], is a [link], is a [folder].
