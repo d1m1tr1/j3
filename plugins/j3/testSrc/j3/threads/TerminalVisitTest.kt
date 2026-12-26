@@ -108,7 +108,7 @@ class TerminalVisitTest {
   }
 
   @Test
-  fun `after a restart a visit that is not over is a return`() = withTempHome {
+  fun `after a restart a visit whose program ran is a return, and one that waits for the user waits on`() = withTempHome {
     val store = ThreadStore()
     val away = thread(store)
     val failed = thread(store)
@@ -117,7 +117,7 @@ class TerminalVisitTest {
     store.beginVisit(failed, visit)
     store.visitReturns(failed, "v1", 500)
     store.visitBack(failed, "v1")
-    store.visitCannotReturn(failed, "v1")
+    store.visitCannotReturn(failed, "v1", elsewhere = true)
     val back = thread(store)
     store.beginVisit(back, visit)
     store.visitReturns(back, "v1", 500)
@@ -128,7 +128,7 @@ class TerminalVisitTest {
     assertEquals(visit.copy(state = VisitState.RETURNING), again.get(away)!!.visit)
     assertEquals("RETURNING", record(again, away)["visit"]!!.jsonObject["state"]!!.jsonPrimitive.content)
     assertEquals(before, again.get(away)!!.updatedAt)
-    assertEquals(visit.copy(state = VisitState.RETURNING, endedAt = 500), again.get(failed)!!.visit)
+    assertEquals(visit.copy(state = VisitState.CANNOT_RETURN, endedAt = 500, elsewhere = true), again.get(failed)!!.visit)
     assertNull(again.get(plain)!!.visit)
     // Its line is written: only the next message is left of it.
     assertEquals(visit.copy(state = VisitState.BACK, endedAt = 500), again.get(back)!!.visit)

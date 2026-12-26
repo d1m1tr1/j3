@@ -49,7 +49,11 @@ class ThreadVisitTest {
     @Volatile var after: suspend () -> SessionRead? = { SessionRead(emptyList(), ReadPlace("c2", "m1")) }
     val asked = CopyOnWriteArrayList<Triple<String, String, ReadPlace?>>()
     override fun goes(agentId: String) = agentId == "claude-test" || agentId == "codex-test"
-    override fun canGo(agentId: String, sessionId: String) = true
+    @Volatile var atCanGo: () -> Unit = {}
+    override fun canGo(agentId: String, sessionId: String): Boolean {
+      atCanGo()
+      return true
+    }
     override suspend fun read(agent: AgentDefinition, sessionId: String, folder: Path, after: ReadPlace?): SessionRead? {
       asked += Triple(sessionId, folder.toString(), after)
       return if (after == null) before() else this.after()
@@ -57,8 +61,8 @@ class ThreadVisitTest {
   }
 
   /** The app of one run of j3: its store, its agents and the terminal. */
-  private class Run(val scope: CoroutineScope, val store: ThreadStore, val id: String, val agents: SwitchAgents, val link: Link) {
-    val session = ThreadSession(id, store, agents.byId(store.get(id)!!.agentId)!!, scope, currentAgent = agents::byId, claudeConfig = { Path.of("/nonexistent-j3-test-config") }, visits = link)
+  private class Run(val scope: CoroutineScope, val store: ThreadStore, val id: String, val agents: SwitchAgents, val link: Link, val ending: EndingAgents = EndingAgents()) {
+    val session = ThreadSession(id, store, agents.byId(store.get(id)!!.agentId)!!, scope, currentAgent = agents::byId, claudeConfig = { Path.of("/nonexistent-j3-test-config") }, visits = link, ending = ending)
     val thread get() = store.get(id)!!
     val state get() = thread.visit?.state
     val begun = CopyOnWriteArrayList<TerminalVisit>()
@@ -472,6 +476,104 @@ class ThreadVisitTest {
         assertTrue("Hello" in run.sent().last(), "the conversation goes with it: ${run.sent().last()}")
       }
       assertNull(run.thread.visit)
+    }
+  }
+
+  @Test
+  fun `a second hand over that was let in before the first one began takes nothing from it`() = visitTest { run ->
+    val reached = CompletableDeferred<Unit>()
+    val go = java.util.concurrent.CountDownLatch(1)
+    // The second one has seen a thread that can go, and stands before the lock.
+    run.link.atCanGo = { run.link.atCanGo = {}; reached.complete(Unit); go.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+    val second = async { run.go() }
+    reached.await()
+    assertEquals(HandOver.InTerminal, run.go())
+    val visit = run.thread.visit
+    go.countDown()
+    assertEquals(HandOver.Refused(VisitRefusal.AWAY), second.await())
+    assertEquals(visit, run.thread.visit)
+    assertEquals(visit!!.id, run.link.runs[run.id]?.visitId, "the program that runs is still known")
+  }
+
+  @Test
+  fun `the agent of a session that was closed is waited for by the next one, too`() = visitTest { run ->
+    val old = run.agents.made.single()
+    old.plan.endsAtClose = false
+    run.session.close()
+    val again = Run(run.scope, run.store, run.id, run.agents, run.link, run.ending)
+    again.session.closingWaitMs = 200
+    assertEquals(HandOver.NotClosed, again.go())
+    assertEquals(emptyList<TerminalVisit>(), again.begun)
+    assertNull(again.thread.visit)
+    old.ended.complete(AgentEnd())
+    assertEquals(HandOver.InTerminal, again.go())
+  }
+
+  @Test
+  fun `an end of the program that is not told as one is an end`() {
+    for (cancelled in listOf(false, true)) visitTest { run ->
+      run.go()
+      if (cancelled) run.program.cancel() else run.program.completeExceptionally(java.io.IOException("lost"))
+      run.back()
+      assertEquals(1, run.visits().size)
+    }
+  }
+
+  @Test
+  fun `a conversation that did not open again waits for the user after a restart, too`() = visitTest { run ->
+    run.go()
+    run.program.complete(0)
+    run.back()
+    run.agents.next = SwitchAgents.Plan().also { it.onStart = { throw SessionInUse("in use") } }
+    run.says("Go on")
+    run.hears("From the other")
+    run.await("it is on the disk") { ThreadWaitingMessages.read(run.store, run.id).isNotEmpty() }
+    val after = run.restart()
+    after.session.takeUpWaiting({}) { null }
+    delay(100)
+    assertEquals(VisitState.CANNOT_RETURN to true, after.thread.visit!!.let { it.state to it.elsewhere })
+    assertEquals(2, after.agents.made.size, "nothing starts by itself")
+    after.agents.next = SwitchAgents.Plan()
+    after.session.tryReturnAgain()
+    after.await("the message went") { after.sent().size == 2 && !after.session.busy }
+    assertTrue(after.agents.made.last().onlyResume)
+  }
+
+  @Test
+  fun `the thread is closed and opened again while it is read back - one return, and what waits goes on`() = visitTest { run ->
+    val reached = CompletableDeferred<Unit>()
+    val go = CompletableDeferred<Unit>()
+    run.link.after = { reached.complete(Unit); go.await(); SessionRead(listOf(SaidMessage("m2", true, "There")), ReadPlace("c2", "m2")) }
+    run.go()
+    run.program.complete(0)
+    reached.await()
+    run.session.close()
+    val again = Run(run.scope, run.store, run.id, run.agents, run.link)
+    again.hears("From the other")
+    delay(100)
+    assertEquals(2, run.link.asked.size, "it is not read twice at a time")
+    go.complete(Unit)
+    again.await("the message went") { again.sent().size == 2 }
+    assertEquals(listOf(VisitMessage(true, "There")), again.visits().single().messages)
+    assertEquals(2, run.link.asked.size)
+  }
+
+  @Test
+  fun `the thread is deleted while it is read back - nothing is written for it, and one that stays comes back`() {
+    for (stays in listOf(false, true)) visitTest { run ->
+      val reached = CompletableDeferred<Unit>()
+      run.link.after = { reached.complete(Unit); CompletableDeferred<Unit>().await(); null }
+      run.go()
+      run.program.complete(0)
+      reached.await()
+      assertTrue(run.session.retire(2_000), "the deletion does not wait for the record")
+      assertEquals(emptyList<TranscriptItem.Visit>(), run.visits())
+      if (stays) {
+        run.link.after = { null }
+        run.session.revive()
+        run.back()
+        assertEquals(1, run.visits().size)
+      }
     }
   }
 }

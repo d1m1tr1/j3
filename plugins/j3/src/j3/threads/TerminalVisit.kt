@@ -12,7 +12,7 @@ enum class VisitState {
   /** The program runs in a terminal of the thread, or is about to be started there. */
   IN_TERMINAL,
 
-  /** The program is gone, and j3 takes the thread back. Also what a visit is that was not over when j3 closed. */
+  /** The program is gone, and j3 takes the thread back. Also what a visit is whose program ran when j3 closed. */
   RETURNING,
 
   /** The thread is j3's again, and its line is written. The next message opens the conversation of the visit, and no new one. */
@@ -90,9 +90,9 @@ fun ThreadStore.endVisit(threadId: String, visitId: String, also: (J3Thread) -> 
   if (thread.visit?.id == visitId) also(thread).copy(visit = null) else null
 }
 
-/** The thread as a start of j3 finds it: no terminal outlives j3, so a visit that is not over is a return. One that is back stays so. */
+/** The thread as a start of j3 finds it: no terminal outlives j3, so one that was in a terminal returns. What waits for the user waits on. */
 internal fun J3Thread.visitAfterStart(): J3Thread =
-  if (visit == null || visit.state == VisitState.RETURNING || visit.state == VisitState.BACK) this else copy(visit = visit.copy(state = VisitState.RETURNING))
+  if (visit?.state != VisitState.IN_TERMINAL) this else copy(visit = visit.copy(state = VisitState.RETURNING))
 
 /**
  * Whether [change] gave the thread another record; null from it changes nothing. With [flushed] a disk that refuses

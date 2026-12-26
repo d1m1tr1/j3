@@ -9,6 +9,7 @@ import j3.agents.resumeWords
 import j3.threads.TerminalVisit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.sync.Mutex
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 
@@ -80,6 +81,9 @@ open class VisitLink internal constructor() {
 
   internal val runs = ConcurrentHashMap<String, Run>()
 
+  /** One return at a time for each thread, whichever of its sessions does it. */
+  internal val returning = ConcurrentHashMap<String, Mutex>()
+
   /** Whether j3 knows how the program of the agent [agentId] goes on with a conversation. */
   internal open fun goes(agentId: String): Boolean = goesOnInTerminal(agentId)
 
@@ -92,6 +96,9 @@ open class VisitLink internal constructor() {
 
   companion object {
     val shared = VisitLink()
+
+    /** The exit code of a program whose end was not told as one. */
+    internal const val UNKNOWN_EXIT = -1
   }
 }
 

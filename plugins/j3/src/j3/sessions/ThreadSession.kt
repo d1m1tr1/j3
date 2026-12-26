@@ -69,6 +69,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -1999,6 +2000,8 @@ class ThreadSession(
     return withTimeoutOrNull(waitMs) {
       stop()
       while (busy || synchronized(gate) { switching != null || leaving }) delay(20)
+      // The return writes snapshots too, and its line. It is not waited for: it comes again when the thread stays.
+      synchronized(gate) { returnJob }?.cancelAndJoin()
       // A snapshot that is still being taken would write the thread's refs again after they were removed.
       afterSnapshot?.join()
       // The block's own answer: without it, a session with no snapshot under way would read as one that did not stop.
@@ -2023,6 +2026,8 @@ class ThreadSession(
    */
   fun revive() {
     var held = false
+    synchronized(gate) { retired = false }
+    if (store.get(threadId)?.visit?.state == j3.threads.VisitState.RETURNING) startReturn(closes.get())
     val token = synchronized(gate) {
       retired = false
       publishHold()
@@ -5472,7 +5477,8 @@ class ThreadSession(
 
   /** What of the session itself keeps the thread here. Call under [transcriptOrder] and [gate]. */
   private fun heldByWork(): VisitRefusal? = when {
-    leaving -> VisitRefusal.AWAY
+    // Asked again here: another hand over may have been faster since [visitRefusal] read the thread.
+    leaving || store.get(threadId)?.away == true -> VisitRefusal.AWAY
     switching != null -> VisitRefusal.SWITCHING
     waitingForUser() -> VisitRefusal.QUESTION
     workerActive -> VisitRefusal.WORKING
@@ -5526,6 +5532,13 @@ class ThreadSession(
     val session = thread.sessionId ?: return HandOver.Refused(VisitRefusal.NO_SESSION)
     val folder = thread.workDir
     if (!Files.isDirectory(Path.of(folder))) return HandOver.Refused(VisitRefusal.FOLDER)
+    // A session of this thread that was closed before this one was made can have an agent that still ends: j3 knows it by its folder.
+    val until = System.nanoTime() + closingWaitMs * 1_000_000
+    while (ending.endsIn { it == folder }.any { !it.isDone }) {
+      if (over()) return HandOver.Ended
+      if (System.nanoTime() >= until) return HandOver.NotClosed
+      delay(20)
+    }
     val (place, taken) = coroutineScope {
       val read = async { visits.read(agent, session, Path.of(folder), null)?.place }
       val taken = async { snapshotForVisit("before the terminal") }
@@ -5536,7 +5549,7 @@ class ThreadSession(
     val before = thread.visit
     // Known before it is noted: a session of the thread that is made meanwhile waits for it, and does not take the thread back.
     val run = VisitLink.Run(visit.id, before)
-    visits.runs[threadId] = run
+    if (visits.runs.putIfAbsent(threadId, run) != null) return HandOver.Refused(VisitRefusal.AWAY)
     fun none() {
       store.undoVisit(threadId, visit.id, before)
       visits.runs.remove(threadId, run)
@@ -5559,7 +5572,10 @@ class ThreadSession(
       if (ended == null) none()
     }
     follow(run, closesBefore)
-    scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { run.ended.complete(ended.await()) }
+    scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+      // An end that is not told as one is an end, too: the thread never waits for a program that nobody follows any more.
+      run.ended.complete(try { ended.await() } catch (_: Exception) { VisitLink.UNKNOWN_EXIT })
+    }
     return HandOver.InTerminal
   }
 
@@ -5576,32 +5592,40 @@ class ThreadSession(
         visits.runs.remove(threadId, run)
       }
       if (closes.get() != closesBefore) return@launch
-      if (exit != null) comeBack(closesBefore) else goOn(closesBefore)
+      if (exit != null) startReturn(closesBefore) else goOn(closesBefore)
+    }
+  }
+
+  /** The return that this session does; a deletion ends it, and [revive] starts it again. Guarded by [gate]. */
+  private var returnJob: Job? = null
+
+  private fun startReturn(closesBefore: Int) {
+    synchronized(gate) {
+      if (!retired) returnJob = scope.launch(Dispatchers.IO) { comeBack(closesBefore) }
     }
   }
 
   /** A session that is made for a thread in the terminal waits for the program that runs there. For any other visit that is not over it takes the thread back. */
   private fun takeUpVisit() {
-    val visit = store.get(threadId)?.visit?.takeIf { it.state.holds } ?: return
+    val visit = store.get(threadId)?.visit?.takeIf { it.state == j3.threads.VisitState.IN_TERMINAL || it.state == j3.threads.VisitState.RETURNING } ?: return
     val run = visits.runs[threadId]?.takeIf { it.visitId == visit.id }
     val closesBefore = closes.get()
     if (run != null) return follow(run, closesBefore)
     scope.launch(Dispatchers.IO) {
       store.visitReturns(threadId, visit.id, System.currentTimeMillis())
-      comeBack(closesBefore)
+      startReturn(closesBefore)
     }
   }
-
-  private val comingBack = Mutex()
 
   /**
    * Takes the thread back after a stay in the terminal: the line of the visit, with what changed and what was said there, in
    * one write, and then the thread is free. It starts nothing for that. When j3 ends in the middle, the next start does
    * it again: the line has the id of the visit, so there is never a second one.
    */
-  private suspend fun comeBack(closesBefore: Int): Unit = comingBack.withLock {
+  private suspend fun comeBack(closesBefore: Int): Unit = visits.returning.computeIfAbsent(threadId) { Mutex() }.withLock {
     val thread = store.get(threadId) ?: return
-    val visit = thread.visit?.takeIf { it.state == j3.threads.VisitState.RETURNING } ?: return
+    // A session of before did it meanwhile: what waits here goes on.
+    val visit = thread.visit?.takeIf { it.state == j3.threads.VisitState.RETURNING } ?: return goOn(closesBefore)
     if (store.transcript(threadId).none { it.key == visitKey(visit) }) {
       val folder = thread.workDir
       val there = Files.isDirectory(Path.of(folder))
