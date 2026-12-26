@@ -82,9 +82,9 @@ class ThreadLinksTest {
     val macJ3 = linkTooltip(url, local = false, LinkOpen.J3, browser = true, mac = true)
     assertEquals("Click: a tab of j3 · ⌘ click: system browser", macJ3.ways)
 
-    val localTip = linkTooltip("http://localhost:5173/cart", local = true, LinkOpen.SYSTEM, browser = true, mac = true)
-    assertEquals("localhost:5173/cart", localTip.address)
-    assertEquals("Click: a tab of j3 · ⌘ click: system browser", localTip.ways)
+    val localTip = linkTooltip("http://localhost:5173/cart", local = true, LinkOpen.SYSTEM, browser = true, mac = true, agentName = "Claude Code")
+    assertEquals("http://localhost:5173/cart", localTip.address)
+    assertEquals("Click: a preview that Claude Code can use · ⌘ click: system browser", localTip.ways)
 
     val linuxMod = linkTooltip(url, local = false, LinkOpen.SYSTEM, browser = true, mac = false)
     assertEquals("Click: system browser · Ctrl+click: a tab of j3", linuxMod.ways)
@@ -153,5 +153,69 @@ class ThreadLinksTest {
     assertEquals("Open links of a thread in", LINK_OPEN_SETTING)
     assertTrue(settingItems(SettingsValues(), "links", 20, browser = true).any { it.pageId == SettingsPage.BROWSER.id })
     assertFalse(settingItems(SettingsValues(), "links", 20, browser = false).any { it.pageId == SettingsPage.BROWSER.id })
+  }
+
+  @Test
+  fun `mend 1 - findExistingUserTab ignores tabs that were shared since`() {
+    val url = "https://docs.pay.example/rounding"
+    val shared = BrowserTabFile("t1", agentCreated = false, address = url, tabId = "tab-shared", takenOver = false, userOnly = false)
+    val takenOverNotUserOnly = BrowserTabFile("t1", agentCreated = false, address = url, tabId = "tab-to", takenOver = true, userOnly = false)
+    val priv = BrowserTabFile("t1", agentCreated = false, address = url, tabId = "tab-priv", takenOver = true, userOnly = true)
+    assertEquals(null, findExistingUserTab(listOf(shared, takenOverNotUserOnly), "t1", url))
+    assertEquals(priv, findExistingUserTab(listOf(shared, takenOverNotUserOnly, priv), "t1", url))
+  }
+
+  @Test
+  fun `mend 5 6 10 - tooltip keeps full address without cutting, hides ways until local is known, names shared preview, and menu uses globe`() {
+    // Mend 6: keep www., show http://, strip https:// only, never truncate > 160 chars.
+    assertEquals("www.example.com/account", linkDisplayAddress("https://www.example.com/account"))
+    assertEquals("http://www.example.com/account", linkDisplayAddress("http://www.example.com/account"))
+    val longUrl = "https://docs.pay.example/" + "segment/".repeat(30) + "end"
+    assertEquals(longUrl.removePrefix("https://"), linkDisplayAddress(longUrl))
+
+    // Mend 5: unknown local status shows address alone; local=true says "a preview that <agent> can use".
+    val unknown = linkTooltip("https://dev.internal/app", local = null, LinkOpen.SYSTEM, browser = true, mac = true, agentName = "Claude Code")
+    assertEquals("dev.internal/app", unknown.address)
+    assertEquals("", unknown.ways)
+
+    val localTip = linkTooltip("http://localhost:5173/cart", local = true, LinkOpen.SYSTEM, browser = true, mac = true, agentName = "Claude Code")
+    assertEquals("http://localhost:5173/cart", localTip.address)
+    assertEquals("Click: a preview that Claude Code can use · ⌘ click: system browser", localTip.ways)
+
+    // Mend 10: globe icon for Open in j3.
+    assertEquals("globe", linkMenuIcon(LinkMenuAct.J3))
+    assertTrue(javaClass.getResource("/icons/j3/browser/globe.svg") != null)
+    assertTrue(javaClass.getResource("/icons/j3/browser/globe_dark.svg") != null)
+  }
+
+  @Test
+  fun `mend 9 - openUserLinkWith closes empty tab and opens system browser once when engine fails synchronously or asynchronously`() {
+    val url = "https://docs.pay.example/rounding"
+    val closed = mutableListOf<BrowserTabFile>()
+    val browsed = mutableListOf<String>()
+    val emptyTab = BrowserTabFile("t1", agentCreated = false, address = url, tabId = "dead-1", takenOver = true, userOnly = true)
+
+    // Synchronous engine failure (page is never registered in live tabs).
+    openUserLinkWith(
+      url = url, enabled = true, existing = null, openExisting = {},
+      openTab = { emptyTab }, isLive = { false }, closeTab = { closed += it }, browse = { browsed += it },
+    )
+    assertEquals(listOf(emptyTab), closed)
+    assertEquals(listOf(url), browsed)
+
+    // Asynchronous startup failure fires fallback once even if invoked twice.
+    closed.clear()
+    browsed.clear()
+    var failCb: (() -> Unit)? = null
+    val asyncTab = BrowserTabFile("t1", agentCreated = false, address = url, tabId = "async-1", takenOver = true, userOnly = true)
+    openUserLinkWith(
+      url = url, enabled = true, existing = null, openExisting = {},
+      openTab = { cb -> failCb = cb; asyncTab }, isLive = { true }, closeTab = { closed += it }, browse = { browsed += it },
+    )
+    assertTrue(browsed.isEmpty())
+    failCb!!.invoke()
+    failCb!!.invoke()
+    assertEquals(listOf(asyncTab), closed)
+    assertEquals(listOf(url), browsed)
   }
 }

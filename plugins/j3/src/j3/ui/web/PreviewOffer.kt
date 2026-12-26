@@ -33,11 +33,16 @@ import kotlinx.coroutines.launch
 internal val LocalPreview = compositionLocalOf<PreviewTarget?> { null }
 
 internal class PreviewTarget(val project: Project, val threadId: String, private val scope: CoroutineScope) {
+  fun agentName(): String {
+    val agentId = runCatching { j3.sessions.ThreadSessions.getInstance().store.get(threadId)?.agentId }.getOrNull()
+    return agentId?.let { j3.agents.AgentDefinitions.byId(it)?.name } ?: "the agent"
+  }
+
   fun link(url: String, button: LinkButton = LinkButton.PRIMARY, modifier: Boolean = false) {
     val address = browserUrl(url) ?: return
     scope.launch(Dispatchers.EDT) {
       val enabled = browserEnabled()
-      val local = enabled && localPreview(address)
+      val local = enabled && resolveLocalPreview(address)
       if (project.isDisposed) return@launch
       val setting = j3.settings.J3SettingsService.getInstance().values.value.linkOpen
       when (decideLink(address, local, button, modifier, setting, enabled)) {
@@ -49,11 +54,28 @@ internal class PreviewTarget(val project: Project, val threadId: String, private
     }
   }
 
+  fun openMenu(url: String, setting: j3.settings.LinkOpen) {
+    val address = browserUrl(url) ?: return
+    scope.launch(Dispatchers.EDT) {
+      val enabled = browserEnabled()
+      val local = enabled && resolveLocalPreview(address)
+      if (project.isDisposed) return@launch
+      val entries = linkMenuEntries(local, setting, enabled, agentName = agentName())
+      showThreadLinkMenu(entries) { act ->
+        when (act) {
+          LinkMenuAct.SYSTEM -> openInSystem(address)
+          LinkMenuAct.J3 -> if (local) openLocalPreview(project, threadId, address) else openUserLink(project, threadId, address)
+          LinkMenuAct.COPY -> copyAddress(address)
+        }
+      }
+    }
+  }
+
   fun openInJ3(url: String) {
     val address = browserUrl(url) ?: return
     scope.launch(Dispatchers.EDT) {
       val enabled = browserEnabled()
-      val local = enabled && localPreview(address)
+      val local = enabled && resolveLocalPreview(address)
       if (project.isDisposed) return@launch
       if (!enabled) BrowserUtil.browse(address)
       else if (local) openLocalPreview(project, threadId, address)

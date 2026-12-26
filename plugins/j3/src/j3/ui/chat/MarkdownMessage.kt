@@ -267,21 +267,25 @@ private fun MarkdownBody(markdown: String, modifier: Modifier, fallback: TextSty
         }
       },
       onMenu = { url ->
-        val enabled = preview != null && j3.ui.web.browserEnabled()
-        val local = j3.ui.web.isLoopbackUrl(url)
-        val entries = j3.ui.web.linkMenuEntries(local, linkSetting, enabled)
-        j3.ui.web.showThreadLinkMenu(entries) { act ->
-          when (act) {
-            j3.ui.web.LinkMenuAct.SYSTEM -> preview?.openInSystem(url) ?: BrowserUtil.browse(url)
-            j3.ui.web.LinkMenuAct.J3 -> preview?.openInJ3(url) ?: BrowserUtil.browse(url)
-            j3.ui.web.LinkMenuAct.COPY -> preview?.copyAddress(url) ?: copyToClipboard(url)
+        if (preview != null) preview.openMenu(url, linkSetting)
+        else {
+          val entries = j3.ui.web.linkMenuEntries(local = false, linkSetting, browser = false)
+          j3.ui.web.showThreadLinkMenu(entries) { act ->
+            when (act) {
+              j3.ui.web.LinkMenuAct.SYSTEM, j3.ui.web.LinkMenuAct.J3 -> BrowserUtil.browse(url)
+              j3.ui.web.LinkMenuAct.COPY -> copyToClipboard(url)
+            }
           }
         }
       },
       tooltip = { url ->
         val enabled = preview != null && j3.ui.web.browserEnabled()
-        val local = j3.ui.web.isLoopbackUrl(url)
-        j3.ui.web.linkTooltip(url, local, linkSetting, enabled)
+        val local = if (!enabled) false else j3.ui.web.knownLocalPreview(url)
+        val agent = preview?.agentName() ?: "the agent"
+        j3.ui.web.linkTooltip(url, local, linkSetting, enabled, agentName = agent)
+      },
+      resolveLocal = { url ->
+        if (preview != null && j3.ui.web.browserEnabled()) j3.ui.web.resolveLocalPreview(url)
       },
     )
   }

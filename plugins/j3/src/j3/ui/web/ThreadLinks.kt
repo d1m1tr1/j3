@@ -8,6 +8,8 @@ import com.intellij.openapi.vfs.VirtualFile
 import j3.settings.LinkOpen
 import java.awt.MouseInfo
 import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.JPopupMenu
 import javax.swing.SwingUtilities
 
@@ -41,36 +43,70 @@ internal fun decideLink(
   }
 }
 
-/** Fast synchronous check for loopback hostnames, used for tooltips and menus without DNS lookups. */
+/** Fast synchronous check for loopback hostnames. */
 internal fun isLoopbackUrl(url: String): Boolean {
   val safe = browserUrl(url) ?: return false
   val host = runCatching { URI(safe).host?.removeSuffix(".") }.getOrNull().orEmpty()
   return loopbackName(host)
 }
 
-/** Two-line tooltip for a link under the pointer (board LinksAndSize L1). */
+private const val LOCAL_CACHE_MAX = 256
+private val localHostCache = ConcurrentHashMap<String, Boolean>()
+
+private fun linkHost(url: String): String? {
+  val safe = browserUrl(url) ?: return null
+  return runCatching { URI(safe).host?.removeSuffix(".")?.lowercase() }.getOrNull()?.takeIf { it.isNotEmpty() }
+}
+
+/**
+ * Returns whether [url] is already known to resolve to a local preview (`true`/`false`), or `null` when DNS has not
+ * answered yet. Loopback spellings answer `true` immediately without network I/O.
+ */
+internal fun knownLocalPreview(url: String): Boolean? {
+  if (isLoopbackUrl(url)) return true
+  val host = linkHost(url) ?: return false
+  return localHostCache[host]
+}
+
+/** Resolves whether [url] leads to this computer using the single [localPreview] decision, caching the host result. */
+internal suspend fun resolveLocalPreview(url: String): Boolean {
+  knownLocalPreview(url)?.let { return it }
+  val host = linkHost(url) ?: return false
+  val result = localPreview(url)
+  if (localHostCache.size >= LOCAL_CACHE_MAX) localHostCache.clear()
+  localHostCache[host] = result
+  return result
+}
+
+/** Two-line tooltip for a link under the pointer (board LinksAndSize L1). [ways] is empty while local status is not known yet. */
 internal data class LinkTooltip(val address: String, val ways: String)
 
-private const val LINK_TIP_MAX = 160
-
+/**
+ * Shows the complete validated address for tooltips: keeps `www.`, keeps `http://` when not https, and omits only
+ * leading `https://`, without cutting long addresses (board LinksAndSize L1).
+ */
 internal fun linkDisplayAddress(url: String): String {
-  val text = addressText(url, null).let { it.before + it.strong + it.after }.ifBlank { url }
-  return if (text.length <= LINK_TIP_MAX) text else text.take(LINK_TIP_MAX - 1) + "…"
+  val safe = browserUrl(url) ?: url
+  return if (safe.startsWith("https://", ignoreCase = true)) safe.substring(8) else safe
 }
 
 internal fun linkTooltip(
   url: String,
-  local: Boolean,
+  local: Boolean?,
   setting: LinkOpen,
   browser: Boolean,
   mac: Boolean = SystemInfoRt.isMac,
+  agentName: String = "the agent",
 ): LinkTooltip {
   val address = linkDisplayAddress(url)
   if (!browser) return LinkTooltip(address, "Click: system browser")
+  if (local == null) return LinkTooltip(address, "")
   val mod = if (mac) "⌘ click" else "Ctrl+click"
-  val j3First = local || setting == LinkOpen.J3
-  val ways = if (j3First) "Click: a tab of j3 · $mod: system browser"
-             else "Click: system browser · $mod: a tab of j3"
+  val ways = when {
+    local -> "Click: a preview that $agentName can use · $mod: system browser"
+    setting == LinkOpen.J3 -> "Click: a tab of j3 · $mod: system browser"
+    else -> "Click: system browser · $mod: a tab of j3"
+  }
   return LinkTooltip(address, ways)
 }
 
@@ -78,11 +114,19 @@ internal enum class LinkMenuAct { SYSTEM, J3, COPY }
 
 internal data class LinkMenuEntry(val act: LinkMenuAct, val words: String, val shortcut: String)
 
+/** Icon name in `icons/j3/browser` for each thread link context menu action (board L1: globe for Open in j3). */
+internal fun linkMenuIcon(act: LinkMenuAct): String = when (act) {
+  LinkMenuAct.SYSTEM -> "system"
+  LinkMenuAct.J3 -> "globe"
+  LinkMenuAct.COPY -> "copy"
+}
+
 internal fun linkMenuEntries(
   local: Boolean,
   setting: LinkOpen,
   browser: Boolean,
   mac: Boolean = SystemInfoRt.isMac,
+  agentName: String = "the agent",
 ): List<LinkMenuEntry> {
   if (!browser) {
     return listOf(
@@ -91,51 +135,91 @@ internal fun linkMenuEntries(
     )
   }
   val mod = if (mac) "⌘ click" else "Ctrl+click"
+  val j3Words = if (local) "Open preview ($agentName can use)" else "Open in j3"
   val j3First = local || setting == LinkOpen.J3
   return if (j3First) listOf(
-    LinkMenuEntry(LinkMenuAct.J3, "Open in j3", "Click"),
+    LinkMenuEntry(LinkMenuAct.J3, j3Words, "Click"),
     LinkMenuEntry(LinkMenuAct.SYSTEM, "Open in system browser", mod),
     LinkMenuEntry(LinkMenuAct.COPY, "Copy address", ""),
   )
   else listOf(
     LinkMenuEntry(LinkMenuAct.SYSTEM, "Open in system browser", "Click"),
-    LinkMenuEntry(LinkMenuAct.J3, "Open in j3", mod),
+    LinkMenuEntry(LinkMenuAct.J3, j3Words, mod),
     LinkMenuEntry(LinkMenuAct.COPY, "Copy address", ""),
   )
 }
 
-/** Existing user web tab of [threadId] already showing [url], or null. */
+/** Existing private (`takenOver && userOnly`) user web tab of [threadId] already showing [url], or null. */
 internal fun findExistingUserTab(files: List<VirtualFile>, threadId: String, url: String): BrowserTabFile? =
   files.filterIsInstance<BrowserTabFile>().firstOrNull {
-    it.threadId == threadId && !it.agentCreated && it.local == null && it.currentAddress == url
+    it.threadId == threadId && !it.agentCreated && it.local == null && it.takenOver && it.userOnly && it.currentAddress == url
   }
 
 /**
- * Opens [address] in j3's browser as a user-only tab of [threadId] (#129 L2): reuses an existing user tab
- * with the same address, else opens a new one in front. Falls back to the system browser if the tab cannot be made.
+ * Testable core of [openUserLink]: reuses an existing private tab if present; otherwise opens a new user-only tab and,
+ * if the engine fails to create a live page, closes the empty tab and opens [url] in the system browser once.
+ */
+internal fun openUserLinkWith(
+  url: String,
+  enabled: Boolean,
+  existing: BrowserTabFile?,
+  openExisting: (BrowserTabFile) -> Unit,
+  openTab: (onStartupFailure: () -> Unit) -> BrowserTabFile?,
+  isLive: (String) -> Boolean,
+  closeTab: (BrowserTabFile) -> Unit,
+  browse: (String) -> Unit,
+) {
+  if (!enabled) {
+    browse(url)
+    return
+  }
+  if (existing != null) {
+    openExisting(existing)
+    return
+  }
+  val fellBack = AtomicBoolean(false)
+  var created: BrowserTabFile? = null
+  fun fallbackOnce() {
+    if (!fellBack.compareAndSet(false, true)) return
+    created?.let(closeTab)
+    browse(url)
+  }
+  val opened = openTab(::fallbackOnce)
+  created = opened
+  if (opened == null || !isLive(opened.tabId)) fallbackOnce()
+}
+
+/**
+ * Opens [address] in j3's browser as a user-only tab of [threadId] (#129 L2): reuses an existing private user tab
+ * with the same address, else opens a new one in front. Falls back to the system browser once if the tab cannot be made.
  */
 internal fun openUserLink(project: Project, threadId: String, address: String) {
   val url = browserUrl(address) ?: return
-  if (project.isDisposed || !browserEnabled()) {
+  if (project.isDisposed) {
     BrowserUtil.browse(url)
     return
   }
   val manager = FileEditorManager.getInstance(project)
-  val existing = findExistingUserTab(manager.openFiles.toList(), threadId, url)
-  if (existing != null) {
-    manager.openFile(existing, true)
-    return
-  }
   val owner = newTabOwner(threadId)
-  val opened = openBrowserTab(project, owner, url, agentCreated = false, takenOver = true, offered = false, userOnly = true)
-  if (opened == null) BrowserUtil.browse(url)
+  openUserLinkWith(
+    url = url,
+    enabled = browserEnabled(),
+    existing = findExistingUserTab(manager.openFiles.toList(), owner, url),
+    openExisting = { manager.openFile(it, true) },
+    openTab = { onFail ->
+      openBrowserTab(project, owner, url, agentCreated = false, takenOver = true, offered = false, userOnly = true, onStartupFailure = onFail)
+    },
+    isLive = { browserViewOf(it) != null },
+    closeTab = { if (!project.isDisposed) manager.closeFile(it) },
+    browse = { BrowserUtil.browse(it) },
+  )
 }
 
-/** Shows the context menu of a link in a thread at the current pointer location (board LinksAndSize L1). */
-internal fun showThreadLinkMenu(
+/** Builds the context menu of a link in a thread (board LinksAndSize L1). */
+internal fun threadLinkMenu(
   entries: List<LinkMenuEntry>,
   onAct: (LinkMenuAct) -> Unit,
-) {
+): JPopupMenu {
   val menu = JPopupMenu().apply {
     background = j3.ui.kit.KitSwing.color(j3.ui.kit.KitColor.SurfaceIsland)
     border = javax.swing.BorderFactory.createCompoundBorder(
@@ -146,13 +230,17 @@ internal fun showThreadLinkMenu(
   val copyIdx = entries.indexOfFirst { it.act == LinkMenuAct.COPY }
   for ((index, entry) in entries.withIndex()) {
     if (index == copyIdx && index > 0) menu.addSeparator()
-    val icon = when (entry.act) {
-      LinkMenuAct.SYSTEM -> "system"
-      LinkMenuAct.J3 -> "plus"
-      LinkMenuAct.COPY -> "copy"
-    }
-    menu.add(menuRow(entry.words, icon, entry.shortcut) { onAct(entry.act) })
+    menu.add(menuRow(entry.words, linkMenuIcon(entry.act), entry.shortcut) { onAct(entry.act) })
   }
+  return menu
+}
+
+/** Shows the context menu of a link in a thread at the current pointer location (board LinksAndSize L1). */
+internal fun showThreadLinkMenu(
+  entries: List<LinkMenuEntry>,
+  onAct: (LinkMenuAct) -> Unit,
+) {
+  val menu = threadLinkMenu(entries, onAct)
   val pointer = MouseInfo.getPointerInfo()?.location ?: return
   val frame = com.intellij.openapi.wm.IdeFocusManager.getGlobalInstance().lastFocusedFrame?.component ?: return
   val point = java.awt.Point(pointer)

@@ -148,6 +148,45 @@ private fun withFullLeading(styling: MarkdownStyling.Paragraph): MarkdownStyling
   )
 }
 
+/** Handles modified clicks, middle clicks, right-click menus and two-line tooltips on web links in a thread (#129). */
+internal class ThreadLinkHandler(
+  val onOpen: (url: String, button: j3.ui.web.LinkButton, modifier: Boolean) -> Unit,
+  val onMenu: (url: String) -> Unit,
+  val tooltip: (url: String) -> j3.ui.web.LinkTooltip?,
+  val resolveLocal: suspend (url: String) -> Unit = {},
+)
+
+internal val LocalThreadLinkHandler = androidx.compose.runtime.compositionLocalOf<ThreadLinkHandler?> { null }
+
+/** Returns the web link URL strictly under [position] (checking line and glyph bounds so trailing blank space never matches). */
+internal fun webLinkAt(layout: TextLayoutResult?, position: Offset): String? {
+  if (layout == null) return null
+  if (position.x < 0f || position.y < 0f || position.x > layout.size.width || position.y > layout.size.height) return null
+  val line = layout.getLineForVerticalPosition(position.y)
+  if (position.y < layout.getLineTop(line) || position.y > layout.getLineBottom(line)) return null
+  if (position.x < layout.getLineLeft(line) || position.x > layout.getLineRight(line)) return null
+  val offset = layout.getOffsetForPosition(position)
+  val text = layout.layoutInput.text
+  if (offset !in 0 until text.length) return null
+  val box = layout.getBoundingBox(offset)
+  if (position.x < box.left || position.x > box.right || position.y < box.top || position.y > box.bottom) return null
+  val link = text.getLinkAnnotations(offset, offset + 1).firstOrNull { offset in it.start until it.end }?.item as? LinkAnnotation.Clickable ?: return null
+  return link.tag.takeIf { opensInBrowser(it) }
+}
+
+@Composable
+internal fun LinkTooltipCard(tip: j3.ui.web.LinkTooltip) {
+  Column(
+    Modifier.widthIn(max = 360.dp).kitPopupFrame().padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1),
+    verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5),
+  ) {
+    androidx.compose.foundation.text.BasicText(tip.address, style = Kit.type.secondary.copy(color = Kit.colors.ink), softWrap = true)
+    if (tip.ways.isNotEmpty()) {
+      androidx.compose.foundation.text.BasicText(tip.ways, style = Kit.type.secondary.copy(color = Kit.colors.inkMuted), softWrap = true)
+    }
+  }
+}
+
 /**
  * The renderer of Markdown in j3, in a message, a card, a plan and a page. It is the platform's renderer with four
  * changes. A heading has a link icon. A task list has real boxes. A fenced block is j3's own code block.
@@ -157,34 +196,6 @@ private fun withFullLeading(styling: MarkdownStyling.Paragraph): MarkdownStyling
  * Then the rows of a list stand one line height and the styled gap apart, as on the board.
  * The platform trims that leading from a block of text.
  */
-/** Handles modified clicks, middle clicks, right-click menus and two-line tooltips on web links in a thread (#129). */
-internal class ThreadLinkHandler(
-  val onOpen: (url: String, button: j3.ui.web.LinkButton, modifier: Boolean) -> Unit,
-  val onMenu: (url: String) -> Unit,
-  val tooltip: (url: String) -> j3.ui.web.LinkTooltip?,
-)
-
-internal val LocalThreadLinkHandler = androidx.compose.runtime.compositionLocalOf<ThreadLinkHandler?> { null }
-
-private fun webLinkAt(layout: TextLayoutResult?, position: Offset): String? {
-  if (layout == null) return null
-  if (position.x < 0f || position.y < 0f || position.x > layout.size.width || position.y > layout.size.height) return null
-  val offset = layout.getOffsetForPosition(position)
-  val link = layout.layoutInput.text.getLinkAnnotations(offset, offset).firstOrNull()?.item as? LinkAnnotation.Clickable ?: return null
-  return link.tag.takeIf { opensInBrowser(it) }
-}
-
-@Composable
-internal fun LinkTooltipCard(tip: j3.ui.web.LinkTooltip) {
-  Column(
-    Modifier.kitPopupFrame().padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1),
-    verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5),
-  ) {
-    androidx.compose.foundation.text.BasicText(tip.address, style = Kit.type.secondary.copy(color = Kit.colors.ink))
-    androidx.compose.foundation.text.BasicText(tip.ways, style = Kit.type.secondary.copy(color = Kit.colors.inkMuted))
-  }
-}
-
 @OptIn(ExperimentalJewelApi::class)
 internal open class J3BlockRenderer(
   rootStyling: MarkdownStyling,
@@ -208,11 +219,31 @@ internal open class J3BlockRenderer(
     var hoveredUrl by remember(block) { mutableStateOf<String?>(null) }
     var hoverPos by remember(block) { mutableStateOf(Offset.Zero) }
     var showTip by remember(block) { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(hoveredUrl) {
+    var tipVersion by remember(block) { mutableStateOf(0) }
+    var enterMod by remember(block) { mutableStateOf(false) }
+    var enterAt by remember(block) { mutableStateOf(0L) }
+    androidx.compose.runtime.LaunchedEffect(hoveredUrl, linkHandler) {
       showTip = false
-      if (hoveredUrl != null) {
+      val url = hoveredUrl
+      if (url != null) {
         delay(TOOLTIP_DELAY_MS.toLong())
         showTip = true
+        if (linkHandler != null) {
+          linkHandler.resolveLocal(url)
+          tipVersion++
+        }
+      }
+    }
+    val wrappedOnUrlClick: (String) -> Unit = { url ->
+      val recentEnter = System.nanoTime() - enterAt < 250_000_000L
+      if (recentEnter && linkHandler != null) {
+        val mod = enterMod
+        enterAt = 0L
+        enterMod = false
+        linkHandler.onOpen(url, j3.ui.web.LinkButton.PRIMARY, mod)
+      }
+      else {
+        onUrlClick(url)
       }
     }
     val linkMod = if (linkHandler == null) Modifier else Modifier
@@ -254,17 +285,16 @@ internal open class J3BlockRenderer(
         }
       }
       .onPreviewKeyEvent { event ->
-        val url = hoveredUrl
-        if (url != null && event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
-          val mod = if (SystemInfoRt.isMac) event.isMetaPressed else event.isCtrlPressed
-          linkHandler.onOpen(url, j3.ui.web.LinkButton.PRIMARY, mod)
-          true
+        // Keyboard Enter / Cmd+Enter follows the link with keyboard focus (never hoveredUrl).
+        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
+          enterMod = if (SystemInfoRt.isMac) event.isMetaPressed else event.isCtrlPressed
+          enterAt = System.nanoTime()
         }
-        else false
+        false
       }
     Box {
       RenderParagraph(
-        block = block, styling = if (inItem) remember(styling) { withFullLeading(styling) } else styling, enabled = enabled, onUrlClick = onUrlClick, onTextLayout = { layout = it },
+        block = block, styling = if (inItem) remember(styling) { withFullLeading(styling) } else styling, enabled = enabled, onUrlClick = wrappedOnUrlClick, onTextLayout = { layout = it },
         modifier = modifier.then(linkMod).drawBehind {
           val drawn = layout ?: return@drawBehind
           val text = drawn.layoutInput.text
@@ -295,7 +325,10 @@ internal open class J3BlockRenderer(
         },
         overflow = TextOverflow.Clip, softWrap = true, maxLines = Int.MAX_VALUE,
       )
-      val tip = if (showTip) hoveredUrl?.let { linkHandler?.tooltip?.invoke(it) } else null
+      val tip = if (showTip) {
+        @Suppress("UNUSED_EXPRESSION") tipVersion
+        hoveredUrl?.let { linkHandler?.tooltip?.invoke(it) }
+      } else null
       if (tip != null) {
         val density = LocalDensity.current
         val provider = remember(hoverPos, density) {
