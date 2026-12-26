@@ -36,7 +36,8 @@ object OpenSourceCommunityInstallersBuildTarget {
     }
     else buildStepsToSkip += BuildOptions.MAC_SIGN_STEP
     buildStepsToSkip += BuildOptions.WIN_SIGN_STEP
-    if (OsFamily.currentOs == OsFamily.MACOS) {
+    // j3: asked for with -Dj3.build.windows.installer=true, the installer is built on a Mac too, to try it before a release.
+    if (OsFamily.currentOs == OsFamily.MACOS && !java.lang.Boolean.getBoolean("j3.build.windows.installer")) {
       // generally not needed; doesn't work well on build agents
       buildStepsToSkip += BuildOptions.WINDOWS_EXE_INSTALLER_STEP
     }
