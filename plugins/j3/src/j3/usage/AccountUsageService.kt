@@ -27,7 +27,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
-import kotlin.io.path.deleteRecursively
 
 private val LOG = logger<AccountUsageService>()
 
@@ -205,8 +204,7 @@ fun readAntigravityLimits(agy: String, env: Map<String, String>, timeoutMs: Long
   }
   finally {
     ended(end)
-    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
-    try { folder.deleteRecursively() } catch (_: Exception) {}
+    try { j3.disk.deleteWhole(folder) } catch (_: Exception) {}
   }
 }
 

@@ -196,7 +196,7 @@ class TrashQuestionTest {
   fun `a row that another file took the place of is not moved to the Trash`(@TempDir dir: Path) {
     val folder = work(dir)
     val bin = Bin(Files.createDirectories(dir.resolve("bin")))
-    val seen = Files.readAttributes(folder.resolve("docs/plan.md"), java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
+    val seen = j3.disk.fileKeyOf(folder.resolve("docs/plan.md"), LinkOption.NOFOLLOW_LINKS)
     Files.move(folder.resolve("docs/plan.md"), folder.resolve("docs/old.md"))
     Files.writeString(folder.resolve("docs/plan.md"), "another")
     assertNotNull(moveToTrash(target(folder, "docs/plan.md", RowKind.FILE), bin.trash, seen))

@@ -26,19 +26,24 @@ class WindowsCheckpointsTest {
 
   /** Makes the snapshot 0 of the thread: `kept.txt` and the [entries], each `<mode> <id>\t<path>`. The folder has none of the entries then. */
   private fun snapshotWith(repo: Path, vararg entries: String) {
-    assertTrue(j3.git.runGit(repo.toString(), "-c", "core.protectNTFS=false", "update-index", "-z", "--index-info", stdin = entries.joinToString("") { "$it\u0000" }.toByteArray()).ok)
-    Files.writeString(repo.resolve("kept.txt"), "as the snapshot has it\n")
-    git(repo, "add", "kept.txt")
-    git(repo, "commit", "-q", "-m", "hand-made")
-    git(repo, "update-ref", Checkpoints.refOf(id, 0)!!, git(repo, "rev-parse", "HEAD"))
-    git(repo, "read-tree", "HEAD~1")
+    // As trees: the index of git on Windows takes no name with a colon or a backslash.
+    fun tree(entries: List<Pair<String, List<String>>>): String {
+      val lines = entries.groupBy { it.second.first() }.map { (name, below) ->
+        val (what, path) = below.first()
+        if (path.size == 1) "${what.substringBefore(' ')} blob ${what.substringAfter(' ')}\t$name\u0000" else "040000 tree ${tree(below.map { it.first to it.second.drop(1) })}\t$name\u0000"
+      }
+      return j3.git.runGit(repo.toString(), "mktree", "-z", stdin = lines.joinToString("").toByteArray()).also { assertTrue(it.ok, it.errors) }.output.trim()
+    }
+    val there = tree(repo, "HEAD").map { (path, mode) -> "$mode ${git(repo, "rev-parse", "HEAD:$path")}" to path.split('/') }
+    val made = tree(there + (listOf("100644 ${blob(repo, "as the snapshot has it\n")}\tkept.txt") + entries).map { it.substringBefore('\t') to it.substringAfter('\t').split('/') })
+    git(repo, "update-ref", Checkpoints.refOf(id, 0)!!, git(repo, "commit-tree", made, "-p", "HEAD", "-m", "hand-made"))
     Files.writeString(repo.resolve("kept.txt"), "changed since\n")
   }
 
   private fun blob(repo: Path, text: String): String = j3.git.runGit(repo.toString(), "hash-object", "-w", "--stdin", stdin = text.toByteArray()).output
 
   @Test
-  fun `a path that Windows cannot hold is left, and the rest is put back`() = checkpointTest { home ->
+  fun `a path that Windows cannot hold is left, and the rest is put back`(): Unit = checkpointTest { home ->
     val repo = gitRepo(home.toRealPath().resolve("repo"))
     val bytes = blob(repo, "x\n")
     val odd = listOf("aux.c", "dir./x", "a:b/c", "up\\..\\..\\x")
@@ -53,7 +58,7 @@ class WindowsCheckpointsTest {
   }
 
   @Test
-  fun `a snapshot with another spelling of the repository's own folder is refused whole`() = checkpointTest { home ->
+  fun `a snapshot with another spelling of the repository's own folder is refused whole`(): Unit = checkpointTest { home ->
     for ((n, path) in listOf("git~1/config", ".git./config").withIndex()) {
       val repo = gitRepo(home.toRealPath().resolve("repo$n"))
       snapshotWith(repo, "100644 ${blob(repo, "x\n")}\t$path")
@@ -66,7 +71,7 @@ class WindowsCheckpointsTest {
   }
 
   @Test
-  fun `no file is a program by its mode, and a mode alone changes no file`() = checkpointTest { home ->
+  fun `no file is a program by its mode, and a mode alone changes no file`(): Unit = checkpointTest { home ->
     val repo = gitRepo(home.toRealPath().resolve("repo"))
     Files.writeString(repo.resolve("run.sh"), "#!/bin/sh\n")
     repo.resolve("run.sh").toFile().setExecutable(true)
@@ -82,7 +87,7 @@ class WindowsCheckpointsTest {
   }
 
   @Test
-  fun `where no link can be made, what lies in its place stays and the link is named`() = checkpointTest { home ->
+  fun `where no link can be made, what lies in its place stays and the link is named`(): Unit = checkpointTest { home ->
     val repo = gitRepo(home.toRealPath().resolve("repo"))
     snapshotWith(repo, "120000 ${blob(repo, "README.md")}\tlink", "120000 ${blob(repo, "README.md")}\tother")
     Files.writeString(repo.resolve("link"), "a file now\n")
@@ -96,7 +101,7 @@ class WindowsCheckpointsTest {
   }
 
   @Test
-  fun `a file that is put back has the bytes it had, whatever git makes of line ends`() = checkpointTest { home ->
+  fun `a file that is put back has the bytes it had, whatever git makes of line ends`(): Unit = checkpointTest { home ->
     for ((n, setting) in listOf("true", "input", "false").withIndex()) {
       val repo = gitRepo(home.toRealPath().resolve("repo$n"))
       git(repo, "config", "core.autocrlf", setting)
@@ -113,7 +118,7 @@ class WindowsCheckpointsTest {
 
   @Test
   @EnabledOnOs(OS.WINDOWS)
-  fun `the folder goes back, and nothing behind a junction is read or changed`() = checkpointTest { home ->
+  fun `the folder goes back, and nothing behind a junction is read or changed`(): Unit = checkpointTest { home ->
     val top = home.toRealPath()
     val repo = gitRepo(top.resolve("repo"))
     Files.writeString(Files.createDirectories(repo.resolve("src/deep")).resolve("a.txt"), "a\r\n")

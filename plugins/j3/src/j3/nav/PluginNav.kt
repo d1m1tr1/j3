@@ -176,7 +176,7 @@ internal class PluginNav(private val project: Project, private val scope: Corout
   private fun folders(folder: Path): Pair<List<String>, List<String>> = try {
     Files.newDirectoryStream(folder).use { stream ->
       val all = stream.toList()
-      all.filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }.map { it.fileName.toString() } to all.filter { Files.isSymbolicLink(it) }.map { it.fileName.toString() }
+      all.filter { j3.disk.isRealFolder(it) }.map { it.fileName.toString() } to all.filter { j3.disk.isLink(it) }.map { it.fileName.toString() }
     }
   }
   catch (_: Exception) { emptyList<String>() to emptyList() }

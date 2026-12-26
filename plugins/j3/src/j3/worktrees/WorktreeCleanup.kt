@@ -348,7 +348,7 @@ fun lookAt(worktree: MadeWorktree, manager: WorktreeManager): WorktreeLook {
   val folder = Path.of(path)
   val none = LinkOption.NOFOLLOW_LINKS
   if (!Files.exists(folder, none)) return WorktreeLook(false, false, false, null)
-  if (Files.isSymbolicLink(folder)) return WorktreeLook(true, true, false, null)
+  if (j3.disk.isLink(folder)) return WorktreeLook(true, true, false, null)
   val linked = Files.isDirectory(folder, none) && Files.isRegularFile(folder.resolve(".git"), none)
   if (!linked) return WorktreeLook(true, false, false, null)
   return try {

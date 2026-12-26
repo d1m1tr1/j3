@@ -49,7 +49,7 @@ class WindowsWorktreeTest {
   }
 
   @Test
-  fun `on Windows a file is not changed by its mode alone`() = checkpointTest { home ->
+  fun `on Windows a file is not changed by its mode alone`(): Unit = checkpointTest { home ->
     val repo = gitRepo(home.toRealPath().resolve("repo"))
     val program = Files.writeString(repo.resolve("run.sh"), "#!/bin/sh\n")
     program.toFile().setExecutable(true)

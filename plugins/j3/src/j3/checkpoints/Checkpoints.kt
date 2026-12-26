@@ -20,8 +20,6 @@ import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFileAttributes
 import java.nio.file.attribute.PosixFilePermission
 import java.util.UUID
-import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.deleteRecursively
 
 /** One snapshot of a thread's folder: the ref `refs/j3/<thread>/<index>` and the commit it names. */
 data class Checkpoint(val index: Int, val commit: String, val label: String, val takenAt: Long)
@@ -1070,7 +1068,6 @@ class Checkpoints(
   )
 
   /** Runs [block] with a folder of j3's own, outside the repository, that is removed afterwards: for the index and other files of one operation. */
-  @OptIn(ExperimentalPathApi::class)
   private fun <T> withScratch(block: (Path) -> T): T {
     val tmp = files.getPath(tmp.toString())
     Files.createDirectories(tmp)
@@ -1079,7 +1076,7 @@ class Checkpoints(
       return block(own)
     }
     finally {
-      try { own.deleteRecursively() } catch (_: Exception) {}
+      try { j3.disk.deleteWhole(own) } catch (_: Exception) {}
     }
   }
 
@@ -1147,13 +1144,12 @@ class Checkpoints(
      * Removes the folders an operation of j3's left under [tmp] when the app was ended in the middle of it, once
      * they are older than a day at [now]. Nothing else under [tmp] is touched.
      */
-    @OptIn(ExperimentalPathApi::class)
     fun sweepLeftovers(tmp: Path = J3Paths.home().resolve("tmp"), now: Long = System.currentTimeMillis()) {
-      if (!Files.isDirectory(tmp, LinkOption.NOFOLLOW_LINKS)) return
+      if (!j3.disk.isRealFolder(tmp)) return
       val old = try {
         Files.list(tmp).use { all ->
           all.filter { entry ->
-            entry.fileName.toString().startsWith(LEFTOVER) && Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS) &&
+            entry.fileName.toString().startsWith(LEFTOVER) && j3.disk.isRealFolder(entry) &&
             try { now - Files.getLastModifiedTime(entry, LinkOption.NOFOLLOW_LINKS).toMillis() > LEFTOVER_AGE_MS } catch (_: IOException) { false }
           }.toList()
         }
@@ -1161,7 +1157,7 @@ class Checkpoints(
       catch (_: IOException) {
         return
       }
-      for (entry in old) try { entry.deleteRecursively() } catch (_: Exception) {}
+      for (entry in old) try { j3.disk.deleteWhole(entry) } catch (_: Exception) {}
     }
 
     private val LOG = com.intellij.openapi.diagnostic.Logger.getInstance(Checkpoints::class.java)

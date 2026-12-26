@@ -1530,7 +1530,7 @@ class ChatViewModel(
    */
   private fun copyFolder(own: Path): Path {
     val none = java.nio.file.LinkOption.NOFOLLOW_LINKS
-    if (Files.isSymbolicLink(own.parent) || Files.isSymbolicLink(own)) throw java.io.IOException("The folder of attachments is a link.")
+    if (j3.disk.isLink(own.parent) || j3.disk.isLink(own)) throw java.io.IOException("The folder of attachments is a link.")
     if (!Files.isDirectory(own, none)) Files.createDirectory(own)
     repeat(8) {
       try {
@@ -1545,7 +1545,7 @@ class ChatViewModel(
   /** Whether [file] below the thread's own folder [own] is a plain file there, with no link on the way down to it from [own]. */
   private fun ownFile(file: Path, own: Path): Boolean = try {
     // A folder of the thread or of its attachments that is a link leads out of the thread: nothing below it is the thread's own.
-    !Files.isSymbolicLink(own.parent) && !Files.isSymbolicLink(own) &&
+    !j3.disk.isLink(own.parent) && !j3.disk.isLink(own) &&
     Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS) && own.toRealPath().resolve(own.relativize(file)) == file.toRealPath()
   }
   catch (_: Exception) {
@@ -2340,7 +2340,7 @@ class ChatViewModel(
     // The folder the user said yes for, as it is now: a folder that became a link leads elsewhere, and nothing is run there.
     val folder = Path.of(thread.projectPath)
     val plain = try {
-      !Files.isSymbolicLink(folder) && Files.isDirectory(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS) && folder.toRealPath() == folder.toAbsolutePath().normalize()
+      !j3.disk.isLink(folder) && Files.isDirectory(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS) && folder.toRealPath() == folder.toAbsolutePath().normalize()
     }
     catch (_: java.io.IOException) {
       false

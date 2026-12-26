@@ -26,8 +26,20 @@ internal class WindowsFolderTest : FolderContract() {
     }
   }
 
+  @Test
+  fun `what can be deleted is, also when something in the folder cannot`(): Unit = inTop { held ->
+    folder("full")
+    held.newDirectoryStream(p("full")).use { full ->
+      for (name in listOf("a", "b", "c")) full.write(name, name)
+    }
+    disk.silent += with(disk) { root.at("full")!!.at("b")!!.id }
+    val failure = assertThrows(IOException::class.java) { deleteIn(held, p("full")) }
+    assertEquals(2, failure.suppressed.size)
+    assertEquals(listOf("b"), held.newDirectoryStream(p("full")).use { full -> full.map { it.fileName.toString() } })
+  }
+
   @AfterEach
-  fun `nothing stays open`() = assertEquals(0, disk.held)
+  fun `nothing stays open`(): Unit = assertEquals(0, disk.held)
 
   @Test
   fun `a folder whose facts cannot be read is closed and refused`() {

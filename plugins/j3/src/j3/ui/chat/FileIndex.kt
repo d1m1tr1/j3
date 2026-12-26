@@ -78,6 +78,8 @@ private fun walkedNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_
     // Without the option to follow links, a link is visited as a file and never entered.
     Files.walkFileTree(folder, object : SimpleFileVisitor<Path>() {
       override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+        // A junction of Windows: for the JDK it is a folder, and something else too.
+        if (dir != folder && attrs.isOther) return FileVisitResult.SKIP_SUBTREE
         if (dir.fileName?.toString() == ".git") return FileVisitResult.SKIP_SUBTREE
         // `~/Library`, a guarded folder or a volume that the walk enters from outside: macOS would ask.
         if (dir != folder && j3.projects.passedOver(dir.toString(), folder.toString(), home)) return FileVisitResult.SKIP_SUBTREE

@@ -84,10 +84,10 @@ private fun copyQuestionPicture(workDir: String, rawPath: String, threadFolder: 
   if (src == root || !src.startsWith(root)) return null
   // Refuse any symlink along the path.
   var cur = root
-  if (Files.isSymbolicLink(cur)) return null
+  if (j3.disk.isLink(cur)) return null
   for (part in root.relativize(src)) {
     cur = cur.resolve(part)
-    if (Files.isSymbolicLink(cur)) return null
+    if (j3.disk.isLink(cur)) return null
   }
   if (!Files.isRegularFile(src, NOFOLLOW_LINKS)) return null
   val bytes = try {

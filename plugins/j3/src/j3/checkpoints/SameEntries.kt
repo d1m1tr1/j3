@@ -7,9 +7,12 @@ import java.nio.file.Path
 import java.text.Normalizer
 import java.util.Locale
 
+/** Whether no entry can have [name] here. On Windows `a:b` is a place on another disk, and not a name of the folder. */
+private fun unheld(name: String): Boolean = j3.agents.ON_WINDOWS && j3.disk.windowsNameProblem(name) != null
+
 /** What the file system says the entry [name] of [folder] is, a link not followed; null when nothing is there or the system cannot tell. */
 private fun fileKey(folder: Path, name: String): Any? = try {
-  j3.disk.attributesOf(folder.resolve(name), LinkOption.NOFOLLOW_LINKS).fileKey()
+  if (unheld(name)) null else j3.disk.attributesOf(folder.resolve(name), LinkOption.NOFOLLOW_LINKS).fileKey()
 }
 catch (_: IOException) {
   null
@@ -118,7 +121,7 @@ internal class SameEntries(private val root: Path, private val folds: (Path) -> 
   }
 
   /** Where [folder] is; null when this system has no such path: then nothing is there. */
-  private fun at(folder: String): Path? = if (folder.isEmpty()) root else try { root.resolve(folder) } catch (_: java.nio.file.InvalidPathException) { null }
+  private fun at(folder: String): Path? = if (folder.isEmpty()) root else if (folder.split('/').any(::unheld)) null else try { root.resolve(folder) } catch (_: java.nio.file.InvalidPathException) { null }
 
   /** The folder at the path [folder], the root for the empty path. Two paths that are one entry are one folder. */
   private fun folder(folder: String): Folder = folders.getOrPut(if (folder.isEmpty()) "" else key(folder)) {

@@ -160,7 +160,7 @@ fun plainBelow(path: String, home: Path? = j3Home()): Boolean {
 fun readableAttachment(path: String, home: Path? = j3Home()): Boolean =
   if (inJ3Folder(path, home)) plainBelow(path, home)
   // The folder of an attachment may be reached through a link; the file itself is not followed.
-  else try { !Files.isSymbolicLink(Path.of(path)) } catch (_: Exception) { false }
+  else try { !j3.disk.isLink(Path.of(path)) } catch (_: Exception) { false }
 
 private val PASTED_NAME = Regex("pasted-\\d+-\\d+\\.(png|txt)")
 

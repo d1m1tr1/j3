@@ -13,14 +13,11 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import java.nio.file.Path
-import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.deleteRecursively
 
-@OptIn(ExperimentalPathApi::class)
 class CloneProjectTest {
   private fun <T> withTemp(block: (Path) -> T): T {
     val dir = Files.createTempDirectory("j3-clone").toRealPath()
-    try { return block(dir) } finally { dir.deleteRecursively() }
+    try { return block(dir) } finally { j3.disk.deleteWhole(dir) }
   }
 
   private fun <T> blocking(block: suspend kotlinx.coroutines.CoroutineScope.() -> T): T = kotlinx.coroutines.runBlocking { withTimeout(60_000) { block() } }

@@ -181,7 +181,8 @@ fun countFiles(folder: Path, limit: Int = FIRST_LOOK_FILE_LIMIT, maxFolders: Int
   val kinds = HashMap<String, Int>()
   Files.walkFileTree(folder, object : SimpleFileVisitor<Path>() {
     override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-      if (dir != folder && (j3.repos.skippedByName(dir.fileName.toString()) || passedOver(dir.toString(), folder.form(), home))) return FileVisitResult.SKIP_SUBTREE
+      // With isOther a junction of Windows, which leads out as a link does.
+      if (dir != folder && (attrs.isOther || j3.repos.skippedByName(dir.fileName.toString()) || passedOver(dir.toString(), folder.form(), home))) return FileVisitResult.SKIP_SUBTREE
       if (++folders > maxFolders) {
         capped = true
         return FileVisitResult.TERMINATE

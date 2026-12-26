@@ -47,11 +47,11 @@ internal fun listFolder(path: String, maxEntries: Int = FOLDER_MAX_ENTRIES): Lis
     val kept = ArrayList<Entry>()
     // Asked by its name, and not met in the listing: a folder with more entries than are kept is a repository all the same.
     val git = Path.of(path, ".git")
-    if (Files.exists(git, LinkOption.NOFOLLOW_LINKS)) kept += Entry(".git", Files.isDirectory(git, LinkOption.NOFOLLOW_LINKS), Files.isSymbolicLink(git))
+    if (Files.exists(git, LinkOption.NOFOLLOW_LINKS)) kept += Entry(".git", j3.disk.isRealFolder(git), j3.disk.isLink(git))
     for (entry in stream) {
       if (kept.size >= maxEntries) break
       val name = entry.fileName.toString()
-      if (name != ".git" && Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) kept += Entry(name, true, false)
+      if (name != ".git" && j3.disk.isRealFolder(entry)) kept += Entry(name, true, false)
     }
     kept
   }
@@ -93,7 +93,7 @@ internal fun reachedWithoutLink(root: String, path: String): Boolean {
   var at = Path.of(root)
   for (part in Path.of(path)) {
     at = at.resolve(part)
-    if (Files.isSymbolicLink(at)) return false
+    if (j3.disk.isLink(at)) return false
   }
   return true
 }

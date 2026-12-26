@@ -172,6 +172,7 @@ private class Run {
 /** Removes [folder] and what is in it; a link is removed, never followed. */
 private fun removeTree(folder: Path) {
   try {
+    if (j3.agents.ON_WINDOWS) return j3.disk.deleteWhole(folder)
     Files.walk(folder).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach { runCatching { Files.deleteIfExists(it) } } }
   }
   catch (_: Exception) {

@@ -233,14 +233,18 @@ private fun followed(written: Path): GitOnPath? {
       continue
     }
     val next = at.resolve(name)
-    if (!Files.isSymbolicLink(next)) {
+    if (!j3.disk.isLink(next)) {
       at = next
       continue
     }
     if (links.size >= MAX_LINKS) return null
     // No link is left in [at]: this only gives it the letters the disk has.
     links.add(at.toRealPath())
-    val place = Files.readSymbolicLink(next)
+    val place = j3.disk.placeOfLink(next)
+    if (place == null) {
+      at = next
+      continue
+    }
     place.root?.let { at = it }
     names.addAll(0, place.toList())
   }

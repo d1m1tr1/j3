@@ -194,7 +194,7 @@ data class ProjectActions(
     fun write(repository: String, readText: String?, expectedFolder: FolderId? = null, change: (String?) -> AddScript): String? {
       val given = Path.of(repository)
       if (!Files.isDirectory(given)) return "$FILE_NAME was not written: $repository is not a folder."
-      if (Files.isSymbolicLink(given)) return "$FILE_NAME was not written: its folder is a link."
+      if (j3.disk.isLink(given)) return "$FILE_NAME was not written: its folder is a link."
       // Everything from here on is done in the folder as it really is: a link that takes the place of a folder
       // above it afterwards does not move the write.
       val id = folderId(repository) ?: return "$FILE_NAME was not written: $repository is not a folder."
@@ -241,7 +241,7 @@ data class ProjectActions(
     fun remove(repository: String, readText: String, expectedFolder: FolderId? = null): String? {
       val given = Path.of(repository)
       if (!Files.isDirectory(given)) return "$FILE_NAME was not removed: $repository is not a folder."
-      if (Files.isSymbolicLink(given)) return "$FILE_NAME was not removed: its folder is a link."
+      if (j3.disk.isLink(given)) return "$FILE_NAME was not removed: its folder is a link."
       val id = folderId(repository) ?: return "$FILE_NAME was not removed: $repository is not a folder."
       if (expectedFolder != null && id != expectedFolder) return CHANGED_ON_DISK
       val file = id.real.resolve(FILE_NAME)
