@@ -125,7 +125,9 @@ class WindowsActsTest {
   @EnabledOnOs(OS.WINDOWS)
   fun `a row goes to the bin`(@TempDir dir: Path) {
     val folder = work(dir)
-    assertNull(moveToTrash(target(folder, "src/a.kt", RowKind.FILE), ::systemTrash))
+    var problem: Exception? = null
+    val end = moveToTrash(target(folder, "src/a.kt", RowKind.FILE), { file -> try { systemTrash(file) } catch (e: Exception) { problem = e; throw e } })
+    assertNull(end, "$problem")
     assertFalse(Files.exists(folder.resolve("src/a.kt"), LinkOption.NOFOLLOW_LINKS))
   }
 

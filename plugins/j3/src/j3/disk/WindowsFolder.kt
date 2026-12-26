@@ -143,7 +143,9 @@ private fun nameOf(path: Path): String {
 
 /** Opens the whole path [path]. With [follow] a link in its last place is followed; the folders above are found as Windows finds them. */
 internal fun openPath(disk: WindowsDisk, path: Path, rights: Int, wanted: Wanted, follow: Boolean, content: Boolean = false): Opened {
-  val name = coreName(path.toAbsolutePath().normalize().toString())
+  // `a:b` is a place on the disk A: the JDK ends with an error, not an exception, when there is no such disk.
+  val whole = try { path.toAbsolutePath() } catch (e: java.io.IOError) { throw e.cause as? IOException ?: IOException(e) }
+  val name = coreName(whole.normalize().toString())
   if (!follow) return disk.openEntry(null, name, rights, wanted, content)
   val handle = disk.open(null, name, rights or CAN_READ_FACTS or CAN_WAIT, OPEN_THERE, ONE_AT_A_TIME or FOR_BACKUP)
   var kept = false

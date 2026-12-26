@@ -19,7 +19,7 @@ class NewFileTest {
     assertEquals(NewFileTarget.Ok("src/deep/er/c.kt"), newFileTarget("src/", "deep/er/c.kt", existing))
     assertEquals(NewFileTarget.Ok("a/b.txt"), newFileTarget("", "a//./b.txt", existing))
     // Another case is another name.
-    assertEquals(NewFileTarget.Ok("readme.md"), newFileTarget("", "readme.md", existing))
+    assertEquals(NewFileTarget.Ok("readme.md"), newFileTarget("", "readme.md", existing, windows = false))
   }
 
   @Test

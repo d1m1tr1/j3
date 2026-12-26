@@ -22,7 +22,7 @@ class CopyToWorktreeTest {
   fun `a path of the list is names from the top of the project, and nothing else`() {
     assertEquals(listOf(".claude", "settings.local.json"), copyNames(".claude/settings.local.json"))
     // As it is written: a name with a space at its end is another file than the one without.
-    assertEquals(listOf("cfg", "settings "), copyNames("cfg/settings "))
+    assertEquals(listOf("cfg", "settings "), copyNames("cfg/settings ", windows = false))
     // What git keeps for a folder is not copied, wherever it is: a worktree in the project, a submodule, a repository inside.
     for (store in listOf("sub/.git", "sub/.git/config", "a/b/.GIT/hooks/pre-commit", ".git")) assertNull(copyNames(store), store)
     assertEquals(listOf(".env.local"), copyNames(".env.local"))

@@ -721,8 +721,8 @@ internal class FileActs(
  */
 internal fun systemTrash(
   path: Path,
-  /** Whether the system has a Trash: the platform's own look, also for the Trash of a Linux desktop. */
-  supported: () -> Boolean = com.intellij.util.io.TrashBin::isSupported,
+  /** Whether the system has a Trash: the platform's own look, also for the Trash of a Linux desktop. Windows always has one. */
+  supported: () -> Boolean = if (j3.agents.ON_WINDOWS) { -> true } else com.intellij.util.io.TrashBin::isSupported,
   move: (Path) -> Unit = if (j3.agents.ON_WINDOWS) { it -> j3.disk.recycle(it) } else com.intellij.util.io.TrashBin::moveToTrash,
 ) {
   if (!supported()) throw IOException("This system has no Trash.")

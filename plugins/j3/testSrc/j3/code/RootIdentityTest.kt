@@ -1,5 +1,6 @@
 package j3.code
 
+import j3.form
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -32,7 +33,7 @@ class RootIdentityTest {
     val root = root(tmp)
     val was = rootIdentity(root)
     assertNotNull(was)
-    assertEquals(root.toString(), was!!.real)
+    assertEquals(root.form(), was!!.real)
     assertEquals(was, rootIdentity(root))
     assertTrue(sameRoot(root, was))
     // What nobody recorded is no root; nor is a link, a file, or nothing.

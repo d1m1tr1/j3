@@ -4,6 +4,7 @@ import j3.checkpoints.NativeFolders
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
@@ -35,6 +36,7 @@ internal class CoreDiskTest : FolderContract() {
   @Test
   fun `the calls for the rest of j3 answer`() {
     val file = Files.writeString(top.resolve("a"), "a")
+    assertThrows(java.io.IOException::class.java) { attributesOf(Path.of("b:none")) }
     assertTrue(openFolder(top).use { it is SecureDirectoryStream<*> })
     assertEquals(fileKeyOf(file), fileKeyOf(file, NOFOLLOW_LINKS))
     assertEquals(1, linksOf(file))
