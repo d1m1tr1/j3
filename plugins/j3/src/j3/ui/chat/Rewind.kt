@@ -17,6 +17,8 @@ data class RewindOffer(
   val whyNot: String?,
   /** The files that differ from the snapshot before the message. 0 when that is not known. */
   val changedFiles: Int,
+  /** Some of what is kept was said in the terminal (#30). */
+  val terminal: Boolean = false,
 )
 
 /**
@@ -46,7 +48,7 @@ fun rewindOffer(
     changedFiles == null -> "The snapshot for this message is no longer kept"
     else -> null
   }
-  return RewindOffer(later, whyNot == null, whyNot, if (whyNot == null) changedFiles ?: 0 else 0)
+  return RewindOffer(later, whyNot == null, whyNot, if (whyNot == null) changedFiles ?: 0 else 0, terminal = shown.take(at).any { it is TranscriptItem.Visit })
 }
 
 /** The texts of the dialog that asks before going back. */
@@ -67,7 +69,8 @@ fun rewindDialog(offer: RewindOffer): RewindDialog {
   return RewindDialog(
     title = "Go back to before this message?",
     body = "The conversation is cut back to this point and the message returns to the box for editing. $removed " +
-           "The agent starts a new session and is given the conversation that is kept as text.",
+           "The agent starts a new session and is given the conversation that is kept as text." +
+           (if (offer.terminal) " ${visitWord("rewind.terminal")}" else ""),
     keepNote = "Only the conversation goes back.",
     restoreNote = files,
     restoreEnabled = offer.canRestoreFiles && offer.changedFiles > 0,

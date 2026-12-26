@@ -26,6 +26,9 @@ internal class RunningTerminal(val widget: TerminalWidget, val disposable: Dispo
   /** Set when the shell of the terminal is asked for: at its start, or when it was first on screen. */
   @Volatile var shownOnce = false
 
+  /** The agent whose own program runs here in place of a shell; null for every other terminal. On the UI thread. */
+  var agentId: String? = null
+
   /** Runs when the terminal is asked to end, before its shell is waited for: a command it was to run is given up then. */
   @Volatile var closing: (() -> Unit)? = null
 }
@@ -391,6 +394,8 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         finally {
           startOwn = null
         }
+        // Its tab is drawn after this.
+        entry.widget.agentId = sessions.store.get(threadId)?.agentId
         ownPrograms[threadId] = entry.id
         commandFolders[entry.id] = folder
         entry.widget.closing = process::closed

@@ -15,6 +15,8 @@ internal data class SwitchSent(
   val continues: String? = null,
   /** The title of that thread. */
   val continuesTitle: String? = null,
+  /** Some of the conversation was in the terminal (#30): that part goes only as far as j3 could read it. */
+  val terminal: Boolean = false,
 )
 
 /** A background command that runs, as the question names it: its [text] in one line with every known secret masked, and whether j3 [knows] its process and can stop it. */

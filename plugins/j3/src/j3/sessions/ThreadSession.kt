@@ -1681,7 +1681,8 @@ class ThreadSession(
     // As the next message will find it: a thread that is gone gives nothing, and its notes come with its conversation.
     val other = readContinued()?.takeIf { !it.gone }
     val sent = SwitchSent(goes != null, goes?.omitted == true, goes?.hasFirst == true, goes?.hasPlan == true,
-                          notes = namesNotes(visible) || other?.context?.bringsNotes == true, continues = other?.id, continuesTitle = other?.title)
+                          notes = namesNotes(visible) || other?.context?.bringsNotes == true, continues = other?.id, continuesTitle = other?.title,
+                          terminal = goes != null && visible.any { it is TranscriptItem.Visit })
     synchronized(transcriptOrder) {
       val live = _liveWork.value.live
       val work = live.associate { SwitchWork(it.owner.connection, it.key) to it.canSignal }

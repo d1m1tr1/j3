@@ -83,6 +83,7 @@ private fun sentWords(to: AgentDefinition, sent: SwitchSent): String {
   return listOfNotNull(
     goes,
     if (sent.any && sent.continues != null) switchWord("sent.otherToo", other.orEmpty()) else null,
+    if (sent.terminal) switchWord("sent.terminal") else null,
     if (recipient is Recipient.Unknown && (sent.any || sent.continues != null)) switchWord("sent.unknown", to.name) else null,
     switchWord(if (sent.notes) "sent.looksUpNotes" else "sent.looksUp", to.name),
   ).joinToString(" ")

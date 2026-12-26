@@ -322,4 +322,11 @@ class SwitchQuestionTest {
       assertEquals(SwitchResult.Refused("Codex is not set up as it was."), h.asking.result.await())
     }
   }
+
+  @Test
+  fun `the question says how much of the terminal goes`() {
+    fun sent(terminal: Boolean) = switchQuestion(codex, seen(whole.copy(terminal = terminal)), SwitchRan.NOTHING).sent
+    assertTrue(" What was said in the terminal goes as far as j3 could read it. " in sent(true), sent(true))
+    assertTrue("terminal" !in sent(false))
+  }
 }

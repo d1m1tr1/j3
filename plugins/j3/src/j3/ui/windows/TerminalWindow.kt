@@ -233,8 +233,9 @@ internal class TerminalWindow(
         manager.addContent(terminalTab({ component, name -> manager.factory.createContent(component, name, false) }, entry.widget.widget.component, entry.name, entry.id))
       }
       for (tab in tabs()) {
-        val project = tab.getUserData(TERMINAL_ID)?.let { terminals.ownerOf(it) }?.let(::projectOf)
-        val dot = terminalProjectDot(tab.icon, project.takeIf { dots })
+        val id = tab.getUserData(TERMINAL_ID)
+        val project = id?.let { terminals.ownerOf(it) }?.let(::projectOf)
+        val dot = terminalTabIcon(tab.icon, project.takeIf { dots }, entries.firstOrNull { it.id == id }?.widget?.agentId)
         // First that the icon is drawn, then the icon: the tab is drawn again when its icon changes.
         tab.putUserData(ToolWindow.SHOW_CONTENT_ICON, dot != null)
         if (tab.icon !== dot) tab.icon = dot
@@ -321,4 +322,12 @@ internal fun terminalProjectDot(current: javax.swing.Icon?, project: String?): T
   project == null -> null
   current is TerminalProjectDot && current.project == project -> current
   else -> TerminalProjectDot(project)
+}
+
+/** The icon of a terminal's tab: the badge of the agent [agentId] whose own program runs there (#30), else the dot of its [project]. */
+internal fun terminalTabIcon(current: javax.swing.Icon?, project: String?, agentId: String?): javax.swing.Icon? {
+  if (agentId == null) return terminalProjectDot(current, project)
+  // No dot of a state: the tab says whose program it is, and its thread how that stands.
+  val badge = j3.ui.chat.threadTabMark(agentId, j3.agents.AgentDefinitions.byId(agentId)?.name ?: agentId, j3.ui.ThreadStatus.IDLE)?.let { j3.ui.chat.ThreadTabIcon(it) }
+  return if (badge == current) current else badge
 }

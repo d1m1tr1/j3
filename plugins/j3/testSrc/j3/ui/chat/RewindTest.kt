@@ -69,6 +69,13 @@ class RewindTest {
   @Test
   fun `no offer while a turn runs, for a message that is cut, for a steered one and for what is not a message`() {
     val items = turns(3) + user(3, steer = true)
+    // What was said in the terminal is in the text for the new session, when the line stays.
+    val visit = TranscriptItem.Visit("visit-1", "claude", 1, 2)
+    val at = items.indexOfFirst { it.key == "t3-u" }
+    val stays = rewindOffer(thread(), items.take(at) + visit + items.drop(at), "t3-u", 0, scratch = false)!!
+    assertTrue(stays.terminal && rewindDialog(stays).body.endsWith(" What was said in the terminal is in it as far as j3 could read it."))
+    val goes = rewindOffer(thread(), items + visit, "t3-u", 0, scratch = false)!!
+    assertTrue(!goes.terminal && "terminal" !in rewindDialog(goes).body)
     assertNull(rewindOffer(thread(state = ThreadState.WORKING), items, "t1-u", 4, scratch = false))
     assertNull(rewindOffer(thread(state = ThreadState.WAITING), items, "t1-u", 4, scratch = false))
     assertNull(rewindOffer(thread(), items + cut(1, "t2-u"), "t2-u", 4, scratch = false))

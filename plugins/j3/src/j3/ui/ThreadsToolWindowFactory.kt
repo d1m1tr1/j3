@@ -1102,7 +1102,10 @@ internal class ThreadsController(private val project: Project, private val scope
   /** `Continue in Terminal` for the thread [threadId] as it is now; null when it can never go. Not for the UI thread. */
   internal fun visitEntryOf(threadId: String): j3.ui.chat.VisitEntry? {
     val thread = sessions.store.get(threadId)?.takeIf { j3.agents.goesOnInTerminal(it.agentId) } ?: return null
-    return j3.ui.chat.visitEntry((sessions.getOrNull(threadId) ?: return null).visitRefusal(), j3.agents.AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId)
+    // As j3 last found the program: a menu does not look for it. The start does.
+    val ready = service<j3.settings.AgentStatesService>().book.all.value[thread.agentId]?.state
+    val installed = ready != j3.agents.ReadyState.NOT_INSTALLED && ready != j3.agents.ReadyState.LOCATED_GONE
+    return j3.ui.chat.visitEntry((sessions.getOrNull(threadId) ?: return null).visitRefusal(), j3.agents.AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId, installed)
   }
 
   private fun showRowMenu(threadId: String, terminal: j3.ui.chat.VisitEntry?, at: java.awt.Point?) {

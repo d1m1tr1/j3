@@ -59,6 +59,16 @@ class BottomWindowsTest {
   }
 
   @Test
+  fun `the terminal of an agent's own program has the badge of the agent`() {
+    val badge = requireNotNull(terminalTabIcon(null, "/work/j3", "claude"))
+    assertEquals(j3.ui.chat.ThreadTabIcon(requireNotNull(j3.ui.chat.threadTabMark("claude", "Claude Code", j3.ui.ThreadStatus.IDLE))), badge)
+    assertSame(badge, terminalTabIcon(badge, null, "claude"))
+    assertNotSame(badge, terminalTabIcon(badge, null, "codex"))
+    assertNull(terminalTabIcon(null, null, null))
+    assertEquals("/work/j3", (terminalTabIcon(null, "/work/j3", null) as TerminalProjectDot).project)
+  }
+
+  @Test
   fun `both menus have sentence case titles`() {
     assertEquals("Repositories", bottomWords("log.repositories"))
     assertEquals("New terminal in", bottomWords("terminal.folder"))

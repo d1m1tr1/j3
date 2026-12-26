@@ -634,6 +634,15 @@ internal class DevCommands : ProjectActivity {
             toFront(project)
             LOG.info("j3 dev switch-dialog: ${switchDialogDev(project)}")
           }
+          "visit-shots" -> {
+            devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return@watched LOG.info("j3 dev visit-shots: not run: $it") }
+            toFront(project)
+            val repository = devRepository()
+            J3Projects().add(repository)
+            val said = try { visitShotsDev(project, repository, ::rememberDevThread) { frame(project, it, quiet = true) } }
+                       catch (e: IllegalStateException) { "ERROR: $e" }
+            LOG.info("j3 dev visit-shots: $said")
+          }
           "switch-shots" -> LOG.info("j3 dev switch-shots: ${switchShotsDev()}")
           "model-start" -> {
             val repository = devRepository()

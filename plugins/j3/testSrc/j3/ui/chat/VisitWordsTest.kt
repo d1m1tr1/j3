@@ -37,7 +37,11 @@ class VisitWordsTest {
     assertNull(menu(VisitEntry(null)).single { it.act == RowAct.TERMINAL }.why)
     assertEquals("Wait until the agent has finished", menu(visitEntry(VisitRefusal.WORKING, "Claude Code")).single { it.act == RowAct.TERMINAL }.why)
     // An entry that never does anything for the thread is left out.
-    for (never in listOf(VisitRefusal.AGENT, VisitRefusal.REVIEW, VisitRefusal.NO_SESSION, VisitRefusal.CLOSED)) assertNull(visitEntry(never, "Claude Code"))
+    for (never in listOf(VisitRefusal.AGENT, VisitRefusal.FOLDER, VisitRefusal.CLOSED)) assertNull(visitEntry(never, "Claude Code"))
+    assertNull(visitEntry(null, "Claude Code", installed = false))
+    assertNull(visitEntry(VisitRefusal.WORKING, "Claude Code", installed = false))
+    assertEquals("Not for a review", visitEntry(VisitRefusal.REVIEW, "Claude Code")!!.why)
+    assertEquals("It has no conversation yet", visitEntry(VisitRefusal.NO_SESSION, "Claude Code")!!.why)
     assertTrue(menu(null).none { it.act == RowAct.TERMINAL })
     for (refused in VisitRefusal.entries) assertFalse("{" in refusalWords(refused, "Codex"), "$refused")
   }

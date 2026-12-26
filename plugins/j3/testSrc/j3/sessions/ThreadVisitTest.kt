@@ -588,6 +588,8 @@ class ThreadVisitTest {
     assertEquals("claude-test", run.thread.agentId)
     run.program.complete(0)
     run.back()
+    assertFalse(seen.sent.terminal)
+    assertTrue(run.session.switchSeen(run.agents.codex)!!.sent.terminal)
     assertEquals(SwitchResult.Done, run.session.switchAgent(run.agents.codex, run.session.switchSeen(run.agents.codex)!!))
     run.says("Go on")
     assertFalse(run.agents.made.last().onlyResume, "it is another conversation")
