@@ -51,7 +51,7 @@ private val running = AtomicBoolean()
 private class VisitStopped(message: String) : RuntimeException(message)
 
 /**
- * `visit-real <claude|codex|stand-in [answers|silent|ends]>` (#30, dev home only): one round trip of a thread into the agent's own
+ * `visit-real <claude|codex|stand-in [answers|silent|ends|stops|leaves]>` (#30, dev home only): one round trip of a thread into the agent's own
  * program and back, through the ways of the app. With claude or codex it is real: it sends three short messages on the
  * user's account, two from j3 and one in the terminal, and never one of them twice. A home takes one real run. `stand-in` is the
  * rehearsal, with a made-up Claude Code ([VisitStandIn]) that speaks to nobody.
@@ -66,13 +66,48 @@ internal suspend fun visitReal(project: Project, words: List<String>, remember: 
     visitRealProblem(words, Files.exists(realMark()), Files.exists(visitStandInMark()), visitInherited(j3.agents.agentEnv().keys))?.let { return "not run: $it" }
     val real = words[0] in VISIT_REAL_AGENTS
     val standIn = if (real) null else VisitStandIn(words.getOrNull(1) ?: "answers")
+    // What `visit-real-finish` ends stays in its place.
+    val cut = words.getOrNull(1)?.takeIf { it in VISIT_CUT_WAYS }
     val settings = J3SettingsService.getInstance()
     val suggests = settings.loadedValues().suggestNextMessage
     try {
       withContext(Dispatchers.IO) { standIn?.lay() }
       // A suggestion for the next message is asked of the agent, too: it would be one more.
       settings.change { it.copy(suggestNextMessage = false) }
-      val said = VisitRun(project, if (real) words[0] else "claude", words.joinToString("-"), real, remember) { withoutBalloons(project); frame(it) }.run()
+      val said = VisitRun(project, if (real) words[0] else "claude", words.joinToString("-"), if (real) realMark() else visitRehearsedMark(), if (real) words[0] else "stand-in", cut, remember) { withoutBalloons(project); frame(it) }.run()
+      return said + standIn?.let { " got: ${it.got()}" }.orEmpty()
+    }
+    finally {
+      withContext(NonCancellable + Dispatchers.IO) {
+        settings.change { it.copy(suggestNextMessage = suggests) }
+        if (cut == null) standIn?.clear()
+      }
+    }
+  }
+  finally {
+    running.set(false)
+  }
+}
+
+/**
+ * `visit-real-finish <claude|stand-in>` (#30, dev home only): the rest of a `visit-real` that stopped after the message in the
+ * terminal, in the same home, after a new start of the app. The thread comes back by itself with what was said there; it
+ * goes to the terminal once more and back, with no message; and then the third and last message goes from j3. With claude that
+ * one is real. It is noted in the home before it goes, so a home takes one finish that came so far. `stand-in` ends
+ * the rehearsals `stops` and `leaves`. Pictures: `dev-frame-visit-real-finish-<who>-<back|terminal|line|end>.png`.
+ */
+internal suspend fun visitRealFinish(project: Project, words: List<String>, frame: suspend (String) -> Unit): String {
+  devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return "not run: $it" }
+  if (!running.compareAndSet(false, true)) return "not run: another one runs"
+  try {
+    visitFinishProblem(words, marksIn(realMark()), marksIn(visitRehearsedMark()), Files.exists(visitStandInMark()), visitInherited(j3.agents.agentEnv().keys))?.let { return "not run: $it" }
+    val real = words[0] == "claude"
+    val standIn = if (real) null else VisitStandIn.left()
+    val settings = J3SettingsService.getInstance()
+    val suggests = settings.loadedValues().suggestNextMessage
+    try {
+      settings.change { it.copy(suggestNextMessage = false) }
+      val said = VisitRun(project, "claude", "finish-${words[0]}", if (real) realMark() else visitRehearsedMark(), words[0], null, {}) { withoutBalloons(project); frame(it) }.finish()
       return said + standIn?.let { " got: ${it.got()}" }.orEmpty()
     }
     finally {
@@ -87,6 +122,8 @@ internal suspend fun visitReal(project: Project, words: List<String>, remember: 
   }
 }
 
+private fun marksIn(file: Path): List<String>? = if (Files.exists(file)) Files.readAllLines(file).filter { it.isNotBlank() } else null
+
 /** What the app says at its start lies over the box, and would be in the pictures. */
 private suspend fun withoutBalloons(project: Project) {
   withContext(Dispatchers.EDT) {
@@ -97,7 +134,11 @@ private suspend fun withoutBalloons(project: Project) {
 }
 
 private class VisitRun(
-  private val project: Project, private val agentId: String, private val name: String, private val real: Boolean,
+  private val project: Project, private val agentId: String, private val name: String,
+  /** Where each message is noted before it goes, and as whose. */
+  private val mark: Path, private val who: String,
+  /** One of [VISIT_CUT_WAYS]: the run is over once the answer stands in the terminal. */
+  private val cut: String?,
   private val remember: (String) -> Unit, private val frame: suspend (String) -> Unit,
 ) {
   private val sessions = ThreadSessions.getInstance()
@@ -107,6 +148,9 @@ private class VisitRun(
   private var step = "1 (the thread)"
   private var sent = 0
   private var refusals = 0
+
+  /** The program was left in the terminal, for an app that is stopped then. */
+  private var left = false
   private var lastScreen = ""
   private lateinit var id: String
   private lateinit var session: ThreadSession
@@ -125,10 +169,18 @@ private class VisitRun(
     if (withTimeoutOrNull(limitMs) { while (!done()) delay(100); true } != true) stop("waited ${limitMs / 1000} s in vain: $what")
   }
 
-  suspend fun run(): String {
+  suspend fun run(): String = guarded { trip() }
+
+  /** The rest of a run that stopped after the second message. */
+  suspend fun finish(): String {
+    sent = 2
+    return guarded { rest() }
+  }
+
+  private suspend fun guarded(does: suspend () -> String): String {
     var said = ""
     try {
-      said = "ok: " + trip()
+      said = "ok: " + does()
     }
     catch (e: CancellationException) {
       throw e
@@ -139,7 +191,7 @@ private class VisitRun(
       if (::id.isInitialized) said += " notices=${store.transcript(id).filterIsInstance<TranscriptItem.Notice>().map { screenForLog(it.text) }}"
     }
     finally {
-      withContext(NonCancellable) { said += " ${closed()}" }
+      if (!left) withContext(NonCancellable) { said += " ${closed()}" }
     }
     return "$said sent=$sent answeredNo=$refusals ${(System.currentTimeMillis() - began) / 1000}s"
   }
@@ -163,61 +215,145 @@ private class VisitRun(
     val conversation = thread?.sessionId ?: stop("the thread has no session")
 
     step("3 (into the terminal)")
+    intoTerminal()
+
+    step("4 (the message in the terminal)")
+    type(SECOND)
+    val before = there()
+    note()
+    write("\r")
+    // While it works its screen moves, if only by a second that is counted.
+    waitFor("an answer in the terminal", ANSWER_MS) {
+      val screen = there()
+      val still = sameFor(3_000)
+      if (still) (readVisitScreen(screen) as? VisitScreen.Menu)?.let { stop("the program asks: ${it.options}") }
+      still && visitAnswered(screen, SECOND, before)
+    }
+    if (cut == "stops") stop("the rehearsal stops here")
+    if (cut == "leaves") return "the program runs in the terminal: stop the app now".also { left = true }
+    leaveTerminal()
+
+    step("5 (the return)")
+    val line = backAgain(1)
+    if (line.endedAt == null) stop("the line has no time")
+    saidThere(line)
+    picture(line, "line")
+
+    step("6 (the last message)")
+    val last = lastMessage(conversation)
+    return "$runs words=[${screenForLog(last)}] sameSession=true files=${line.files} readBack=${line.messages.size} stay=${(line.endedAt - line.startedAt) / 1000}s"
+  }
+
+  private suspend fun rest(): String {
+    step("a (back after the start of the app)")
+    val home = J3Paths.home().toRealPath()
+    val found = store.list().filter { it.agentId == agentId && Path.of(it.workDir).let { dir -> dir.parent == home && dir.fileName.toString().startsWith("visit-real-$who") } }
+    val mine = found.singleOrNull() ?: stop("${found.size} threads of a run are in this home")
+    id = mine.id
+    val conversation = mine.sessionId ?: stop("the thread has no session")
+    if (mine.visit?.sessionId != conversation) stop("the thread was in no terminal with this conversation")
+    if (users() != listOf(FIRST)) stop("the thread has other messages: ${users().map(::screenForLog)}")
+    val by = if (mine.visit?.state == VisitState.BACK) "the start" else "its tab"
+    // As the user finds it: the tab is opened, and nothing else is done.
+    withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(id), true) }
+    session = sessions.get(id)
+    val first = backAgain(1)
+    saidThere(first)
+    if (thread?.sessionId != conversation) stop("it is another conversation")
+    waitFor("the box is open", 10_000) { boxLocked() == false }
+    picture(first, "back")
+
+    step("b (a stay without a message)")
+    intoTerminal()
+    leaveTerminal()
+    val second = backAgain(2)
+    if (second.messages.isNotEmpty()) stop("read back: ${readBack(second)}")
+    if (second.endedAt == null || second.files != 0) stop("the line says ended=${second.endedAt} files=${second.files}")
+    if (thread?.sessionId != conversation) stop("it is another conversation")
+    waitFor("the box is open", 10_000) { boxLocked() == false }
+    picture(second, "line")
+
+    step("c (the last message)")
+    if (users() != listOf(FIRST)) stop("the thread has other messages: ${users().map(::screenForLog)}")
+    // Asked again right before: this is the last one that may go.
+    if (withContext(Dispatchers.IO) { marksIn(mark) } != listOf(visitMark(who, 1), visitMark(who, 2))) stop("the home says something else by now")
+    val last = lastMessage(conversation)
+    return "model=${thread?.modelId} effort=${thread?.effortId} back=$by words=[${screenForLog(last)}] sameSession=true readBack=${first.messages.size} " +
+           "firstEnd=${if (first.endedAt == null) "unknown" else "known"} secondLine=[${j3.ui.chat.visitLine(second)}] stays=${store.transcript(id).count { it is TranscriptItem.Visit }}"
+  }
+
+  /** The user's messages of the thread, without those in the terminal. */
+  private fun users(): List<String> = store.transcript(id).filterIsInstance<TranscriptItem.UserMessage>().map { it.text.trim() }
+
+  /** From j3 into the program of the agent, up to its empty box. */
+  private suspend fun intoTerminal() {
     waitFor("the thread can go: ${session.visitRefusal()}", 15_000) { session.visitRefusal() == null }
+    val stayBefore = thread?.visit?.id
     project.service<TerminalVisitStarter>().go(id)
     waitFor("the terminal is there", 120_000) {
       session.visitProblem.value?.let { stop("the terminal did not start: $it") }
+      // It can be over between two looks.
+      thread?.visit?.let { if (it.id != stayBefore && it.state != VisitState.IN_TERMINAL) stop("the program ended at once") }
       visitState == VisitState.IN_TERMINAL && withContext(Dispatchers.EDT) { terminals.runsOwnProgram(id) }
     }
     ready()
-    val locked = withContext(Dispatchers.EDT) {
-      FileEditorManager.getInstance(project).getEditors(project.service<ThreadFiles>().file(id)).filterIsInstance<ThreadEditor>().firstOrNull()?.stateForDev?.visit?.locked
-    }
+    val locked = boxLocked()
     if (locked != true) stop("the box is not locked: $locked")
     // As a message that may start a turn asks. Were the thread not held, this one would still not go: its own condition says no.
     if (session.submitIfIdle("This is not sent", onlyIf = { false })) stop("the thread takes a message while it is in the terminal")
     if (session.connected) stop("an agent of j3 runs beside the terminal")
     delay(600)
     frame("visit-real-$name-terminal")
+  }
 
-    step("4 (the message in the terminal)")
-    type(SECOND)
-    note("sending 2 in the terminal")
-    sent++
-    write("\r")
-    waitFor("an answer in the terminal", ANSWER_MS) {
-      val screen = there()
-      (readVisitScreen(screen) as? VisitScreen.Menu)?.let { if (sameFor(3_000)) stop("the program asks: ${it.options}") }
-      visitAnswered(screen, SECOND)
-    }
-    // While it works its screen moves, if only by a second that is counted.
-    waitFor("the program is done", 60_000) { sameFor(3_000) }
+  /** Whether the box of the thread's tab is locked; null for a tab that is not there. */
+  private suspend fun boxLocked(): Boolean? = withContext(Dispatchers.EDT) {
+    FileEditorManager.getInstance(project).getEditors(project.service<ThreadFiles>().file(id)).filterIsInstance<ThreadEditor>().firstOrNull()?.stateForDev?.let { it.visit?.locked == true }
+  }
+
+  /** Ends the program with its own word. */
+  private suspend fun leaveTerminal() {
     val leave = if (agentId == "codex") "/quit" else "/exit"
     type(leave)
     write("\r")
     // A list of commands can take the first Enter for the word alone.
     if (withTimeoutOrNull(8_000) { while (visitState == VisitState.IN_TERMINAL) delay(100); true } != true && visitTyped(there(), leave)) write("\r")
+  }
 
-    step("5 (the return)")
-    waitFor("the thread is back", 120_000) { thread?.visit?.state == VisitState.BACK }
-    val line = store.transcript(id).filterIsInstance<TranscriptItem.Visit>().singleOrNull() ?: stop("there is no line of the stay, or more than one")
-    val read = line.messages.map { (if (it.user) "user" else "agent") to it.text.trim() }
-    if (line.endedAt == null) stop("the line has no time")
-    if (line.files != 0) stop("the line says files=${line.files}")
-    if (read.size != 2 || read[0] != ("user" to SECOND) || read[1].first != "agent" || !isOk(read[1].second)) stop("read back: ${read.map { "${it.first}: ${screenForLog(it.second)}" }}")
+  /** Waits for the thread to be j3's again, with [stays] lines of stays by now, and gives the last. */
+  private suspend fun backAgain(stays: Int): TranscriptItem.Visit {
+    // The state of the stay before is the same one: the line of this one says that it is over.
+    waitFor("the thread is back", 120_000) { visitState == VisitState.BACK && store.transcript(id).count { it is TranscriptItem.Visit } >= stays }
+    val lines = store.transcript(id).filterIsInstance<TranscriptItem.Visit>()
+    if (lines.size != stays) stop("there are ${lines.size} lines of stays, not $stays")
     if (thread?.away != false || thread?.state != ThreadState.IDLE) stop("the thread is not open: ${thread?.state}")
+    return lines.last()
+  }
+
+  private fun readBack(line: TranscriptItem.Visit) = line.messages.map { "${if (it.user) "user" else "agent"}: ${screenForLog(it.text)}" }
+
+  /** The line has the message of the terminal and its answer, and no file. */
+  private fun saidThere(line: TranscriptItem.Visit) {
+    if (line.files != 0) stop("the line says files=${line.files}")
+    val read = line.messages
+    if (read.size != 2 || !read[0].user || read[0].text.trim() != SECOND || read[1].user || !isOk(read[1].text)) stop("read back: ${readBack(line)}")
+  }
+
+  /** The chat with the open [line]. */
+  private suspend fun picture(line: TranscriptItem.Visit, of: String) {
     WorkLogDev.open.value = id to setOf(line.key)
     delay(1_800)
-    frame("visit-real-$name-line")
+    frame("visit-real-$name-$of")
     WorkLogDev.open.value = null
+  }
 
-    step("6 (the last message)")
+  private suspend fun lastMessage(conversation: String): String {
     val last = message(THIRD)
     if (listOf("KIWI", "PLUM").any { it !in last.uppercase() }) stop("it does not know both words: ${screenForLog(last)}")
     if (thread?.sessionId != conversation) stop("it is another conversation")
     delay(1_000)
     frame("visit-real-$name-end")
-    return "$runs words=[${screenForLog(last)}] sameSession=true files=${line.files} readBack=${read.size} stay=${(line.endedAt - line.startedAt) / 1000}s"
+    return last
   }
 
   private fun repository(): String {
@@ -231,13 +367,12 @@ private class VisitRun(
     return "$folder"
   }
 
-  /** Writes [text] into the mark of a real run, before what it says is done. A home that has the mark takes no other real run. */
-  private suspend fun note(text: String) {
-    if (!real) return
+  /** Notes the next message in the mark, before what it says is done. A home that has the mark of a real run takes no other one. */
+  private suspend fun note() {
     withContext(Dispatchers.IO) {
-      if (sent == 0) Files.writeString(realMark(), "$name: $text\n", StandardOpenOption.CREATE_NEW)
-      else Files.writeString(realMark(), "$name: $text\n", StandardOpenOption.APPEND)
+      Files.writeString(mark, "${visitMark(who, sent + 1)}\n", if (sent == 0) StandardOpenOption.CREATE_NEW else StandardOpenOption.APPEND)
     }
+    sent++
   }
 
   private fun lastAnswer(): String = store.transcript(id).filterIsInstance<TranscriptItem.AgentMessage>().lastOrNull()?.text.orEmpty()
@@ -246,8 +381,7 @@ private class VisitRun(
   /** Sends [text] from j3, once, and gives what the agent said. What it asks meanwhile gets a no. */
   private suspend fun message(text: String): String {
     val before = store.transcript(id).mapTo(HashSet()) { it.key }
-    note("sending ${sent + 1} from j3")
-    sent++
+    note()
     val submitted = session.submit(text) ?: stop("the thread did not take the message")
     // It would go later, when nobody looks.
     if (submitted.waiting) stop("the message waits in the queue")

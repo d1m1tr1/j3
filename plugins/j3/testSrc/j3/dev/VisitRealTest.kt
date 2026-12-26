@@ -54,15 +54,96 @@ class VisitRealTest {
     assertFalse(visitTyped("❯ $message\n\n⏺ ok\n\n❯ \n────", message))
   }
 
+  /** The screen of Claude Code in the real run of 2026-12-26, before Enter. Its program draws on a screen of its own, with no history. */
+  private val claudeBefore = """
+    ❯ [j3: notes] This thread has a notes file that only you and the user write:
+      It is outside your working folder: writing it may need the user's approval.
+
+      Remember the word KIWI. Answer only: ok.
+
+    ⏺ ok
+                                                          ◐ medium · /effort
+    ──────────────────────── Remember the word KIWI. Answer only: ok. ─
+    ❯${'\u00A0'}Remember the word PLUM too. Answer only: ok.
+    ───────────────────────────────────────────────────────────────────
+      [Haiku 5.5] │ visit-real git:(main)
+      Context ░░░░░░░░░░ 4%
+      ⏵⏵ auto mode on (shift+tab to cycle)
+  """.trimIndent()
+
+  /** The same after the answer: the lines of the hooks pushed the message off it. */
+  private val claudeAfter = """
+      ⎿  22 skills available
+      Ran 1 shell command
+
+    ⏺ ok
+
+    ✻ Sautéed for 3s · done 4:19 PM
+
+    ──────────────────────── Remember the word KIWI. Answer only: ok. ─
+    ❯${'\u00A0'}
+    ───────────────────────────────────────────────────────────────────
+      [Haiku 5.5] │ visit-real git:(main)
+      Context █░░░░░░░░░ 13%   Usage 7d: ███████░░░ 71% (resets in 16h 41m)
+      ⏵⏵ auto mode on (shift+tab to cycle)
+  """.trimIndent()
+
   @Test
   fun `the answer is a line of its own after the message`() {
-    assertTrue(visitAnswered("❯ $message\n\n⏺ ok\n\n❯ \n", message))
-    assertTrue(visitAnswered("› $message\n\n\n• Ok.\n\n› Explain\n", message))
-    assertTrue(visitAnswered("❯ Remember the word PLUM too.\n  Answer only: ok.\n\n⏺ ok\n❯ ", message))
+    fun answered(screen: String) = visitAnswered(screen, message, before = "❯ Remember the word KIWI. Answer only: ok.\n\n⏺ ok\n\n❯ $message\n")
+    assertTrue(answered("❯ $message\n\n⏺ ok\n\n❯ \n"))
+    assertTrue(answered("› $message\n\n\n• Ok.\n\n› Explain\n"))
+    assertTrue(answered("❯ Remember the word PLUM too.\n  Answer only: ok.\n\n⏺ ok\n❯ "))
+    // The title in the frame of the box can be this message.
+    assertTrue(answered("❯ $message\n\n⏺ ok\n\n──── $message ─\n❯ \n────"))
     // The end of a message that is cut into lines is no answer, nor is the answer to the one before.
-    assertFalse(visitAnswered("❯ Remember the word PLUM too. Answer only:\n  ok.\n\n✻ Thinking…\n❯ ", message))
-    assertFalse(visitAnswered("❯ Remember the word KIWI. Answer only: ok.\n\n⏺ ok\n\n❯ $message\n\n✻ Thinking…\n", message))
-    assertFalse(visitAnswered("⏺ ok\n❯ \n", message))
+    assertFalse(answered("❯ Remember the word PLUM too. Answer only:\n  ok.\n\n✻ Thinking…\n❯ "))
+    assertFalse(answered("❯ Remember the word KIWI. Answer only: ok.\n\n⏺ ok\n\n❯ $message\n\n✻ Thinking…\n❯ "))
+    // It stands in the box still: it was not sent.
+    assertFalse(answered("⏺ ok\n\n❯ $message\n"))
+  }
+
+  @Test
+  fun `the answer is seen when the message is not on the screen any more`() {
+    assertTrue(visitAnswered(claudeAfter, message, claudeBefore))
+    // Codex, whose box shows a suggestion.
+    val codexBefore = "› Remember the word KIWI. Answer only: ok.\n\n• ok\n\n› $message\n\n  gpt-6-mini low · /x"
+    assertTrue(visitAnswered("• Ran a hook\n  └ done\n\n• ok\n\n› Explain this codebase\n\n  gpt-6-mini low · /x", message, codexBefore))
+    // The hooks said the same before the first answer, and more stands above it now.
+    val same = "  Ran 1 shell command\n⏺ ok\n❯ $message\n"
+    assertTrue(visitAnswered("  ⎿  22 skills available\n  Ran 1 shell command\n⏺ ok\n❯ \n", message, "Welcome\n$same"))
+  }
+
+  @Test
+  fun `the answer of before is none, also when the message is not drawn yet or not any more`() {
+    // The box was emptied, and nothing else is drawn yet.
+    assertFalse(visitAnswered(claudeBefore.replace("${'\u00A0'}$message", "${'\u00A0'}"), message, claudeBefore))
+    // It moved up by some lines.
+    assertFalse(visitAnswered(claudeBefore.lines().drop(3).joinToString("\n").replace("${'\u00A0'}$message", "${'\u00A0'}"), message, claudeBefore))
+    assertFalse(visitAnswered("⏺ ok\n❯ \n", message, claudeBefore))
+    // It works, and the first answer is gone.
+    assertFalse(visitAnswered(claudeAfter.replace("⏺ ok", "✻ Thinking…"), message, claudeBefore))
+    // The end of a message whose first line is gone.
+    assertFalse(visitAnswered("  ok.\n\n✻ Thinking…\n❯ \n", message, claudeBefore))
+    // The box is not empty: it was not sent.
+    assertFalse(visitAnswered(claudeAfter.replace("❯${'\u00A0'}", "❯ $message"), message, claudeBefore))
+    assertFalse(visitAnswered("", message, claudeBefore))
+  }
+
+  @Test
+  fun `the word that ends the program is found over or under the list of commands that it opens`() {
+    assertTrue(visitTyped("⏺ ok\n❯ /exit\n────\n  /exit   Exit\n  /export Export", "/exit"))
+    assertTrue(visitTyped("• ok\n› /quit\n\n› /quit   exit\n  /quiet  less", "/quit"))
+    assertTrue(visitTyped("• ok\n› /quit\n\n› /quiet  less\n  /quit   exit", "/quit"))
+    assertFalse(visitTyped("⏺ ok\n❯ /ex\n────\n  /exit   Exit", "/exit"))
+    assertFalse(visitTyped("⏺ ok\n❯ \n────", "/exit"))
+  }
+
+  @Test
+  fun `a question whose words are not on the screen any more is known by its options`() {
+    assertEquals(VisitScreen.Menu(listOf("No, exit", "Yes, I trust this folder"), 0, 1), readVisitScreen("❯ No, exit\n  Yes, I trust this folder\n\nEnter to confirm"))
+    assertEquals(VisitScreen.Menu(listOf("Update now (runs `x`)", "Skip"), 0, 1), readVisitScreen("› 1. Update now (runs `x`)\n  2. Skip"))
+    assertEquals(VisitScreen.Menu(listOf("Yes", "Yes, and always trust this command", "No"), 0, null), readVisitScreen("❯ 1. Yes\n  2. Yes, and always trust this command\n  3. No"))
   }
 
   @Test
@@ -113,5 +194,26 @@ class VisitRealTest {
     assertNotNull(visitRealProblem(listOf("codex"), realMade = false, standInLeft = false, inherited = inherited))
     // A rehearsal speaks to nobody.
     assertNull(visitRealProblem(listOf("stand-in"), realMade = false, standInLeft = false, inherited = inherited))
+  }
+
+  @Test
+  fun `a run is finished only where exactly two messages were sent`() {
+    val two = listOf("claude: sending 1 from j3", "claude: sending 2 in the terminal")
+    fun problem(vararg words: String, real: List<String>? = two, rehearsed: List<String>? = null, standInLeft: Boolean = false, inherited: List<String> = emptyList()) =
+      visitFinishProblem(words.toList(), real, rehearsed, standInLeft, inherited)
+    assertNull(problem("claude"))
+    for (marks in listOf(null, emptyList(), two.take(1), two + "claude: sending 3 from j3", listOf("codex: sending 1 from j3", "codex: sending 2 in the terminal"), two.reversed())) assertNotNull(problem("claude", real = marks), "$marks")
+    assertNotNull(problem("claude", standInLeft = true))
+    assertTrue("CLAUDECODE" in problem("claude", inherited = listOf("CLAUDECODE")).orEmpty())
+    for (wrong in listOf(emptyList(), listOf("codex"), listOf("claude", "again"), listOf("stand-in", "stops"))) assertNotNull(problem(*wrong.toTypedArray()), "$wrong")
+    // A rehearsal finishes a rehearsal, and never stands beside a real run.
+    val rehearsed = two.map { it.replace("claude", "stand-in") }
+    assertNull(problem("stand-in", real = null, rehearsed = rehearsed, standInLeft = true, inherited = listOf("CLAUDECODE")))
+    assertNotNull(problem("stand-in", real = two, rehearsed = rehearsed, standInLeft = true))
+    assertNotNull(problem("stand-in", real = null, rehearsed = rehearsed, standInLeft = false))
+    assertNotNull(problem("stand-in", real = null, rehearsed = rehearsed + "stand-in: sending 3 from j3", standInLeft = true))
+    for (way in listOf("stops", "leaves")) assertNull(visitRealProblem(listOf("stand-in", way), realMade = false, standInLeft = false), way)
+    assertTrue("visit-real-finish" in DEV_HOME_ONLY)
+    assertTrue(devLimitMs("visit-real-finish claude") >= 900_000)
   }
 }
