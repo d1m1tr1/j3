@@ -105,6 +105,7 @@ internal fun tabsAddEntries(browserEnabled: Boolean): List<TabsAddKind> =
 /** Opens an empty browser tab owned by the thread in front, or by no thread; starts in the user's hands (#124). */
 internal class NewBrowserTabAction : j3.ui.J3WindowAction() {
   override fun shown(e: AnActionEvent): Boolean = browserEnabled()
+  override fun here(e: AnActionEvent): Boolean = j3.ui.focusKind(e.dataContext) != j3.ui.FocusKind.TERMINAL
   override fun enabled(controller: j3.ui.ThreadsController): Boolean = browserEnabled()
   override fun look(e: AnActionEvent) {
     e.presentation.icon = WebTabIcon(works = false)

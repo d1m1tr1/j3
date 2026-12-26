@@ -152,6 +152,19 @@ internal class TerminalWindow(
 
       override fun actionPerformed(e: AnActionEvent) = newTerminal(e.inputEvent?.component as? JComponent)
     })
+    // Cmd+T / Ctrl+T in j3.Terminal opens a new terminal tab rather than a browser tab (#124).
+    val terminalNewTabKey = object : j3.ui.right.WindowKeyAction() {
+      override fun getActionUpdateThread() = ActionUpdateThread.EDT
+      override fun update(e: AnActionEvent) {
+        e.presentation.isEnabled = choices().isNotEmpty()
+      }
+      override fun actionPerformed(e: AnActionEvent) = newTerminal(null)
+    }
+    val mod = if (com.intellij.openapi.util.SystemInfoRt.isMac) java.awt.event.InputEvent.META_DOWN_MASK else java.awt.event.InputEvent.CTRL_DOWN_MASK
+    terminalNewTabKey.registerCustomShortcutSet(
+      com.intellij.openapi.actionSystem.CustomShortcutSet(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_T, mod)),
+      toolWindow.component,
+    )
     toolWindow.setTitleActions(listOf(
       object : com.intellij.openapi.project.DumbAwareToggleAction(
         bottomWords("terminal.all"), bottomWords("terminal.all.description"), AllIcons.Actions.ShowAsTree,

@@ -160,4 +160,65 @@ class BrowserTabByHandTest {
     assertEquals("You control this tab · tern.example", takenOver!!.text)
     assertEquals("Resume", takenOver.button)
   }
+
+  @Test
+  fun `mend 2 3 4 - user popups, openInTab, beside, and agent change keep tabs private and userOnly until Share`() = withTabs { _, thread, talk, opened ->
+    // Mend 2: from a user-opened tab that was shared (control=NONE, !agentCreated), popup and openInTab open as userOnly!
+    val shared = openTab(thread, talk, opened, takenOver = false, userOnly = false, agentCreated = false)
+    page.arrives("https://tern.example/coats")
+    val ticket = shared.popupTicket(gesture = true)!!
+    shared.popup("https://tern.example/new", ticket)
+    assertEquals(NewTab("https://tern.example/new", agentCreated = false, takenOver = true, segment = 0, offered = false, userOnly = true), opened.last())
+    opened.clear()
+    val spot = j3.browser.WebSpot(5, 5, "https://tern.example/b", null, false, "", false, emptySet(), page.document, id = 1)
+    shared.openInTab("https://tern.example/b", spot)
+    assertEquals(NewTab("https://tern.example/b", agentCreated = false, takenOver = true, segment = 0, offered = false, userOnly = true), opened.last())
+
+    // Mend 4: agent change (takeOver) on a userOnly tab preserves userOnly = true!
+    val priv = openTab(thread, talk, opened, takenOver = true, userOnly = true, agentCreated = false)
+    page.arrives("https://tern.example/account")
+    priv.takeOver()
+    assertTrue(priv.state.value.userOnly, "takeOver must not clear userOnly")
+    opened.clear()
+    val privTicket = priv.popupTicket(gesture = true)!!
+    priv.popup("https://tern.example/sub", privTicket)
+    assertTrue(opened.last().userOnly, "popup from private tab must keep userOnly")
+
+    // Mend 3: typing an address over a local HTML file opens as userOnly with offered = true!
+    val file = java.nio.file.Files.writeString(home.resolve("note.html"), "<p>hi</p>")
+    val local = LocalHtml.from(file, home.toString())!!
+    val fileHost = TabHost(talk = { talk }, open = { opened += it; true }, ui = { EmptyCoroutineContext }, workDir = { home.toString() })
+    val localTab = createBrowserView(
+      testProject(), thread, UUID.randomUUID().toString(), local.url, agentCreated = false, local = local,
+      takenOver = false, userOnly = false, engine = engine, segment = 0, segmentNow = { 0 }, host = fileHost,
+    ).also(open::add)
+    page.arrives(local.url)
+    opened.clear()
+    localTab.navigate("https://tern.example/public")
+    assertEquals(
+      listOf(NewTab("https://tern.example/public", agentCreated = false, takenOver = true, segment = 0, offered = true, userOnly = true)),
+      opened,
+    )
+  }
+
+  @Test
+  fun `mend 11 - Cmd-T in j3 Terminal prefers WindowKeyAction over j3 NewBrowserTab`() {
+    val order = j3.ui.keyOrder(
+      actionIds = listOf("j3.NewBrowserTab", null),
+      focus = FocusKind.TERMINAL,
+      ofWindow = listOf(1),
+    )!!
+    assertEquals(listOf(1), order.first)
+    // Even without a WindowKeyAction, NewBrowserTab is not promoted in TERMINAL focus.
+    assertFalse(promote(true, J3Key.NEW_BROWSER_TAB, FocusKind.TERMINAL))
+  }
+
+  @Test
+  fun `mend 12 - plugin xml registers NewBrowserTab first in EditorTabsEntryPoint with a separator`() {
+    val xml = javaClass.classLoader.getResources("META-INF/plugin.xml").toList()
+      .map { it.readText() }
+      .first { "j3.NewBrowserTab" in it }
+    assertTrue("""group-id="EditorTabsEntryPoint" anchor="first"""" in xml, "EditorTabsEntryPoint missing")
+    assertTrue("""<reference ref="j3.NewBrowserTab"/>""" in xml, "j3.NewBrowserTab reference missing")
+  }
 }

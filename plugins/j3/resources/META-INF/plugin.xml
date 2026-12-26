@@ -282,6 +282,11 @@
     <action id="j3.EditorTabsAdd" class="j3.ui.web.EditorTabsAddAction" text="New Tab" description="Open a new thread or a new browser tab">
       <add-to-group group-id="EditorTabsToolbarActions" anchor="first"/>
     </action>
+    <group id="j3.EditorTabsMenu">
+      <reference ref="j3.NewBrowserTab"/>
+      <separator/>
+      <add-to-group group-id="EditorTabsEntryPoint" anchor="first"/>
+    </group>
     <action id="j3.SettleThread" class="j3.ui.SettleThreadAction" text="Settle Thread" description="Mark the thread in front as finished">
       <keyboard-shortcut keymap="$default" first-keystroke="control shift S"/>
       <keyboard-shortcut keymap="Mac OS X 10.5+" first-keystroke="meta shift S" replace-all="true"/>
