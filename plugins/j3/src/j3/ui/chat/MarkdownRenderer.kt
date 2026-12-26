@@ -174,10 +174,12 @@ internal fun webLinkAt(layout: TextLayoutResult?, position: Offset): String? {
   return link.tag.takeIf { opensInBrowser(it) }
 }
 
+private const val LINK_TOOLTIP_MAX_W = 360
+
 @Composable
 internal fun LinkTooltipCard(tip: j3.ui.web.LinkTooltip) {
   Column(
-    Modifier.widthIn(max = 360.dp).kitPopupFrame().padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1),
+    Modifier.widthIn(max = LINK_TOOLTIP_MAX_W.dp).kitPopupFrame().padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1),
     verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5),
   ) {
     androidx.compose.foundation.text.BasicText(tip.address, style = Kit.type.secondary.copy(color = Kit.colors.ink), softWrap = true)

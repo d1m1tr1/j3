@@ -82,10 +82,23 @@ import org.jetbrains.jewel.ui.component.Text
  * Empty parts leave no row. Works from 240 to 400 px wide, light, dark and high contrast.
  */
 
-private val NARROW_CUT = 280.dp
-private val PLACE_ICONS_CUT = 295.dp
-private val METER_W = 36.dp
-private val METER_H = 4.dp
+private const val NARROW_CUT_PX = 280
+private const val PLACE_ICONS_CUT_PX = 295
+private const val METER_W_PX = 36
+private const val ASK_MAX_H_PX = 160
+private const val KEY_W_NARROW_PX = 54
+private const val KEY_W_WIDE_PX = 64
+private const val KV_KEY_W_PX = 68
+private const val SNAP_TURN_W_PX = 46
+private const val USER_BADGE_PX = 14
+private const val PROJECT_DOT_PX = 9
+private const val RING_STROKE_PX = 1.4f
+private const val GLYPH_STROKE_PX = 1.5f
+
+private val NARROW_CUT = NARROW_CUT_PX.dp
+private val PLACE_ICONS_CUT = PLACE_ICONS_CUT_PX.dp
+private val METER_W = METER_W_PX.dp
+private val METER_H = S.s1
 
 @Composable
 internal fun DetailsJoinedPanel(
@@ -277,7 +290,7 @@ private fun AskBox(card: NeedsYou, actions: DetailsActions) {
     Text(heading, color = Kit.colors.ink, style = Kit.type.bodyStrong)
     commandText?.let { cmd ->
       Box(
-        Modifier.fillMaxWidth().heightIn(max = 160.dp)
+        Modifier.fillMaxWidth().heightIn(max = ASK_MAX_H_PX.dp)
           .background(Kit.colors.surfaceControl, RoundedCornerShape(KitRadius.dp.control))
           .verticalScroll(rememberScrollState())
           .padding(horizontal = S.s1_5, vertical = S.s1),
@@ -337,7 +350,7 @@ private fun TasksGroup(tasks: WorkTasks, defaultFolded: Boolean, key: String?, n
       Text("· $doneCount of $total", color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum)
       Spacer(Modifier.weight(1f))
       // Compact task progress meter (board J1)
-      Box(Modifier.size(METER_W, METER_H).clip(RoundedCornerShape(2.dp)).background(Kit.colors.surfaceControl)) {
+      Box(Modifier.size(METER_W, METER_H).clip(RoundedCornerShape(S.s0_5)).background(Kit.colors.surfaceControl)) {
         Box(Modifier.fillMaxWidth(fraction).height(METER_H).background(Kit.colors.success))
       }
     }
@@ -466,17 +479,18 @@ private fun WaitingMessagesGroup(
           val allowSendNow = msg.read != WorkRead.AFTER_ANSWER
           Row(Modifier.fillMaxWidth().padding(horizontal = S.s0_5), horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalAlignment = Alignment.Top) {
             if (msg.from == null) {
+              val badgeShape = RoundedCornerShape(KitRadius.dp.control)
               Box(
-                Modifier.padding(top = 2.dp).size(14.dp)
-                  .background(Kit.colors.surfaceControl, RoundedCornerShape(3.dp))
-                  .border(KitStroke, Kit.colors.border, RoundedCornerShape(3.dp)),
+                Modifier.padding(top = S.s0_5).size(USER_BADGE_PX.dp)
+                  .background(Kit.colors.surfaceControl, badgeShape)
+                  .border(KitStroke, Kit.colors.border, badgeShape),
                 contentAlignment = Alignment.Center,
               ) {
                 BasicText("Y", style = Kit.type.badge.copy(color = Kit.colors.inkMuted))
               }
             }
             else {
-              Box(Modifier.padding(top = 2.dp)) {
+              Box(Modifier.padding(top = S.s0_5)) {
                 AgentBadge(msg.fromAgent ?: "replay", senderName, size = BadgeSize.Inline)
               }
             }
@@ -622,7 +636,7 @@ private fun ResultsCard(
   val hasThread = work.threads.isNotEmpty()
   if (!hasChecks && !hasFiles && !hasReviewer && !hasReviews && !hasThread) return
 
-  val keyW = if (narrow) 54.dp else 64.dp
+  val keyW = if (narrow) KEY_W_NARROW_PX.dp else KEY_W_WIDE_PX.dp
   var filesOpen by remember(facts.threadId) { mutableStateOf(false) }
 
   JoinedCard {
@@ -822,12 +836,12 @@ private fun ReviewerResultRow(
           else Text(right.label, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, softWrap = false)
         }
         if (right.stopIcon) {
-          GlyphButton("Stop the review", stopSquare, box = IconButtonSize.Row.px.dp, picture = 12.dp, ink = Kit.colors.inkMuted) {
+          GlyphButton("Stop the review", stopSquare, box = IconButtonSize.Row.px.dp, picture = Kit.size.icon.dp, ink = Kit.colors.inkMuted) {
             facts.reviewThreadId?.let(actions.stopReview)
           }
         }
         if (right.againIcon) {
-          GlyphButton("Review again", againGlyph, box = IconButtonSize.Row.px.dp, picture = 12.dp, ink = Kit.colors.inkMuted, onClick = actions.reviewAgain)
+          GlyphButton("Review again", againGlyph, box = IconButtonSize.Row.px.dp, picture = Kit.size.icon.dp, ink = Kit.colors.inkMuted, onClick = actions.reviewAgain)
         }
       }
     }
@@ -871,7 +885,7 @@ private fun ProjectCard(space: Workspace, actions: DetailsActions, showIcons: Bo
 
   JoinedCard {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s1_5)) {
-      project?.dot?.let { Box(Modifier.size(9.dp).background(Kit.colors.projects[it], RoundedCornerShape(2.dp))) }
+      project?.dot?.let { Box(Modifier.size(PROJECT_DOT_PX.dp).background(Kit.colors.projects[it], RoundedCornerShape(S.s0_5))) }
       Box(Modifier.weight(1f)) {
         KitTooltip(folderTip) {
           Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s1_5)) {
@@ -930,13 +944,13 @@ private fun ProjectCommandsStrip(space: Workspace, actions: DetailsActions) {
       val bg = if (shown.hovered || shown.pressed) Kit.colors.selection else Kit.colors.surfaceControl
       KitTooltip("$label\n${row.command}") {
         Row(
-          Modifier.height(24.dp).kitFocusRing(shown.ring, shape, FOCUS_OFFSET_BUTTON).background(bg, shape)
+          Modifier.height(Kit.size.controlH.dp).kitFocusRing(shown.ring, shape, FOCUS_OFFSET_BUTTON).background(bg, shape)
             .kitPress(state, label, Role.Button, true, onClick = { if (running) actions.stopCommand(row) else actions.runCommand(row) })
             .padding(horizontal = S.s2),
           horizontalArrangement = Arrangement.spacedBy(S.s1),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Canvas(Modifier.size(12.dp)) { if (running) stopSquare(ink) else runTriangle(ink) }
+          Canvas(Modifier.size(Kit.size.icon.dp)) { if (running) stopSquare(ink) else runTriangle(ink) }
           Text(row.name, style = Kit.type.secondary, color = Kit.colors.ink, maxLines = 1, softWrap = false)
         }
       }
@@ -988,7 +1002,7 @@ private fun ReferenceRows(facts: DetailsFacts, folded: Set<String>, actions: Det
         "Usage", summary, open = open, onToggle = { actions.toggle(BlockId.USAGE) },
         extraTrailing = usage.percent?.let { pct ->
           {
-            Box(Modifier.size(METER_W, METER_H).clip(RoundedCornerShape(2.dp)).background(Kit.colors.surfaceControl)) {
+            Box(Modifier.size(METER_W, METER_H).clip(RoundedCornerShape(S.s0_5)).background(Kit.colors.surfaceControl)) {
               val fill = when (j3.usage.meterLevel(pct)) {
                 j3.usage.MeterLevel.NORMAL -> Kit.colors.accent
                 j3.usage.MeterLevel.HIGH -> Kit.colors.warning
@@ -1037,7 +1051,7 @@ private fun ReferenceRows(facts: DetailsFacts, folded: Set<String>, actions: Det
         Column(Modifier.padding(start = S.s4, bottom = S.s1), verticalArrangement = Arrangement.spacedBy(S.s1)) {
           for (row in snaps.rows) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
-              Text(row.turn, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, softWrap = false, modifier = Modifier.width(46.dp))
+              Text(row.turn, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, softWrap = false, modifier = Modifier.width(SNAP_TURN_W_PX.dp))
               Text(row.what, color = Kit.colors.ink, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
               LinkText("Go back", small = true, enabled = snaps.whyNotRestore == null) { actions.restoreSnapshot(row.index) }
             }
@@ -1115,34 +1129,34 @@ private fun RefRow(
 @Composable
 private fun SimpleKv(key: String, value: String) {
   Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
-    Text(key, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, softWrap = false, modifier = Modifier.width(68.dp))
+    Text(key, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, softWrap = false, modifier = Modifier.width(KV_KEY_W_PX.dp))
     Text(value, color = Kit.colors.ink, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
   }
 }
 
 @Composable
 private fun MiniRing(color: Color, filled: Boolean) {
-  Canvas(Modifier.size(12.dp)) {
+  Canvas(Modifier.size(Kit.size.icon.dp)) {
     if (filled) drawCircle(color, radius = size.minDimension / 2f)
-    else drawCircle(color, radius = size.minDimension / 2f - 1.dp.toPx(), style = Stroke(width = 1.4.dp.toPx()))
+    else drawCircle(color, radius = size.minDimension / 2f - KitStroke.toPx(), style = Stroke(width = RING_STROKE_PX.dp.toPx()))
   }
 }
 
 @Composable
 private fun MiniTick(color: Color) {
-  Canvas(Modifier.size(12.dp)) {
+  Canvas(Modifier.size(Kit.size.icon.dp)) {
     val w = size.width
     val h = size.height
-    drawLine(color, Offset(w * 0.18f, h * 0.55f), Offset(w * 0.42f, h * 0.78f), strokeWidth = 1.5.dp.toPx(), cap = StrokeCap.Round)
-    drawLine(color, Offset(w * 0.42f, h * 0.78f), Offset(w * 0.84f, h * 0.25f), strokeWidth = 1.5.dp.toPx(), cap = StrokeCap.Round)
+    drawLine(color, Offset(w * 0.18f, h * 0.55f), Offset(w * 0.42f, h * 0.78f), strokeWidth = GLYPH_STROKE_PX.dp.toPx(), cap = StrokeCap.Round)
+    drawLine(color, Offset(w * 0.42f, h * 0.78f), Offset(w * 0.84f, h * 0.25f), strokeWidth = GLYPH_STROKE_PX.dp.toPx(), cap = StrokeCap.Round)
   }
 }
 
 @Composable
 private fun MiniCross(color: Color) {
-  Canvas(Modifier.size(12.dp)) {
+  Canvas(Modifier.size(Kit.size.icon.dp)) {
     val m = size.minDimension * 0.24f
-    val stroke = 1.5.dp.toPx()
+    val stroke = GLYPH_STROKE_PX.dp.toPx()
     drawLine(color, Offset(m, m), Offset(size.width - m, size.height - m), strokeWidth = stroke, cap = StrokeCap.Round)
     drawLine(color, Offset(size.width - m, m), Offset(m, size.height - m), strokeWidth = stroke, cap = StrokeCap.Round)
   }

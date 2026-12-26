@@ -224,7 +224,7 @@ internal fun threadLinkMenu(
     background = j3.ui.kit.KitSwing.color(j3.ui.kit.KitColor.SurfaceIsland)
     border = javax.swing.BorderFactory.createCompoundBorder(
       javax.swing.BorderFactory.createLineBorder(j3.ui.kit.KitSwing.color(j3.ui.kit.KitColor.Border)),
-      com.intellij.util.ui.JBUI.Borders.empty(4),
+      com.intellij.util.ui.JBUI.Borders.empty(j3.ui.kit.KitSpace.s1),
     )
   }
   val copyIdx = entries.indexOfFirst { it.act == LinkMenuAct.COPY }

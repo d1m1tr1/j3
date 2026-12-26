@@ -67,6 +67,12 @@ internal fun pageSizeMenuItems(
   return items
 }
 
+private const val BAR_STROKE_PX = 1
+private const val NUM_BOX_MIN_W = 48
+private const val NUM_BOX_MIN_H = 22
+private const val NUM_BOX_PAD_X = 14
+private const val NUM_BOX_PAD_Y = 6
+
 /**
  * The line under the address while a page size is set (#130, board S2).
  * Shows preset selector (icon-only when narrow), editable width × height (240–3840), Turn (swap),
@@ -137,7 +143,7 @@ internal class PageSizeBar(
   init {
     background = JBColor(KitColor.SurfaceSunken.light, KitColor.SurfaceSunken.dark)
     border = BorderFactory.createCompoundBorder(
-      BorderFactory.createMatteBorder(0, 0, JBUI.scale(1), 0, JBColor(KitColor.Border.light, KitColor.Border.dark)),
+      BorderFactory.createMatteBorder(0, 0, JBUI.scale(BAR_STROKE_PX), 0, JBColor(KitColor.Border.light, KitColor.Border.dark)),
       JBUI.Borders.empty(KitSpace.s1, KitSpace.s3, KitSpace.s1, KitSpace.s2),
     )
     isVisible = false
@@ -255,7 +261,7 @@ internal class NumberBox(small: Font, onCommit: () -> Unit) : JTextField(4) {
 
   override fun getPreferredSize(): Dimension {
     val fm = getFontMetrics(font)
-    return Dimension(maxOf(JBUI.scale(48), fm.stringWidth("3840") + JBUI.scale(14)), maxOf(JBUI.scale(22), fm.height + JBUI.scale(6)))
+    return Dimension(maxOf(JBUI.scale(NUM_BOX_MIN_W), fm.stringWidth("3840") + JBUI.scale(NUM_BOX_PAD_X)), maxOf(JBUI.scale(NUM_BOX_MIN_H), fm.height + JBUI.scale(NUM_BOX_PAD_Y)))
   }
 
   override fun paintComponent(g: Graphics) {
@@ -263,7 +269,7 @@ internal class NumberBox(small: Font, onCommit: () -> Unit) : JTextField(4) {
     try {
       g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
       val arc = JBUI.scale(KitRadius.control) * 2.0
-      val stroke = JBUI.scale(1).toFloat()
+      val stroke = JBUI.scale(BAR_STROKE_PX).toFloat()
       val rect = RoundRectangle2D.Double(stroke / 2.0, stroke / 2.0, width - stroke.toDouble(), height - stroke.toDouble(), arc, arc)
       g2.color = KitSwing.color(KitColor.SurfaceIsland)
       g2.fill(rect)
