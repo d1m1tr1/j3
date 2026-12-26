@@ -24,7 +24,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -32,6 +34,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -1263,6 +1267,30 @@ class DetailsJoinedUiTest {
         }
         capture("k3-edge-board", "k3-edge-${mode.name.lowercase()}")
       }
+    }
+  }
+
+  @Test
+  fun `the tooltip of a setup row opens with the focus of the keyboard and not after a click`() {
+    val row = SetupRow("tdd", detail = "Write the test first", source = "User", file = Path.of("/tmp/j3-none/SKILL.md"))
+    val facts = realSizeFacts().copy(
+      threadId = "t-tip",
+      setup = realSizeFacts().setup!!.copy(missing = emptyList(), used = emptySet(), groups = listOf(SetupGroupView(SetupGroup.SKILLS, SetupGroup.SKILLS.title, 1, listOf(row), collapsed = false))),
+    )
+    val tip = "tdd\nUser\nWrite the test first"
+    runDesktopComposeUiTest(width = 380, height = 2200) {
+      setContent { BoardFrame(KitMode.Light, "tip", "Tip") { ColumnShot("Tip", 340, 2100, facts, folded = emptySet()) } }
+      val said = onNodeWithContentDescription("tdd, User, Write the test first")
+      said.performMouseInput { click(); moveTo(androidx.compose.ui.geometry.Offset(5f, -400f)) }
+      mainClock.advanceTimeBy(2_000)
+      waitForIdle()
+      onAllNodesWithText(tip, useUnmergedTree = true).assertCountEquals(0)
+    }
+    runDesktopComposeUiTest(width = 380, height = 2200) {
+      setContent { BoardFrame(KitMode.Light, "tip", "Tip") { ColumnShot("Tip", 340, 2100, facts, folded = emptySet()) } }
+      onNodeWithContentDescription("tdd, User, Write the test first").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+      waitForIdle()
+      onAllNodesWithText(tip, useUnmergedTree = true).assertCountEquals(1)
     }
   }
 }

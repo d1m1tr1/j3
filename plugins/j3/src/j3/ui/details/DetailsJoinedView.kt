@@ -1437,7 +1437,7 @@ private fun K3SetupBody(threadId: String, setup: Setup, actions: DetailsActions)
                       }
                     }
                   }
-                  if (rowState.focused && tipText.isNotEmpty()) {
+                  if (rowState.partShown().ring && tipText.isNotEmpty()) {
                     Popup(alignment = Alignment.BottomStart) {
                       KitTooltipBody(tipText)
                     }
