@@ -133,6 +133,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
  * The program: offers an update, asks about the folder with "No, exit" marked, shows the conversation and takes messages, `/exit` as one.
  * As the real one it draws the conversation on a screen of its own, which keeps nothing of what goes off it, with the title of
  * the thread in the frame of the box; the lines of the hooks push a message off that screen.
+ * The way `asks` looks like Codex: its question about the folder, a box that is there before the conversation and loses what is typed then, and the list of commands over the box.
  */
 private val PROGRAM = """
 #!/usr/bin/env node
@@ -148,23 +149,27 @@ const end = code => { try { fs.unlinkSync(file('lock')) } catch {} process.stdou
 process.on('SIGHUP', () => end(129)); process.on('SIGTERM', () => end(143))
 const record = () => fs.readFileSync(file('record'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
 const keep = (user, text) => fs.appendFileSync(file('record'), JSON.stringify({ id: crypto.randomUUID(), user, text }) + '\n')
-const menus = [
+const codex = way === 'asks', MARK = codex ? '\u203a' : '\u276f', SAYS = codex ? '\u2022 ' : '\u23fa '
+const menus = codex ? [
+  { asks: 'Trust this folder? Codex can read, edit, and run files here. Your trust decision will be saved.', options: ['1. Trust and continue', '2. Back to Agent Command Center'], at: 0, good: 0 },
+] : [
   { asks: 'Update available! 2.1.358 -> 2.1.359', options: ['1. Update now', '2. Skip', '3. Skip until next version'], at: 0, good: 1 },
   { asks: 'Quick safety check: Is this a project you created or one you trust?', options: ['No, exit', 'Yes, I trust this folder'], at: 0, good: 1 },
 ]
-let box = '', busy = false, hooks = 0, own = false
+let box = '', busy = false, hooks = 0, own = false, loading = false
 function draw() {
   let s = '\x1b[2J\x1b[H'
-  if (menus.length) s += menus[0].asks + '\r\n\r\n' + menus[0].options.map((o, i) => (i === menus[0].at ? '\u276f\u00a0' : '  ') + o).join('\r\n') + '\r\n\r\nEnter to confirm\r\n'
+  if (menus.length) s += menus[0].asks + '\r\n\r\n' + menus[0].options.map((o, i) => (i === menus[0].at ? MARK + '\u00a0' : '  ') + o).join('\r\n') + '\r\n\r\nEnter to confirm\r\n'
   else {
-    const all = record(), lines = [], last = all.length - (busy ? 0 : 1)
+    const all = loading ? [] : record(), lines = loading ? ['  Resuming session\u2026', ''] : [], last = all.length - (busy ? 0 : 1)
     all.forEach((m, i) => {
       if (hooks && i === last) for (let n = 1; n <= hooks; n++) lines.push('  \u23bf  hook ' + n)
-      lines.push(m.user ? '\u276f ' + m.text.split('\n').pop() : '\u23fa ' + m.text, '')
+      lines.push(m.user ? MARK + ' ' + m.text.split('\n').pop() : SAYS + m.text, '')
     })
     if (busy) { for (let n = 1; n <= hooks; n++) lines.push('  \u23bf  hook ' + n); lines.push('\u273b Thinking\u2026 (esc to interrupt)', '') }
     else if (hooks) lines.push('\u273b Saut\u00e9ed for 3s \u00b7 done 4:19 PM', '')
-    lines.push('\u2500'.repeat(20) + ' Remember the word KIWI. Answer only: ok. \u2500', '\u276f\u00a0' + box, '\u2500'.repeat(60), '  auto mode on')
+    if (codex) lines.push(...(box.startsWith('/') ? [MARK + ' /exit  exit', ''] : []), MARK + ' ' + (box || 'Ask Codex to do anything'), '', '  GPT \u00b7 /x \u00b7 Remember KIWI', '  ? for shortcuts')
+    else lines.push('\u2500'.repeat(20) + ' Remember the word KIWI. Answer only: ok. \u2500', '\u276f\u00a0' + box, '\u2500'.repeat(60), '  auto mode on')
     // Line by line over the old ones: a cleared screen would go into the history.
     s = (own ? '' : '\x1b[?1049h') + '\x1b[H' + lines.slice(-Math.max(8, (process.stdout.rows || 24) - 1)).map(l => l + '\x1b[K').join('\r\n') + '\x1b[J'
     own = true
@@ -172,7 +177,7 @@ function draw() {
   process.stdout.write(s)
 }
 function enter() {
-  if (menus.length) { const m = menus.shift(); if (m.at !== m.good) end(1); return }
+  if (menus.length) { const m = menus.shift(); if (m.at !== m.good) end(1); if (codex) { loading = true; setTimeout(() => { loading = false; draw() }, 4000) } return }
   const text = box; box = ''
   if (!text) return
   // The real adapter can give this word as a message: one way of the rehearsal does.
@@ -188,7 +193,7 @@ process.stdin.on('data', data => {
     if (key === '\x1b[A' || key === '\x1b[B') { if (menus.length) menus[0].at = Math.max(0, Math.min(menus[0].options.length - 1, menus[0].at + (key.endsWith('A') ? -1 : 1))) }
     else if (key === '\r') enter()
     else if (key === '\x03') end(130)
-    else if (!menus.length) box += key
+    else if (!menus.length && !loading) box += key
   }
   draw()
 }).on('end', () => end(129))

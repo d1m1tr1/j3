@@ -137,8 +137,8 @@ internal class DevCommands : ProjectActivity {
           LOG.info("j3 dev browser-hand: " + browserHand(project, parts, ::rememberDevThread, { LOG.info("j3 browser-hand $it") }) { frame(project, it, quiet = true, logs = false) })
           return@watched
         }
-        // Issue #30: `visit-real <claude|codex|stand-in [answers|silent|ends|stops|leaves]>`. With claude or codex it sends three real messages.
-        // `visit-real-finish <claude|stand-in>` ends a run that stopped after the second one: with claude it sends the third.
+        // Issue #30: `visit-real <claude|codex|stand-in [answers|silent|ends|stops|leaves|asks]>`. With claude or codex it sends three real messages.
+        // `visit-real-finish <claude|codex|stand-in>` ends a run that stopped on its way: with claude it sends the third, with codex the second and the third.
         if (command.substringBefore(' ') == "visit-real-finish") {
           toFront(project)
           val words = command.split(' ').drop(1).filter { it.isNotEmpty() }

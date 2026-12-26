@@ -51,7 +51,7 @@ private val running = AtomicBoolean()
 private class VisitStopped(message: String) : RuntimeException(message)
 
 /**
- * `visit-real <claude|codex|stand-in [answers|silent|ends|stops|leaves]>` (#30, dev home only): one round trip of a thread into the agent's own
+ * `visit-real <claude|codex|stand-in [answers|silent|ends|stops|leaves|asks]>` (#30, dev home only): one round trip of a thread into the agent's own
  * program and back, through the ways of the app. With claude or codex it is real: it sends three short messages on the
  * user's account, two from j3 and one in the terminal, and never one of them twice. A home takes one real run. `stand-in` is the
  * rehearsal, with a made-up Claude Code ([VisitStandIn]) that speaks to nobody.
@@ -90,24 +90,26 @@ internal suspend fun visitReal(project: Project, words: List<String>, remember: 
 }
 
 /**
- * `visit-real-finish <claude|stand-in>` (#30, dev home only): the rest of a `visit-real` that stopped after the message in the
+ * `visit-real-finish <claude|codex|stand-in>` (#30, dev home only): the rest of a `visit-real` that stopped after the message in the
  * terminal, in the same home, after a new start of the app. The thread comes back by itself with what was said there; it
  * goes to the terminal once more and back, with no message; and then the third and last message goes from j3. With claude that
  * one is real. It is noted in the home before it goes, so a home takes one finish that came so far. `stand-in` ends
- * the rehearsals `stops` and `leaves`. Pictures: `dev-frame-visit-real-finish-<who>-<back|terminal|line|end>.png`.
+ * the rehearsals `stops`, `leaves` and `asks`. With codex, and after `asks`, the run stopped before its message in the terminal:
+ * the thread comes back with nothing said, and the rest is as in [visitReal], with the second and the third message. Pictures: `dev-frame-visit-real-finish-<who>-<back|terminal|line|end>.png`.
  */
 internal suspend fun visitRealFinish(project: Project, words: List<String>, frame: suspend (String) -> Unit): String {
   devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return "not run: $it" }
   if (!running.compareAndSet(false, true)) return "not run: another one runs"
   try {
     visitFinishProblem(words, marksIn(realMark()), marksIn(visitRehearsedMark()), Files.exists(visitStandInMark()), visitInherited(j3.agents.agentEnv().keys))?.let { return "not run: $it" }
-    val real = words[0] == "claude"
+    val real = words[0] in VISIT_REAL_AGENTS
+    val sent = marksIn(if (real) realMark() else visitRehearsedMark()).orEmpty().size
     val standIn = if (real) null else VisitStandIn.left()
     val settings = J3SettingsService.getInstance()
     val suggests = settings.loadedValues().suggestNextMessage
     try {
       settings.change { it.copy(suggestNextMessage = false) }
-      val said = VisitRun(project, "claude", "finish-${words[0]}", if (real) realMark() else visitRehearsedMark(), words[0], null, {}) { withoutBalloons(project); frame(it) }.finish()
+      val said = VisitRun(project, if (real) words[0] else "claude", "finish-${words[0]}", if (real) realMark() else visitRehearsedMark(), words[0], null, {}) { withoutBalloons(project); frame(it) }.finish(sent)
       return said + standIn?.let { " got: ${it.got()}" }.orEmpty()
     }
     finally {
@@ -171,10 +173,10 @@ private class VisitRun(
 
   suspend fun run(): String = guarded { trip() }
 
-  /** The rest of a run that stopped after the second message. */
-  suspend fun finish(): String {
-    sent = 2
-    return guarded { rest() }
+  /** The rest of a run that stopped after [sentBefore] messages, one or two. */
+  suspend fun finish(sentBefore: Int): String {
+    sent = sentBefore
+    return guarded { if (sentBefore == 1) restFromTerminal() else rest() }
   }
 
   private suspend fun guarded(does: suspend () -> String): String {
@@ -214,6 +216,11 @@ private class VisitRun(
     if (!isOk(message(FIRST))) stop("the answer was not ok: ${screenForLog(lastAnswer())}")
     val conversation = thread?.sessionId ?: stop("the thread has no session")
 
+    return "$runs ${fromTerminal(conversation, stays = 1)}"
+  }
+
+  /** The steps 3 to 6: into the terminal, a message there, the return, and the last message. The line of this stay is the one with the number [stays]. */
+  private suspend fun fromTerminal(conversation: String, stays: Int): String {
     step("3 (into the terminal)")
     intoTerminal()
 
@@ -234,17 +241,19 @@ private class VisitRun(
     leaveTerminal()
 
     step("5 (the return)")
-    val line = backAgain(1)
+    val line = backAgain(stays)
     if (line.endedAt == null) stop("the line has no time")
+    if (thread?.sessionId != conversation) stop("it is another conversation")
     saidThere(line)
     picture(line, "line")
 
     step("6 (the last message)")
     val last = lastMessage(conversation)
-    return "$runs words=[${screenForLog(last)}] sameSession=true files=${line.files} readBack=${line.messages.size} leaveReadBack=${visitSaid(line.messages, leave).second} stay=${(line.endedAt - line.startedAt) / 1000}s"
+    return "words=[${screenForLog(last)}] sameSession=true files=${line.files} readBack=${line.messages.size} leaveReadBack=${visitSaid(line.messages, leave).second} stay=${(line.endedAt - line.startedAt) / 1000}s"
   }
 
-  private suspend fun rest(): String {
+  /** Finds the thread of the run that stopped, opens its tab, and gives its conversation, and what brought it back. */
+  private suspend fun found(): Pair<String, String> {
     step("a (back after the start of the app)")
     val home = J3Paths.home().toRealPath()
     val found = store.list().filter { it.agentId == agentId && Path.of(it.workDir).let { dir -> dir.parent == home && dir.fileName.toString().startsWith("visit-real-$who") } }
@@ -257,6 +266,24 @@ private class VisitRun(
     // As the user finds it: the tab is opened, and nothing else is done.
     withContext(Dispatchers.EDT) { FileEditorManager.getInstance(project).openFile(project.service<ThreadFiles>().file(id), true) }
     session = sessions.get(id)
+    return conversation to by
+  }
+
+  /** After a run that stopped in the terminal before its message there: nothing was said in the stays so far. */
+  private suspend fun restFromTerminal(): String {
+    val (conversation, by) = found()
+    waitFor("the thread is back", 120_000) { visitState == VisitState.BACK }
+    val stays = store.transcript(id).filterIsInstance<TranscriptItem.Visit>()
+    stays.firstOrNull { visitSaid(it.messages, leave).first.isNotEmpty() }?.let { stop("read back: ${readBack(it)}") }
+    if (thread?.away != false || thread?.state != ThreadState.IDLE) stop("the thread is not open: ${thread?.state}")
+    waitFor("the box is open", 10_000) { boxLocked() == false }
+    delay(600)
+    frame("visit-real-$name-back")
+    return "model=${thread?.modelId} effort=${thread?.effortId} back=$by staysBefore=${stays.size} ${fromTerminal(conversation, stays.size + 1)}"
+  }
+
+  private suspend fun rest(): String {
+    val (conversation, by) = found()
     val first = backAgain(1)
     saidThere(first)
     if (thread?.sessionId != conversation) stop("it is another conversation")
@@ -276,8 +303,6 @@ private class VisitRun(
 
     step("c (the last message)")
     if (users() != listOf(FIRST)) stop("the thread has other messages: ${users().map(::screenForLog)}")
-    // Asked again right before: this is the last one that may go.
-    if (withContext(Dispatchers.IO) { marksIn(mark) } != listOf(visitMark(who, 1), visitMark(who, 2))) stop("the home says something else by now")
     val last = lastMessage(conversation)
     return "model=${thread?.modelId} effort=${thread?.effortId} back=$by words=[${screenForLog(last)}] sameSession=true readBack=${first.messages.size} " +
            "firstEnd=${if (first.endedAt == null) "unknown" else "known"} secondLine=[${j3.ui.chat.visitLine(second)}] leaveReadBack=$leaveRead stays=${store.transcript(id).count { it is TranscriptItem.Visit }}"
@@ -372,6 +397,8 @@ private class VisitRun(
   /** Notes the next message in the mark, before what it says is done. A home that has the mark of a real run takes no other one. */
   private suspend fun note() {
     withContext(Dispatchers.IO) {
+      // Read again right before: what the home says to be sent is what counts, and no fourth one ever goes.
+      if (sent >= 3 || marksIn(mark).orEmpty() != visitMarks(who, sent)) stop("the home says something else by now")
       Files.writeString(mark, "${visitMark(who, sent + 1)}\n", if (sent == 0) StandardOpenOption.CREATE_NEW else StandardOpenOption.APPEND)
     }
     sent++
@@ -449,6 +476,7 @@ private class VisitRun(
   /** Moves the mark with the arrow keys, one step at a time, and presses Enter only when it stands at the answer. */
   private suspend fun pick(menu: VisitScreen.Menu) {
     val target = menu.target ?: stop("the program asks: ${menu.options}")
+    if (cut == "asks") stop("the rehearsal stops at the question: ${menu.options}")
     var at = menu.marked
     while (at != target) {
       val next = if (target > at) at + 1 else at - 1

@@ -206,7 +206,7 @@ class VisitRealTest {
     for (marks in listOf(null, emptyList(), two.take(1), two + "claude: sending 3 from j3", listOf("codex: sending 1 from j3", "codex: sending 2 in the terminal"), two.reversed())) assertNotNull(problem("claude", real = marks), "$marks")
     assertNotNull(problem("claude", standInLeft = true))
     assertTrue("CLAUDECODE" in problem("claude", inherited = listOf("CLAUDECODE")).orEmpty())
-    for (wrong in listOf(emptyList(), listOf("codex"), listOf("claude", "again"), listOf("stand-in", "stops"))) assertNotNull(problem(*wrong.toTypedArray()), "$wrong")
+    for (wrong in listOf(emptyList(), listOf("gemini"), listOf("claude", "again"), listOf("stand-in", "stops"))) assertNotNull(problem(*wrong.toTypedArray()), "$wrong")
     // A rehearsal finishes a rehearsal, and never stands beside a real run.
     val rehearsed = two.map { it.replace("claude", "stand-in") }
     assertNull(problem("stand-in", real = null, rehearsed = rehearsed, standInLeft = true, inherited = listOf("CLAUDECODE")))
@@ -227,5 +227,65 @@ class VisitRealTest {
     // Only the last one, and only of the user.
     assertEquals(2 to false, said(true to "/exit", false to "ok").let { it.first.size to it.second })
     assertEquals(1 to false, said(false to "/exit").let { it.first.size to it.second })
+  }
+
+  /** Codex 0.180.0 in the real run of 2026-12-26. */
+  @Test
+  fun `the question of Codex about the folder is answered with trust and continue, and no other one`() {
+    val asks = """
+      Folder access
+      /Users/me/.j3-dev-x/visit-real-codex-1
+
+      Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings can run code automatically, even without a
+      model request. Continue only if you trust these files. Your trust decision will be saved.
+
+      › 1. Trust and continue
+        2. Back to Agent Command Center
+
+      enter continue · esc back · ⌃c quit
+    """.trimIndent()
+    assertEquals(VisitScreen.Menu(listOf("Trust and continue", "Back to Agent Command Center"), 0, 0), readVisitScreen(asks))
+    assertNull((readVisitScreen("Hooks need review\n› 1. Trust and continue\n  2. Back") as VisitScreen.Menu).target)
+    assertNull((readVisitScreen("Do you trust this command?\n› 1. Trust and continue always\n  2. Back") as VisitScreen.Menu).target)
+  }
+
+  /** The screens of Codex 0.180.0 as docs/research/2026-12-26-terminal-round-trip recorded them. */
+  @Test
+  fun `the box, the answer and the end of Codex are read from its own screens`() {
+    val head = "  >_ OpenAI Codex (v0.180.0)\n     GPT-6.3 Astra low\n     /x\n\n"
+    val foot = "\n\n  GPT-6.3 Astra low · /x · Remember KIWI · weekly 96% left\n  ← for agents · ? for shortcuts"
+    val first = head + "› Remember the word KIWI. Answer only: ok.\n\n\n• ok\n\n  Worked for 2s • 04:42\n\n"
+    val box = "› Ask Codex to do anything"
+    // The box is there before the conversation is: what is typed then can get lost.
+    assertEquals(VisitScreen.Unknown, readVisitScreen("  >_ OpenAI Codex (v0.180.0)\n     loading\n  Resuming session…\n\n$box\n\n  ? for shortcuts"))
+    assertEquals(VisitScreen.Input("Ask Codex to do anything"), readVisitScreen(first + box + foot))
+    val before = "$first› $message$foot"
+    assertTrue(visitTyped(before, message))
+    val sent = "$first› $message\n\n\n"
+    assertFalse(visitAnswered("$sent• Working (0s • esc to interrupt)\n\n$box$foot", message, before))
+    assertFalse(visitAnswered(first + box + foot, message, before))
+    val done = "$sent• ok\n\n  Worked for 2s • 04:43\n\n"
+    assertTrue(visitAnswered(done + box + foot, message, before))
+    // A low screen: the message went off it.
+    assertTrue(visitAnswered("  Ran a hook\n\n• ok\n\n  Worked for 2s • 04:43\n\n$box$foot", message, before))
+    // The list of commands stands over the box.
+    assertTrue(visitTyped("$done› /quit  exit Codex\n\n› /quit$foot", "/quit"))
+    assertFalse(visitTyped("$done› /quit  exit Codex\n\n› /qui$foot", "/quit"))
+    assertFalse(visitTyped("$done$box$foot", "/quit"))
+  }
+
+  @Test
+  fun `a run of Codex is finished only where exactly one message was sent`() {
+    val one = listOf("codex: sending 1 from j3")
+    fun problem(who: String, real: List<String>?, rehearsed: List<String>? = null, standInLeft: Boolean = false, inherited: List<String> = emptyList()) =
+      visitFinishProblem(listOf(who), real, rehearsed, standInLeft, inherited)
+    assertNull(problem("codex", one))
+    for (marks in listOf(null, emptyList(), one + "codex: sending 2 in the terminal", one + one, listOf("claude: sending 1 from j3"))) assertNotNull(problem("codex", marks), "$marks")
+    assertNotNull(problem("codex", one, inherited = listOf("CODEX_THREAD_ID")))
+    assertNotNull(problem("codex", one, standInLeft = true))
+    assertNotNull(problem("claude", listOf("claude: sending 1 from j3")))
+    // A rehearsal is finished after the first or the second.
+    assertNull(problem("stand-in", null, listOf("stand-in: sending 1 from j3"), standInLeft = true))
+    assertNull(visitRealProblem(listOf("stand-in", "asks"), realMade = false, standInLeft = false))
   }
 }

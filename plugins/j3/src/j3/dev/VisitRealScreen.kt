@@ -38,7 +38,8 @@ private fun marked(line: String): String? = MARK.matchEntire(line)?.let { it.gro
 internal fun readVisitScreen(text: String): VisitScreen {
   val lines = linesOf(text).takeLast(SCREEN_LINES)
   val at = lines.indexOfLast { marked(it) != null }
-  if (at < 0) return VisitScreen.Unknown
+  // Codex draws its box before it has the conversation: what is typed then can get lost.
+  if (at < 0 || lines.any { it.trim().startsWith("Resuming session") }) return VisitScreen.Unknown
   val here = marked(lines[at]).orEmpty()
   val isOption: (String) -> String? = when {
     NUMBERED.matches(lines[at]) -> { line -> NUMBERED.matchEntire(line)?.groupValues?.get(1)?.trim() }
@@ -50,7 +51,7 @@ internal fun readVisitScreen(text: String): VisitScreen {
   if (options.size < 2) return VisitScreen.Input(here)
   val asked = lines.subList((first - 12).coerceAtLeast(0), first).joinToString(" ")
   val target = when {
-    asked.contains("trust", ignoreCase = true) || options.any(TRUSTS::matches) -> options.indexOfFirst { it.startsWith("Yes") }
+    asked.contains("trust", ignoreCase = true) || options.any(TRUSTS::matches) -> options.indexOfFirst { it.startsWith("Yes") }.takeIf { it >= 0 } ?: options.indexOf("Trust and continue")
     asked.contains("update", ignoreCase = true) || options.any { it.startsWith("Update now") } -> options.indexOfFirst { it == "Skip" }
     else -> -1
   }
@@ -115,10 +116,11 @@ internal fun screenForLog(text: String): String = linesOf(text).takeLast(18).joi
 
 /**
  * The agents of a real run of `visit-real`, and the ways of the stand-in: it answers, it never answers in the terminal, it ends at once.
- * The last two leave a thread for `visit-real-finish`: the run stops after the answer in the terminal, or it leaves the program there, for an app that is stopped then.
+ * The last three leave a thread for `visit-real-finish`: the run stops after the answer in the terminal, or it leaves the program
+ * there, for an app that is stopped then, or it stops at the question about the folder, in a program that looks like Codex.
  */
 internal val VISIT_REAL_AGENTS = listOf("claude", "codex")
-internal val VISIT_CUT_WAYS = listOf("stops", "leaves")
+internal val VISIT_CUT_WAYS = listOf("stops", "leaves", "asks")
 internal val VISIT_STAND_IN_WAYS = listOf("answers", "silent", "ends") + VISIT_CUT_WAYS
 
 /** Those of the [names] of the app's environment that the shell of a running agent leaves there, sorted: the real program would take itself for a part of that one. */
@@ -145,20 +147,29 @@ internal fun visitRealProblem(words: List<String>, realMade: Boolean, standInLef
 /** What a run writes into its mark before it sends the message number [n]. */
 internal fun visitMark(who: String, n: Int): String = "$who: sending $n ${if (n == 2) "in the terminal" else "from j3"}"
 
+/** The whole mark of a run that sent [n] messages. */
+internal fun visitMarks(who: String, n: Int): List<String> = (1..n).map { visitMark(who, it) }
+
 /**
- * Why `visit-real-finish` with [words] does not run in this home; null when it does. It sends the third message of a run
- * that stopped after the second, so the mark must say that two were sent and no third: [real] is that of a real run,
+ * Why `visit-real-finish` with [words] does not run in this home; null when it does. It sends what is left of the three
+ * messages of a run, so the mark must say what was sent: two of the run of Claude Code, one of that of Codex, either in a rehearsal. [real] is that of a real run,
  * [rehearsed] that of a rehearsal, null for none. [standInLeft], [inherited]: as for [visitRealProblem].
  */
 internal fun visitFinishProblem(words: List<String>, real: List<String>?, rehearsed: List<String>?, standInLeft: Boolean, inherited: List<String> = emptyList()): String? {
-  val who = words.singleOrNull()?.takeIf { it == "claude" || it == "stand-in" } ?: return "say claude or stand-in"
-  val marks = if (who == "claude") real else rehearsed
+  val who = words.singleOrNull()?.takeIf { it in VISIT_REAL_AGENTS || it == "stand-in" } ?: return "say claude, codex or stand-in"
+  val isReal = who in VISIT_REAL_AGENTS
+  val marks = if (isReal) real else rehearsed
+  val sent = when (who) {
+    "claude" -> listOf(2)
+    "codex" -> listOf(1)
+    else -> listOf(1, 2)
+  }
   return when {
-    who == "claude" && standInLeft -> "a rehearsal was cut off in this home"
-    who == "claude" && inherited.isNotEmpty() -> "the app was started from the shell of an agent (${inherited.joinToString()}): start it from a clean one"
-    who == "stand-in" && real != null -> "a real run was made in this home"
-    who == "stand-in" && !standInLeft -> "no rehearsal was cut off in this home"
-    marks != listOf(visitMark(who, 1), visitMark(who, 2)) -> "the home does not say that exactly two messages were sent: ${marks ?: "nothing"}"
+    isReal && standInLeft -> "a rehearsal was cut off in this home"
+    isReal && inherited.isNotEmpty() -> "the app was started from the shell of an agent (${inherited.joinToString()}): start it from a clean one"
+    !isReal && real != null -> "a real run was made in this home"
+    !isReal && !standInLeft -> "no rehearsal was cut off in this home"
+    sent.none { marks == visitMarks(who, it) } -> "the home does not say that exactly ${sent.joinToString(" or ")} of the messages went: ${marks ?: "nothing"}"
     else -> null
   }
 }
