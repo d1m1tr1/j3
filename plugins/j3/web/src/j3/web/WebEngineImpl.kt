@@ -108,7 +108,7 @@ private fun prepareProfile(): Path {
   // On a Mac the launcher says where the engine lies; elsewhere it is in the folder of its plugin.
   val said = System.getProperty("jcef.native.bundle.path")
   val bundle = if (SystemInfoRt.isMac) Path.of(checkNotNull(said)).toRealPath() else bundled.resolve("jcef").also { check(said == null && Files.isDirectory(it, NOFOLLOW_LINKS)) }
-  check(bundled.startsWith(root.resolve("plugins")) && (bundle == bundled.resolve("jcef") || bundle == root))
+  check(!j3.ui.web.isBrowserLink(bundle) && bundled.startsWith(root.resolve("plugins")) && (bundle == bundled.resolve("jcef") || bundle == root))
   val system = PathManager.getSystemDir()
   val default = system.resolve("jcef_cache")
   val profile = Path.of(System.getProperty("ide.browser.jcef.cache.path", default.toString()))
@@ -120,13 +120,12 @@ private fun prepareProfile(): Path {
   val properties = PropertiesComponent.getInstance()
   val cleanup = properties.getValue("cef_cleanup_temporary_cache_folder")
   check(cleanup.isNullOrEmpty() || cleanup == temporary.toString())
-  // JBCefApp assumes a previous CEF 137 install when this key is absent. A fresh profile
-  // would therefore be redirected to a disposable directory for the entire first session.
-  val fresh = Files.notExists(profile, NOFOLLOW_LINKS) ||
-              Files.isDirectory(profile, NOFOLLOW_LINKS) && Files.newDirectoryStream(profile).use { !it.iterator().hasNext() }
+  // JBCefApp assumes a previous CEF 137 install when this key is absent, and would redirect the profile to a disposable
+  // directory for the entire session. It is absent for a new profile, and after a j3 that ended before it stored its settings.
+  // Every j3 with this browser had the engine 150: a profile without the key is of it too. Look here again with a new engine.
   val major = JCefAppConfig.getVersionDetails().cefVersion.major
   check(major == 150)
-  if (fresh) properties.setValue("cef_version_last_used", major, 137)
+  if (properties.getValue("cef_version_last_used") == null) properties.setValue("cef_version_last_used", major, 137)
   check(properties.getInt("cef_version_last_used", -1) == major)
   return profile
 }
