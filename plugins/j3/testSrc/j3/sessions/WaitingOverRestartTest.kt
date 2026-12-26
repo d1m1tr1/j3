@@ -223,6 +223,101 @@ class WaitingOverRestartTest {
     assertEquals("mine", Run(scope, id).started().box())
   }
 
+  /** Stops each write on another thread than this one until [goOn], and says in [stands] that one came. */
+  private class Late(session: ThreadSession) {
+    val goOn = java.util.concurrent.CountDownLatch(1)
+    @Volatile var stands = false
+    init {
+      val here = Thread.currentThread()
+      session.beforeWrite = {
+        if (Thread.currentThread() !== here) {
+          stands = true
+          goOn.await(10, java.util.concurrent.TimeUnit.SECONDS)
+        }
+      }
+    }
+  }
+
+  @Test
+  fun `a write that begins after the close leaves both files as the close wrote them`() = withThread { scope, id ->
+    val before = Run(scope, id).holding()
+    val late = Late(before.session)
+    before.session.submit(Message("mine"))
+    before.session.receiveFromThread(sender("a"), "words of a", onDropped = {})
+    until("a write stands") { late.stands }
+    before.session.close()
+    val kept = before.files().toList().map { Files.readString(it) }
+    late.goOn.countDown()
+    before.quit()
+    delay(300)
+    assertEquals(kept, before.files().toList().map { if (Files.exists(it)) Files.readString(it) else "gone" })
+    assertTrue("mine" in kept[0] && "words of a" in kept[1], "$kept")
+  }
+
+  @Test
+  fun `a message that was removed is not on disk after a close, also when its write had not begun`() = withThread { scope, id ->
+    val before = Run(scope, id).holding()
+    val mine = before.session.submit(Message("mine"))!!.message.id
+    val other = before.session.receiveFromThread(sender("a"), "words of a", onDropped = {})!!.id!!
+    until("both are kept") { before.files().let { Files.exists(it.first) && Files.exists(it.second) } }
+    delay(100)
+    val late = Late(before.session)
+    val removes = Thread { before.session.removeQueued(mine); before.session.removeQueued(other) }.also { it.start() }
+    until("the write stands") { late.stands }
+    before.session.close()
+    // j3 is gone in this moment.
+    assertFalse(Files.exists(before.files().first))
+    late.goOn.countDown()
+    until("it is over") { !removes.isAlive }
+  }
+
+  @Test
+  fun `a message that the agent got is not on disk after a close, also when its write had not begun`() = withThread { scope, id ->
+    val before = Run(scope, id).holding()
+    before.session.submit(Message("mine"))
+    until("it is kept") { Files.exists(before.files().first) }
+    delay(100)
+    val late = Late(before.session)
+    before.agent.go.complete(Unit)
+    until("the write stands") { late.stands }
+    before.session.close()
+    assertFalse(Files.exists(before.files().first))
+    late.goOn.countDown()
+  }
+
+  @Test
+  fun `a file that cannot be read at first is not written over, and its message comes back when it can`() = withThread { scope, id ->
+    val before = Run(scope, id).holding()
+    before.session.submit(Message("mine"))
+    before.quit()
+    val file = before.files().first
+    val rights = Files.getPosixFilePermissions(file)
+    Files.setPosixFilePermissions(file, emptySet())
+    HeldSteers.shared.expect(listOf(id))
+    val after = Run(scope, id).holding()
+    after.session.submit(Message("new"))
+    delay(300)
+    assertFalse(HeldSteers.shared.restore(after.store, id, Drafts(), ReviewComments(), ThreadQuotes(), after.session.heldOnDiskIds()))
+    Files.setPosixFilePermissions(file, rights)
+    assertTrue("mine" in Files.readString(file))
+    assertTrue(HeldSteers.shared.restore(after.store, id, Drafts(), ReviewComments(), ThreadQuotes(), after.session.heldOnDiskIds()))
+    assertEquals("mine", after.box())
+    // What could not be written then is written by the close.
+    after.session.close()
+    assertTrue("new" in Files.readString(file))
+  }
+
+  @Test
+  fun `a file with no list in it is put aside, and does not stop the writes`() = withThread { scope, id ->
+    val before = Run(scope, id).holding()
+    val file = before.files().first
+    Files.writeString(file, "no list")
+    HeldSteers.shared.expect(listOf(id))
+    before.session.submit(Message("new"))
+    until("it is kept") { Files.exists(file) && "new" in Files.readString(file) }
+    assertEquals("no list", Files.readString(file.resolveSibling("held-steer.json.unread")))
+  }
+
   @Test
   fun `a message that comes before the old ones were taken up does not push them off the disk`() = withThread { scope, id ->
     val before = Run(scope, id).holding()
