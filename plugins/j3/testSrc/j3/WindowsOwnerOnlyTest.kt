@@ -113,11 +113,17 @@ class WindowsOwnerOnlyTest {
     assertThrows<FileAlreadyExistsException> { makeForOwner(dir.resolve("file"), folder = false) }
   }
 
-  /** What Java reads of the list of [path]: one entry, the owner, with everything. */
-  private fun assertAlone(path: Path) {
+  private fun user(path: Path) = path.fileSystem.userPrincipalLookupService.lookupPrincipalByName(System.getProperty("user.name"))
+
+  /**
+   * What Java reads of the list of [path]: one entry, the user, with everything. The user owns what j3 [closed] itself;
+   * what an administrator makes in a closed folder belongs to the group of them, and its list is the same.
+   */
+  private fun assertAlone(path: Path, closed: Boolean = true) {
     val view = Files.getFileAttributeView(path, AclFileAttributeView::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
     val entry = view.acl.single()
-    assertEquals(view.owner, entry.principal())
+    assertEquals(user(path), entry.principal())
+    if (closed) assertEquals(user(path), view.owner)
     assertEquals(AclEntryPermission.entries.toSet(), entry.permissions())
   }
 
@@ -127,7 +133,7 @@ class WindowsOwnerOnlyTest {
     val run = dir.resolve("a run")
     makeForOwner(run, folder = true)
     assertAlone(run)
-    assertAlone(Files.writeString(run.resolve("made later"), "x"))
+    assertAlone(Files.writeString(run.resolve("made later"), "x"), closed = false)
     val file = dir.resolve("file")
     makeForOwner(file, folder = false)
     assertAlone(file)
@@ -167,6 +173,22 @@ class WindowsOwnerOnlyTest {
     assertThrows<IOException> { keepForOwner(file, OwnKind.FOLDER) }
     assertThrows<IOException> { keepForOwner(folder, OwnKind.FILE) }
     assertThrows<IOException> { keepForOwner(dir.resolve("none"), OwnKind.FILE) }
+  }
+
+  @Test
+  @EnabledOnOs(OS.WINDOWS)
+  fun `on Windows the user's own file is closed also where the list gives the user no right to change owners`(@TempDir dir: Path) {
+    val file = Files.writeString(dir.resolve("models.json"), "x")
+    val folder = Files.createDirectory(dir.resolve("run"))
+    for (path in listOf(file, folder)) {
+      val view = Files.getFileAttributeView(path, AclFileAttributeView::class.java)
+      view.owner = user(path)
+      // What a folder outside of the profile gives its users: "Modify".
+      view.acl = listOf(java.nio.file.attribute.AclEntry.newBuilder().setType(java.nio.file.attribute.AclEntryType.ALLOW).setPrincipal(user(path))
+        .setPermissions(AclEntryPermission.entries.toSet() - setOf(AclEntryPermission.WRITE_ACL, AclEntryPermission.WRITE_OWNER, AclEntryPermission.DELETE_CHILD)).build())
+      keepForOwner(path, if (path == file) OwnKind.FILE else OwnKind.FOLDER)
+      assertAlone(path)
+    }
   }
 
   @Test

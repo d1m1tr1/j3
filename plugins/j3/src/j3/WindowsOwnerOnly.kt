@@ -158,27 +158,42 @@ internal object WindowsOwnerDisk : OwnerDisk {
   }
 
   override fun close(path: Path, kind: OwnKind, rights: String): String = asked {
-    val handle = files.CreateFileW(WString(path.toAbsolutePath().toString()), READ_ATTRIBUTES or READ_RIGHTS or WRITE_RIGHTS or WRITE_OWNER, SHARE_ALL, null,
+    // The owner may always change the list, but the owner only where the list says so: that is asked for only where another one owns it.
+    withOpen(path, kind, 0) { handle ->
+      if (ownerIn(rightsOf(handle)) == ownerIn(inItsWords(rights))) closed(handle, rights, withOwner = false) else null
+    } ?: withOpen(path, kind, WRITE_OWNER) { handle -> closed(handle, rights, withOwner = true) }
+  }
+
+  private fun ownerIn(rights: String): String = rights.substringBefore("D:")
+
+  private fun <T> withOpen(path: Path, kind: OwnKind, more: Int, use: (Pointer) -> T): T {
+    val handle = files.CreateFileW(WString(path.toAbsolutePath().toString()), READ_ATTRIBUTES or READ_RIGHTS or WRITE_RIGHTS or more, SHARE_ALL, null,
                                    OPEN_EXISTING, OF_FOLDERS_TOO or NOT_THROUGH_A_LINK, null)
     if (isNone(handle)) failed("open")
     try {
       if (!isA(kind, handle!!)) throw IOException("not a plain ${kind.name.lowercase()}")
-      withDescriptor(rights) { descriptor ->
-        val owner = PointerByReference()
-        val dacl = PointerByReference()
-        if (security.GetSecurityDescriptorOwner(descriptor, owner, IntByReference()) == 0) failed("owner")
-        val present = IntByReference()
-        if (security.GetSecurityDescriptorDacl(descriptor, present, dacl, IntByReference()) == 0) failed("list")
-        // No list at all is everybody: never written.
-        if (present.value == 0 || dacl.value == null) throw IOException("no list of rights")
-        val answer = security.SetSecurityInfo(handle, FILE_OBJECT, OWNER or DACL or CLOSED_TO_ABOVE, owner.value, null, dacl.value, null)
-        if (answer != 0) throw IOException("rights could not be set ($answer)")
-      }
-      rightsOf(handle)
+      return use(handle)
     }
     finally {
       files.CloseHandle(handle!!)
     }
+  }
+
+  /** Gives what is open as [handle] the [rights], its owner too [withOwner], and says which it has then. */
+  private fun closed(handle: Pointer, rights: String, withOwner: Boolean): String {
+    withDescriptor(rights) { descriptor ->
+      val owner = PointerByReference()
+      val dacl = PointerByReference()
+      if (security.GetSecurityDescriptorOwner(descriptor, owner, IntByReference()) == 0) failed("owner")
+      val present = IntByReference()
+      if (security.GetSecurityDescriptorDacl(descriptor, present, dacl, IntByReference()) == 0) failed("list")
+      // No list at all is everybody: never written.
+      if (present.value == 0 || dacl.value == null) throw IOException("no list of rights")
+      val parts = DACL or CLOSED_TO_ABOVE or if (withOwner) OWNER else 0
+      val answer = security.SetSecurityInfo(handle, FILE_OBJECT, parts, owner.value.takeIf { withOwner }, null, dacl.value, null)
+      if (answer != 0) throw IOException("rights could not be set ($answer)")
+    }
+    return rightsOf(handle)
   }
 
   override fun inItsWords(rights: String): String = asked { withDescriptor(rights, ::textOf) }
