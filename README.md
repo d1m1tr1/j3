@@ -19,13 +19,15 @@ j3 does not replace your code editor: it is the place where you talk to the agen
 | System | File | State |
 |-|-|-|
 | macOS, Apple Silicon | [`j3-aarch64.dmg`](https://github.com/d1m1tr1/j3/releases/latest/download/j3-aarch64.dmg) | Signed and notarized |
-| Windows, x64 | [`j3.exe`](https://github.com/d1m1tr1/j3/releases/latest/download/j3.exe) (installer) or [`j3.win.zip`](https://github.com/d1m1tr1/j3/releases/latest/download/j3.win.zip) | Not signed, not tried yet |
-| Linux, x64 | [`j3.tar.gz`](https://github.com/d1m1tr1/j3/releases/latest/download/j3.tar.gz) | Not signed, not tried yet |
+| Windows, x64 | [`j3.exe`](https://github.com/d1m1tr1/j3/releases/latest/download/j3.exe) (installer) or [`j3.win.zip`](https://github.com/d1m1tr1/j3/releases/latest/download/j3.win.zip) | Not signed. Tried: the basics work, some parts do not yet |
+| Linux, x64 | [`j3.tar.gz`](https://github.com/d1m1tr1/j3/releases/latest/download/j3.tar.gz) | Not signed. Tried in part |
 
 - **macOS:** open the image and drag j3 to Applications. There is no build for Macs with an Intel chip.
-- **Windows and Linux:** the builds are made, but nobody has tried them on those systems yet. There is no built-in browser there. Windows may warn that the publisher is unknown. On Linux, unpack the archive and start `j3/bin/j3`. If you try one, please [open an issue](https://github.com/d1m1tr1/j3/issues) and say how it went.
+- **Windows:** Windows warns that the publisher is unknown. Threads, changes, commits, worktrees and the terminal work. Not yet: j3's own tools for agents, putting files back, live output of background commands, and search by symbol. The installer does not run on Windows on ARM.
+- **Linux:** unpack the archive and start `j3/bin/j3`. We tried j3 on Ubuntu in a build for ARM, and only the start of this x64 build.
+- **Windows and Linux:** there is no built-in browser there. If something does not work, please [open an issue](https://github.com/d1m1tr1/j3/issues).
 
-**Before your first thread:** you need at least one agent on your computer. j3 finds the ones you have and helps you install another. Codex also needs [Node.js](https://nodejs.org). Pull requests need the [GitHub CLI](https://cli.github.com), `gh`.
+**Before your first thread:** you need at least one agent on your computer. j3 finds the ones you have and helps you install another. Pull requests need the [GitHub CLI](https://cli.github.com), `gh`.
 
 ## What you can do
 
@@ -33,8 +35,8 @@ j3 does not replace your code editor: it is the place where you talk to the agen
 - **Decide what an agent may do.** Each thread has a mode, from Plan and Supervised, where you answer what the agent asks to edit or run, up to Full access. New threads start in Auto, where the agent itself decides what to ask about, or in Auto-accept edits if the agent has no Auto. You can change this in the settings.
 - **Review the changes and ship them.** See what a thread changed, file by file. Pick a reviewer for the thread, which can be another agent, and ask it for a review. j3 holds a review to reading: it compares the folder before and after, and tells you if something changed. Then commit, push and open a pull request from one window that shows each step before it runs.
 - **Change the agent in the middle of a thread.** j3 shows what stops and what the new agent gets. Nothing goes to it until your next message.
-- **Go back.** Cut a conversation back to an earlier message. In a thread with its own worktree, j3 can also put the files back as they were then.
-- **Read the code.** Browse the project, go to a declaration and find usages, without setting up a language server. This works for Go, PHP, TypeScript, JavaScript, Swift, Rust, CSS, Java, Kotlin and Python.
+- **Go back.** Cut a conversation back to an earlier message. In a thread with its own worktree, j3 can also put the files back as they were then (macOS and Linux).
+- **Read the code.** Browse the project, go to a declaration and find usages, without setting up a language server (macOS and Linux). This works for Go, PHP, TypeScript, JavaScript, Swift, Rust, CSS, Java, Kotlin and Python.
 - **Use a browser beside the conversation** (macOS). Open your local site or any page. The agent can read a page, click and type. In a page from a file of your computer it can only read. Take over stops its access to that tab.
 - **Let threads work together.** An agent can start another thread. j3 asks you first, unless you allow it for the project. If you turn it on for a project, threads can also read each other and send messages.
 - **Let an agent ask, wait and get a second opinion.** It can show you a page or a picture and ask up to four questions at once. It can wait for a GitHub run without using tokens, and ask the thread's reviewer for a second opinion. When a wait or an opinion has ended, it goes on by itself, at most three times until you act.
