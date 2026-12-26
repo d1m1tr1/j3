@@ -137,6 +137,8 @@ internal class J3WorkspaceOpener(private val scope: CoroutineScope) {
       catch (_: j3.threads.HomeInUseException) {
         return@launch
       }
+      // Before anything opens: the window that is replaced may have a thread in the terminal.
+      if (replacing != null && !kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.EDT) { replacing.isDisposed || j3.sessions.ThreadSessions.getInstance().mayClose(replacing) }) return@launch
       // Threads are watched from before the window opens: nothing that happens is lost to a late start. Off the UI
       // thread: the threads are read from the disk.
       // The window opens whether or not that worked.

@@ -2,7 +2,7 @@ package j3.talk
 
 import j3.projects.safeLine
 import j3.threads.TranscriptItem
-import j3.threads.said
+import j3.threads.saidKey
 import j3.threads.visibleItems
 import j3.ui.chat.startsTurn
 import j3.ui.chat.turnOf
@@ -21,10 +21,12 @@ private const val EXCERPT_CHARS = 360
 private fun messageText(item: TranscriptItem, includeReceived: Boolean): String? = when (item) {
   is TranscriptItem.UserMessage -> item.text
   is TranscriptItem.AgentMessage -> item.text
-  is TranscriptItem.Visit -> item.said
   is TranscriptItem.FromThread -> if (includeReceived && !item.j3) item.text else null
   else -> null
 }
+
+/** One text that a search looks at: an item, or one message of a stay in the terminal. */
+private class Searched(val item: TranscriptItem, val key: String, val text: String?)
 
 /** Search the visible conversation. A cursor must still name a message the caller can read. */
 internal fun searchHistory(
@@ -40,23 +42,28 @@ internal fun searchHistory(
   var cursor: String? = null
   var partial = false
   var more = false
-  for (item in visible.asReversed()) {
+  val searched = visible.flatMap { item ->
+    if (item is TranscriptItem.Visit) item.messages.mapIndexed { n, message -> Searched(item, saidKey(item, n), message.text) }
+    else listOf(Searched(item, item.key, messageText(item, includeReceived)))
+  }
+  for (one in searched.asReversed()) {
+    val item = one.item
     val number = turn
     if (startsTurn(item)) turn--
-    val text = messageText(item, includeReceived) ?: continue
-    if (item.key.length !in 1..KEY_CHARS) {
+    val text = one.text ?: continue
+    if (one.key.length !in 1..KEY_CHARS) {
       partial = true
       continue
     }
     if (seek) {
-      if (item.key == before) seek = false
+      if (one.key == before) seek = false
       continue
     }
     if (matches.size >= limit || scanned >= PAGE_MESSAGES || minOf(text.length, MESSAGE_CHARS) > remaining) {
       more = true
       break
     }
-    cursor = item.key
+    cursor = one.key
     scanned++
     if (text.length > MESSAGE_CHARS) {
       partial = true
@@ -75,7 +82,7 @@ internal fun searchHistory(
     val at = safe.indexOf(query, ignoreCase = true)
     if (at == -1) continue
     matches += buildJsonObject {
-      put("key", item.key)
+      put("key", one.key)
       put("turn", number)
       when (item) {
         is TranscriptItem.UserMessage -> put("role", "user")

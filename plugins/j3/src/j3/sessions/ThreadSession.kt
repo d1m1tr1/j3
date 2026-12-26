@@ -37,6 +37,7 @@ import j3.usage.after
 import j3.threads.ThreadStore
 import j3.threads.VisitMessage
 import j3.threads.away
+import j3.threads.planOfCodex
 import j3.threads.beginVisit
 import j3.threads.endVisit
 import j3.threads.undoVisit
@@ -5458,23 +5459,8 @@ class ThreadSession(
 
   /** Why the thread cannot go on in the agent's own terminal program now; null when it can. The program itself is not looked for. Not for the UI thread. */
   fun visitRefusal(): VisitRefusal? {
-    val thread = store.get(threadId) ?: return VisitRefusal.CLOSED
-    val session = thread.sessionId
-    return when {
-      thread.state == ThreadState.SETTLED || thread.archivedAt != null || synchronized(gate) { retired } -> VisitRefusal.CLOSED
-      thread.isReview -> VisitRefusal.REVIEW
-      !visits.goes(thread.agentId) -> VisitRefusal.AGENT
-      thread.away -> VisitRefusal.AWAY
-      thread.opening -> VisitRefusal.SWITCHING
-      else -> synchronized(transcriptOrder) { synchronized(gate) { heldByWork() } }
-      ?: when {
-        // Its agent gets the conversation as text with the next message: what it has now is not the thread's.
-        session == null || thread.handoffDue || !visits.canGo(thread.agentId, session) -> VisitRefusal.NO_SESSION
-        thread.agentId.startsWith("codex") && thread.permissionMode == PermissionMode.PLAN -> VisitRefusal.PLAN
-        !Files.isDirectory(Path.of(thread.workDir)) -> VisitRefusal.FOLDER
-        else -> null
-      }
-    }
+    val thread = store.get(threadId)?.takeUnless { synchronized(gate) { retired } } ?: return VisitRefusal.CLOSED
+    return visitRefusal(thread, visits) { synchronized(transcriptOrder) { synchronized(gate) { heldByWork() } } }
   }
 
   /** What of the session itself keeps the thread here. Call under [transcriptOrder] and [gate]. */
@@ -5560,10 +5546,13 @@ class ThreadSession(
     var ended: kotlinx.coroutines.Deferred<Int?>? = null
     try {
       // On the disk before the program can write: j3 may not live to see its end.
-      if (!store.beginVisit(threadId, visit)) return HandOver.NotStarted(null)
+      if (!store.beginVisit(threadId, visit)) {
+        // The box was open while this was prepared: the user may have picked Plan.
+        return if (store.get(threadId)?.planOfCodex == true) HandOver.Refused(VisitRefusal.PLAN) else HandOver.NotStarted(null)
+      }
       if (over()) return HandOver.Ended
       val started = start(visit, folder)
-      ended = started.ended ?: return HandOver.NotStarted(started.problem)
+      ended = started.ended ?: return if (run.endAsked) HandOver.Ended else HandOver.NotStarted(started.problem)
     }
     catch (e: Exception) {
       rethrowControlFlowException(e)

@@ -187,6 +187,13 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     switch = { j3.settings.J3SettingsService.getInstance().let { it.isLoaded && it.values.value.suggestNextMessage } },
   )
 
+  /** Asks before j3 or a window closes in which a thread goes on in the terminal. */
+  internal val visitExit = VisitExit({ store.list().mapNotNullTo(HashSet()) { it.visit?.takeIf { v -> v.state == j3.threads.VisitState.IN_TERMINAL }?.id } })
+
+  private val windowsAsk = object : com.intellij.openapi.project.VetoableProjectManagerListener {
+    override fun canClose(project: com.intellij.openapi.project.Project): Boolean = mayClose(project)
+  }
+
   private val sessions = SessionRegistry { id ->
     opened += id
     val thread = store.get(id) ?: error("Thread $id does not exist.")
@@ -229,9 +236,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     com.intellij.openapi.application.ApplicationManager.getApplication().addApplicationListener(
       QueueExit(count = { sessions.all().sumOf { it.queued.value.size } }), this,
     )
-    com.intellij.openapi.application.ApplicationManager.getApplication().addApplicationListener(
-      VisitExit(count = { store.list().count { it.visit?.state == j3.threads.VisitState.IN_TERMINAL } }), this,
-    )
+    com.intellij.openapi.application.ApplicationManager.getApplication().addApplicationListener(visitExit, this)
+    com.intellij.openapi.project.ProjectManager.getInstance().addProjectManagerListener(windowsAsk)
     // Below [sessions]: the notes that a quit or a crash lost are given once, off the UI thread.
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
       try {
@@ -307,6 +313,17 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
   /** The thread was settled: the queue of its session, when it has one, keeps nothing that ended with that. */
   internal fun settled(threadId: String) { sessions.existing(threadId)?.dropOwnThatEnded() }
 
+  /** Why the thread [threadId] cannot go on in the terminal now; null when it can. For a menu: no session is made for it, and what only a session knows is asked again at the start. Not for the UI thread. */
+  internal fun visitRefusal(threadId: String): VisitRefusal? {
+    val thread = store.get(threadId)?.takeUnless { sessions.isDeleting(threadId) } ?: return VisitRefusal.CLOSED
+    val session = sessions.existing(threadId) ?: return visitRefusal(thread, VisitLink.shared)
+    return session.visitRefusal()
+  }
+
+  /** Whether the window of [project] may close: the user is asked while a thread is in a terminal there. On the UI thread. */
+  internal fun mayClose(project: com.intellij.openapi.project.Project): Boolean =
+    visitExit.mayClose(project.getServiceIfCreated(j3.ui.panel.ThreadTerminals::class.java)?.visitsHere().orEmpty())
+
   private fun canStopTurn(id: String): Boolean = !sessions.isDeleting(id) && sessions.existing(id)?.canStopRunningTurn == true
 
   private suspend fun approveNotes(id: String, prompt: Long, section: String, text: String, append: Boolean): Boolean =
@@ -377,6 +394,7 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
 
   /** The app is closing: stop every agent process and make sure nothing that was shown is missing from disk. */
   override fun dispose() {
+    com.intellij.openapi.project.ProjectManager.getInstance().removeProjectManagerListener(windowsAsk)
     closeAll()
     // The processes of the agents must not outlive the app. The wait is bounded by the time a stop takes at most.
     awaitEnded(j3.agents.acp.STOP_LIMIT_MS)

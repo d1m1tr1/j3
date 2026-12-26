@@ -29,12 +29,13 @@ data class VisitEntry(val why: String?)
 
 /**
  * The entry for a thread that [refused] says cannot go now, whose agent is [agentName]; null where nothing the user does in the
- * thread makes it go: no agent whose program j3 knows, a program that is not [installed], a folder that is gone.
+ * thread makes it go: no agent whose program j3 knows, a program that is not [installed], a folder that is gone, a
+ * return that failed, which has its own line over the box.
  */
 internal fun visitEntry(refused: VisitRefusal?, agentName: String, installed: Boolean = true): VisitEntry? = when {
   !installed -> null
   refused == null -> VisitEntry(null)
-  refused == VisitRefusal.AGENT || refused == VisitRefusal.FOLDER || refused == VisitRefusal.CLOSED -> null
+  refused == VisitRefusal.AGENT || refused == VisitRefusal.FOLDER || refused == VisitRefusal.NOT_BACK || refused == VisitRefusal.CLOSED -> null
   else -> VisitEntry(refusalWords(refused, agentName))
 }
 
@@ -50,7 +51,7 @@ internal fun refusalWords(refused: VisitRefusal, agentName: String): String = wh
   VisitRefusal.FOLDER -> visitWord("menu.folder")
   VisitRefusal.REVIEW -> visitWord("menu.review")
   VisitRefusal.NO_SESSION -> visitWord("menu.none")
-  VisitRefusal.AGENT, VisitRefusal.CLOSED -> visitWord("menu.closed")
+  VisitRefusal.AGENT, VisitRefusal.NOT_BACK, VisitRefusal.CLOSED -> visitWord("menu.closed")
 }
 
 /** What the user can press in the line over the box about a stay in the terminal. */

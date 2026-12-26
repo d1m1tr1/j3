@@ -325,9 +325,10 @@ fun newTerminals(front: TerminalFront?, filter: String?, projects: List<String>,
  * The terminal whose tab is brought to the front after the tabs were made to fit the [listed] terminals; null to
  * leave the tab that is in front. [wanted] is the terminal that the owner in front shows, and [selected] the
  * terminal of the tab in front. With [all], the switch All threads, a tab the user chose stays in front for as
- * long as it is listed: it may be the terminal of another owner.
+ * long as it is listed: it may be the terminal of another owner. The one the user [asked] for by itself comes before both.
  */
-fun terminalToFront(all: Boolean, selected: Int?, wanted: Int?, listed: List<Int>): Int? = when {
+fun terminalToFront(all: Boolean, selected: Int?, wanted: Int?, listed: List<Int>, asked: Int? = null): Int? = when {
+  asked != null && asked in listed -> asked.takeIf { it != selected }
   wanted == null || wanted !in listed || selected == wanted -> null
   all && selected != null && selected in listed -> null
   else -> wanted

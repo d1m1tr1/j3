@@ -420,7 +420,18 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
 
   /** Shows the terminal of the agent's own program of [threadId], when it is still there. */
   fun showOwnProgram(threadId: String) {
-    scope.launch(Dispatchers.EDT) { ownPrograms[threadId]?.let { book.select(threadId, it) } }
+    scope.launch(Dispatchers.EDT) { ownPrograms[threadId]?.let { book.ask(threadId, it) } }
+  }
+
+  /** The terminal that was asked for by itself, once ([TerminalBook.takeAsked]). On the UI thread. */
+  internal fun takeAsked(listed: List<Int>): Int? = book.takeAsked(listed)
+
+  /** Whether the agent's own program of [threadId] has its terminal here. On the UI thread. */
+  internal fun hasOwnProgram(threadId: String): Boolean = ownPrograms[threadId]?.let { id -> book.of(threadId).any { it.id == id } } == true
+
+  /** The stays in the terminal whose program runs here, by their ids. On the UI thread. */
+  internal fun visitsHere(): Set<String> = ownPrograms.filterValues { commandFolders.containsKey(it) }.keys.mapNotNullTo(HashSet()) { id ->
+    sessions.store.get(id)?.visit?.takeIf { it.state == j3.threads.VisitState.IN_TERMINAL }?.id
   }
 
   /** Says for [owner] why a command was not run, where the Terminal window says why a terminal did not start. */

@@ -266,9 +266,9 @@ private fun blankAtStart(text: String): Boolean {
  * ends in blank messages is read only until 2,000,000 blanks were passed over, so the time is bounded whatever the
  * thread holds.
  */
-fun readThread(given: List<TranscriptItem>, last: Int = 5, maxChars: Int = 8_000): String {
+fun readThread(given: List<TranscriptItem>, last: Int = 5, maxChars: Int = 8_000, mask: (String) -> String = { it }): String {
   // A list that is walked to reach an item is copied once.
-  val shown = j3.threads.withTerminalMessages(j3.threads.visibleItems(given))
+  val shown = j3.threads.withTerminalMessages(j3.threads.visibleItems(given), mask)
   val items = if (shown is RandomAccess) shown else ArrayList(shown)
   val count = last.coerceIn(1, READ_LAST_MAX)
   var room = maxOf(maxChars, READ_MIN)

@@ -249,7 +249,7 @@ internal class TerminalWindow(
         for (id in order) byId[id]?.let { manager.addContent(it) }
         byId[standing]?.let { manager.setSelectedContent(it) }
       }
-      val toFront = terminalToFront(allThreads.value, chosen, shown?.id, order)
+      val toFront = terminalToFront(allThreads.value, chosen, shown?.id, order, terminals.takeAsked(order))
       tabs().firstOrNull { toFront != null && it.getUserData(TERMINAL_ID) == toFront }?.let { manager.setSelectedContent(it) }
     }
     finally {

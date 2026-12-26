@@ -289,4 +289,20 @@ class ThreadTerminalsTest {
     // The shell is started at once, in the moment after the look, and not when its tab is first drawn.
     org.junit.jupiter.api.Assertions.assertFalse(SHELL_START_WAITS_FOR_TAB)
   }
+
+  @Test
+  fun `a terminal that is asked for is said again until the window shows it`() {
+    val book = TerminalBook<String>({ it }, {})
+    val first = book.open("a", "/x", "one")
+    val second = book.open("a", "/x", "two")
+    val before = book.revision.value
+    // It is the picked one already, and is asked for all the same.
+    book.ask("a", second.id)
+    assertEquals(before + 1, book.revision.value)
+    assertEquals(null, book.takeAsked(listOf(first.id)))
+    assertEquals(second.id, book.takeAsked(listOf(first.id, second.id)))
+    assertEquals(null, book.takeAsked(listOf(first.id, second.id)))
+    book.ask("b", first.id)
+    assertEquals(null, book.takeAsked(listOf(first.id, second.id)))
+  }
 }

@@ -596,4 +596,24 @@ class ThreadVisitTest {
     val sent = run.sent().last()
     assertTrue("Fix the tax line too." in sent && "The tax line is fixed." in sent, sent)
   }
+
+  @Test
+  fun `Codex that gets to Plan while the terminal is prepared does not go`() = visitTest { run ->
+    run.store.update(run.id) { it.copy(agentId = "codex-test") }
+    val session = ThreadSession(run.id, run.store, run.agents.codex, run.scope, currentAgent = run.agents::byId, claudeConfig = { Path.of("/nonexistent-j3-test-config") }, visits = run.link)
+    run.link.before = { run.store.update(run.id) { it.copy(permissionMode = j3.permissions.PermissionMode.PLAN) }; null }
+    var started = false
+    assertEquals(HandOver.Refused(VisitRefusal.PLAN), session.handOver { _, _ -> started = true; VisitStart(run.program) })
+    assertFalse(started)
+    assertNull(run.thread.visit)
+  }
+
+  @Test
+  fun `End and return before the terminal is there takes the hand over back, with no complaint`() = visitTest { run ->
+    val result = run.go { assertFalse(run.link.endAsked(run.id)); run.link.askEnd(run.id); assertTrue(run.link.endAsked(run.id)); VisitStart(null) }
+    assertEquals(HandOver.Ended, result)
+    assertNull(run.thread.visit)
+    assertNull(run.session.visitProblem.value)
+    assertFalse(run.link.endAsked(run.id))
+  }
 }

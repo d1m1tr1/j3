@@ -78,19 +78,69 @@ class VisitReadersTest {
   }
 
   @Test
-  fun `closing j3 asks while a thread is in the terminal`() {
+  fun `closing j3 or a window asks while a thread is in the terminal, and once`() {
     val asked = ArrayList<VisitQuestion>()
-    var count = 0
+    var there = emptySet<String>()
     var answer = 0
-    val exit = VisitExit({ count }) { asked += it; answer }
-    assertTrue(exit.canExitApplication() && exit.canRestartApplication())
+    var now = 0L
+    val exit = VisitExit({ there }, now = { now }) { asked += it; answer }
+    assertTrue(exit.canExitApplication() && exit.canRestartApplication() && exit.mayClose(emptySet()))
     assertEquals(0, asked.size)
-    count = 1
+    there = setOf("v1")
     assertEquals(false, exit.canExitApplication())
     assertEquals(VisitQuestion("Quit j3 with a thread in the terminal?", "Its terminal ends with j3. The conversation is kept, and the thread is back when j3 starts again.", "Keep j3 Open", "Quit"), asked.last())
-    count = 2
+    assertEquals(false, exit.mayClose(there))
+    assertEquals(VisitQuestion("Close this window with a thread in the terminal?", "Its terminal ends with the window. The conversation is kept, and the thread comes back.", "Keep It Open", "Close"), asked.last())
+    there = setOf("v1", "v2")
     answer = 1
     assertTrue(exit.canRestartApplication())
     assertEquals(VisitQuestion("Restart j3 with 2 threads in the terminal?", "Their terminals end with j3. The conversations are kept, and the threads are back when j3 starts again.", "Keep j3 Open", "Restart"), asked.last())
+    // The windows close with j3: the user has said it already. Not for a stay that began since, and not later.
+    val before = asked.size
+    assertTrue(exit.mayClose(setOf("v2")))
+    assertEquals(before, asked.size)
+    answer = 0
+    assertEquals(false, exit.mayClose(setOf("v3")))
+    now += 60_001
+    assertEquals(false, exit.mayClose(setOf("v2")))
+  }
+
+  @Test
+  fun `a long stay is found by its last words, and each message on its own`() {
+    val long = listOf(TranscriptItem.UserMessage("t1-u", "Hello"), TranscriptItem.Visit("visit-v1", "claude", 1, 2, messages = List(4) { VisitMessage(it % 2 == 0, "part $it " + "x".repeat(20_000)) } + VisitMessage(false, "the last words")))
+    val found = searchHistory("t", long, "last words", 10, null)!!
+    assertTrue("visit-v1-4" in found.toString() && "terminal" in found.toString() && "\"partial\":false" in found.toString(), "$found")
+    // The next page goes on inside the stay.
+    val next = searchHistory("t", long, "part", 1, "visit-v1-3")!!
+    assertTrue("visit-v1-2" in next.toString() && "\"turn\":1" in next.toString(), "$next")
+    val index = MessageIndex(maxThreadBytes = 2 * 30_000)
+    index.put("t", "Title", long)
+    assertEquals(listOf("visit-v1"), index.search("the last words").map { it.itemKey })
+  }
+
+  @Test
+  fun `another thread reads no secret of j3 that was said there`() {
+    val told = listOf(TranscriptItem.Visit("visit-v1", "claude", 1, 2, messages = listOf(VisitMessage(true, "It has J3_TALK_SECRET=abcdefghijklmnopqrstuvwxyz012345 in it"))))
+    val read = readThread(told, mask = handoffMask(emptyList()))
+    assertTrue("abcdefghijklmnop" !in read && "It has" in read, read)
+  }
+
+  @Test
+  fun `why a thread cannot go is known without its session`() = withTempHome {
+    val store = ThreadStore()
+    val id = store.create(j3.J3Paths.home().toString(), "claude", null, "New thread").id
+    val session = "01a2b03a-bb27-7c01-8914-1757300e5296"
+    fun why(change: (j3.threads.J3Thread) -> j3.threads.J3Thread) = visitRefusal(change(store.get(id)!!.copy(sessionId = session)), VisitLink.shared)
+    assertNull(why { it })
+    assertEquals(VisitRefusal.NO_SESSION, why { it.copy(sessionId = null) })
+    assertEquals(VisitRefusal.WORKING, why { it.copy(state = ThreadState.WORKING) })
+    assertEquals(VisitRefusal.QUESTION, why { it.copy(state = ThreadState.WAITING) })
+    assertEquals(VisitRefusal.BACKGROUND, why { it.copy(live = it.live.copy(commands = 1)) })
+    assertEquals(VisitRefusal.CLOSED, why { it.copy(state = ThreadState.SETTLED) })
+    fun away(state: VisitState) = why { it.copy(visit = TerminalVisit("v1", "claude", session, state = state)) }
+    assertEquals(VisitRefusal.AWAY, away(VisitState.IN_TERMINAL))
+    // Its program has ended: the menu does not say that it goes on there.
+    assertEquals(VisitRefusal.NOT_BACK, away(VisitState.CANNOT_RETURN))
+    assertNull(j3.ui.chat.visitEntry(VisitRefusal.NOT_BACK, "Claude Code"))
   }
 }

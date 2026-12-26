@@ -6,10 +6,16 @@ import j3.agents.acp.SessionRead
 import j3.agents.acp.SessionReader
 import j3.agents.goesOnInTerminal
 import j3.agents.resumeWords
+import j3.threads.J3Thread
 import j3.threads.TerminalVisit
+import j3.threads.ThreadState
+import j3.threads.VisitState
+import j3.threads.away
+import j3.threads.planOfCodex
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.sync.Mutex
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 
@@ -45,6 +51,9 @@ enum class VisitRefusal {
   /** It is in a terminal already, or on its way there or back. */
   AWAY,
 
+  /** Its last stay in the terminal is over, and its conversation did not open again. */
+  NOT_BACK,
+
   /** Its folder is gone. */
   FOLDER,
 
@@ -77,9 +86,16 @@ open class VisitLink internal constructor() {
   internal class Run(val visitId: String, val before: TerminalVisit?) {
     /** The exit code of the program, or null when none ever ran. */
     val ended = CompletableDeferred<Int?>()
+
+    @Volatile var endAsked = false
   }
 
   internal val runs = ConcurrentHashMap<String, Run>()
+
+  /** The user ends the stay of [threadId]. Its terminal may not be there yet: whoever starts it asks [endAsked]. */
+  internal fun askEnd(threadId: String) { runs[threadId]?.endAsked = true }
+
+  internal fun endAsked(threadId: String): Boolean = runs[threadId]?.endAsked == true
 
   /** One return at a time for each thread, whichever of its sessions does it. */
   internal val returning = ConcurrentHashMap<String, Mutex>()
@@ -104,3 +120,33 @@ open class VisitLink internal constructor() {
 
 /** The key of the line that the [visit] leaves in its thread. */
 internal fun visitKey(visit: TerminalVisit): String = "visit-${visit.id}"
+
+/**
+ * Why [thread] cannot go on in the agent's own terminal program now, by its record; null when it can. [work] is what of
+ * its session keeps it: without one, what the record says of its agent. The program itself is not looked for. Not for the UI thread.
+ */
+internal fun visitRefusal(thread: J3Thread, visits: VisitLink, work: () -> VisitRefusal? = { workOf(thread) }): VisitRefusal? {
+  val session = thread.sessionId
+  return when {
+    thread.state == ThreadState.SETTLED || thread.archivedAt != null -> VisitRefusal.CLOSED
+    thread.isReview -> VisitRefusal.REVIEW
+    !visits.goes(thread.agentId) -> VisitRefusal.AGENT
+    thread.visit?.state == VisitState.CANNOT_RETURN -> VisitRefusal.NOT_BACK
+    thread.away -> VisitRefusal.AWAY
+    thread.opening -> VisitRefusal.SWITCHING
+    else -> work() ?: when {
+      // Its agent gets the conversation as text with the next message: what it has now is not the thread's.
+      session == null || thread.handoffDue || !visits.canGo(thread.agentId, session) -> VisitRefusal.NO_SESSION
+      thread.planOfCodex -> VisitRefusal.PLAN
+      !Files.isDirectory(Path.of(thread.workDir)) -> VisitRefusal.FOLDER
+      else -> null
+    }
+  }
+}
+
+private fun workOf(thread: J3Thread): VisitRefusal? = when {
+  thread.state == ThreadState.WAITING -> VisitRefusal.QUESTION
+  thread.state == ThreadState.WORKING -> VisitRefusal.WORKING
+  thread.liveWork > 0 -> VisitRefusal.BACKGROUND
+  else -> null
+}

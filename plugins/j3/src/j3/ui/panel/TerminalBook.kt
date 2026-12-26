@@ -60,6 +60,19 @@ class TerminalBook<W>(private val start: (workDir: String) -> W, private val end
     _revision.value++
   }
 
+  private var asked: Int? = null
+
+  /** Shows the terminal [id] of [threadId], and brings its tab to the front also where the window lists those of every thread. */
+  fun ask(threadId: String, id: Int) {
+    if (terminals[threadId]?.any { it.id == id } != true) return
+    picked[threadId] = id
+    asked = id
+    _revision.value++
+  }
+
+  /** The terminal that [ask] named last, once, when it is among the [listed]; null before that: the window may follow a moment later. */
+  fun takeAsked(listed: List<Int>): Int? = asked?.takeIf { it in listed }?.also { asked = null }
+
   /** Ends the terminal [id] of [threadId]. The terminal beside it is shown in its place. */
   fun close(threadId: String, id: Int) {
     val mine = terminals[threadId] ?: return

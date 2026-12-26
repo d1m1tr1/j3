@@ -200,7 +200,8 @@ private suspend fun window(project: Project, repository: String, theme: String, 
     delay(3_000)
     frame()
     val tabs = withContext(Dispatchers.EDT) { terminals.of(id).map { it.name } }
-    return "window: $result tabs=$tabs state=${sessions.store.get(id)?.visit?.state}"
+    val here = withContext(Dispatchers.EDT) { terminals.visitsHere() == setOfNotNull(sessions.store.get(id)?.visit?.id) }
+    return "window: $result tabs=$tabs endsWithWindow=$here state=${sessions.store.get(id)?.visit?.state}"
   }
   finally {
     // The thread goes while it is away: so it never starts the agent.

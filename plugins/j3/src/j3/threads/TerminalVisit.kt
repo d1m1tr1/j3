@@ -50,22 +50,29 @@ data class TerminalVisit(
   val elsewhere: Boolean = false,
 )
 
+/** Whether the thread is of Codex and in Plan: the program would not start in it. */
+internal val J3Thread.planOfCodex: Boolean get() = agentId.startsWith("codex") && permissionMode == j3.permissions.PermissionMode.PLAN
+
 /** Whether the thread is in a terminal, or on its way back: no agent of j3's gets anything. */
 val J3Thread.away: Boolean get() = visit?.state?.holds == true
 
 /** What was said in the terminal, as one text to search in: a match is at the line of the stay. Null when nothing was read back. */
 val TranscriptItem.Visit.said: String? get() = messages.joinToString("\n\n") { it.text }.ifEmpty { null }
 
+/** The key of the message number [n] of the stay [visit], for whoever reads its messages one by one. */
+internal fun saidKey(visit: TranscriptItem.Visit, n: Int): String = "${visit.key}-$n"
+
 /**
  * [items] for whoever reads the conversation as a whole: what was said in the terminal stands as messages of the user
- * and of the agent, in place of the line of the stay. The very list when there is no such line.
+ * and of the agent, in place of the line of the stay, each through [mask] as a whole. The very list when there is no such line.
  */
-fun withTerminalMessages(items: List<TranscriptItem>): List<TranscriptItem> {
+fun withTerminalMessages(items: List<TranscriptItem>, mask: (String) -> String = { it }): List<TranscriptItem> {
   if (items.none { it is TranscriptItem.Visit }) return items
   return items.flatMap { item ->
     if (item !is TranscriptItem.Visit) listOf(item)
     else item.messages.mapIndexed { n, message ->
-      if (message.user) TranscriptItem.UserMessage("${item.key}-$n", message.text) else TranscriptItem.AgentMessage("${item.key}-$n", message.text)
+      val key = saidKey(item, n)
+      if (message.user) TranscriptItem.UserMessage(key, mask(message.text)) else TranscriptItem.AgentMessage(key, mask(message.text))
     }
   }
 }
@@ -73,11 +80,11 @@ fun withTerminalMessages(items: List<TranscriptItem>): List<TranscriptItem> {
 /**
  * Notes that the thread [threadId] goes on in a terminal. True only when it is on the disk: the program is started
  * after that. False, and nothing is noted, when the thread is gone, has a visit already, or talks to another session
- * by now, and when the disk refuses.
+ * by now, when Codex is in Plan, which its program does not keep, and when the disk refuses.
  */
 fun ThreadStore.beginVisit(threadId: String, visit: TerminalVisit): Boolean =
   changeVisit(threadId, flushed = true) { thread ->
-    if (thread.away || thread.agentId != visit.agentId || thread.sessionId != visit.sessionId) null
+    if (thread.away || thread.agentId != visit.agentId || thread.sessionId != visit.sessionId || thread.planOfCodex) null
     else thread.copy(visit = visit.copy(state = VisitState.IN_TERMINAL, endedAt = null, elsewhere = false))
   }
 

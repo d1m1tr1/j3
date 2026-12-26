@@ -457,7 +457,7 @@ class TalkService(
   private fun levelOf(project: String): Level = if (j3.projects.hiddenByRemoval(project, removed())) Level.OFF else levels(project)
 
   override fun read(of: ThreadFacts, last: Int): String =
-    if (j3.projects.hiddenByRemoval(of.project, removedNow())) GONE_FROM_J3 else readThread(store.transcript(of.id), last)
+    if (j3.projects.hiddenByRemoval(of.project, removedNow())) GONE_FROM_J3 else readThread(store.transcript(of.id), last, mask = j3.sessions.handoffMask(secretsOf(of.id)))
 
   /** Whether [project] lets its threads start threads now: never while [starting] is false. */
   private fun startsOn(project: String): Boolean =

@@ -271,6 +271,10 @@ class WindowLayoutTest {
     assertNull(terminalToFront(all = false, selected = 2, wanted = 2, listed = listOf(1, 2)))
     // Every thread's terminals: the user stands on the terminal of another owner, and stays there.
     assertNull(terminalToFront(all = true, selected = 7, wanted = 2, listed = listOf(1, 2, 7)))
+    // The user asked for this one by its name.
+    assertEquals(2, terminalToFront(all = true, selected = 7, wanted = 1, listed = listOf(1, 2, 7), asked = 2))
+    assertNull(terminalToFront(all = true, selected = 2, wanted = 1, listed = listOf(1, 2, 7), asked = 2))
+    assertEquals(1, terminalToFront(all = false, selected = 7, wanted = 1, listed = listOf(1), asked = 2))
     // The tab the user stood on is gone, or none was in front: the terminal of the thread in front comes.
     assertEquals(2, terminalToFront(all = true, selected = 9, wanted = 2, listed = listOf(1, 2, 7)))
     assertEquals(2, terminalToFront(all = true, selected = null, wanted = 2, listed = listOf(1, 2, 7)))

@@ -1,7 +1,7 @@
 package j3.palette
 
 import j3.threads.TranscriptItem
-import j3.threads.said
+import j3.threads.saidKey
 import kotlinx.coroutines.flow.update
 
 /**
@@ -15,7 +15,8 @@ class MessageIndex(private val maxThreads: Int = 500, maxBytes: Int = MAX_BYTES,
   private val maxChars = maxBytes / BYTES_PER_CHAR
   private val maxThreadChars = maxThreadBytes / BYTES_PER_CHAR
 
-  private class Message(val key: String, val text: String)
+  /** [id] is the item's key, and that of the one message for a stay in the terminal; [key] is what a click goes to. */
+  private class Message(val id: String, val key: String, val text: String)
 
   private class Entry(val title: String, val messages: List<Message>, val updatedAt: Long) {
     val chars: Int = messages.sumOf { it.text.length }
@@ -43,22 +44,24 @@ class MessageIndex(private val maxThreads: Int = 500, maxBytes: Int = MAX_BYTES,
    */
   fun put(threadId: String, title: String, items: List<TranscriptItem>, updatedAt: Long = Long.MAX_VALUE) {
     val before = synchronized(this) { threads[threadId] }
-    val known = before?.messages?.associateBy { it.key }.orEmpty()
+    val known = before?.messages?.associateBy { it.id }.orEmpty()
     // Newest first, until the thread's share is used up. A newest message that is over it by itself is cut.
     val kept = ArrayList<Message>()
     var left = maxThreadChars
-    for (item in items.asReversed()) {
-      val whole = when (item) {
-        is TranscriptItem.UserMessage -> item.text
-        is TranscriptItem.AgentMessage -> item.text
-        is TranscriptItem.Visit -> item.said ?: continue
-        else -> continue
+    val said = sequence {
+      for (item in items.asReversed()) when (item) {
+        is TranscriptItem.UserMessage -> yield(Triple(item.key, item.key, item.text))
+        is TranscriptItem.AgentMessage -> yield(Triple(item.key, item.key, item.text))
+        is TranscriptItem.Visit -> for (n in item.messages.indices.reversed()) yield(Triple(saidKey(item, n), item.key, item.messages[n].text))
+        else -> {}
       }
+    }
+    for ((id, key, whole) in said) {
       if (whole.length > left && kept.isNotEmpty()) break
       // A message that did not change stays the object it was: a thread is put again for every change to it.
-      val same = known[item.key]?.takeIf { it.text.length == minOf(whole.length, left) && whole.startsWith(it.text) }
+      val same = known[id]?.takeIf { it.text.length == minOf(whole.length, left) && whole.startsWith(it.text) }
       // A copy, so that the cut text does not hold on to the whole one.
-      val message = same ?: Message(item.key, if (whole.length > left) String(whole.toCharArray(0, left)) else whole)
+      val message = same ?: Message(id, key, if (whole.length > left) String(whole.toCharArray(0, left)) else whole)
       kept += message
       left -= message.text.length
       if (left <= 0) break
@@ -98,6 +101,8 @@ class MessageIndex(private val maxThreads: Int = 500, maxBytes: Int = MAX_BYTES,
         if (!goOn()) return found
         val at = message.text.indexOf(wanted, ignoreCase = true)
         if (at < 0) continue
+        // The messages of one stay in the terminal are at one line: its newest match stands for it.
+        if (found.lastOrNull()?.let { it.threadId == threadId && it.itemKey == message.key } == true) continue
         found += PaletteItem.MessageItem(threadId, message.key, snippet(message.text, at), entry.title)
         if (found.size >= limit) return found
       }
