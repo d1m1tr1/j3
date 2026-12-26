@@ -288,7 +288,10 @@ class AgentInstaller(
         val at = inside(target, entry.name) ?: throw unsafe(pkg)
         when (entry.kind) {
           TarKind.FOLDER -> if (at != target) placed(target, at, pkg)?.let { Files.createDirectories(it) }
-          TarKind.OTHER -> if (!entry.link || entry.name !in pkg.links) throw unsafe(pkg)
+          TarKind.OTHER -> if (!entry.link || entry.name !in pkg.links) {
+            LOG.warn("j3: an archive has an entry that is no file, folder or known link: ${pkg.name} ${pkg.version}")
+            throw unsafe(pkg)
+          }
           TarKind.FILE -> {
             if (at == target) throw unsafe(pkg)
             val out = placed(target, at, pkg) ?: continue

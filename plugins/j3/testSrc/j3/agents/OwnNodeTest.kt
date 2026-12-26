@@ -104,6 +104,32 @@ class OwnNodeTest {
     }
   }
 
+  /** A long name as GNU tar writes it, and as the Linux builds have it: an entry of its own before the file, whose own name is cut. */
+  private fun longNamed(name: String, content: String): Array<ByteArray> =
+    arrayOf(tarEntry("././@LongLink", "$name\u0000", type = 'L'), tarEntry(name.take(100), content))
+
+  @Test
+  fun `a file with a name of more than 100 characters is unpacked by its whole name`() {
+    val deep = "lib/node_modules/npm/node_modules/${"a".repeat(90)}/index.js"
+    get(own(archive(*longNamed("$top/$deep", "deep"), tarEntry("$top/lib/node_modules/npm/after.js", "after"))).shared).getOrThrow()
+    assertEquals("deep", Files.readString(folder.resolve(deep)))
+    assertEquals("after", Files.readString(folder.resolve("lib/node_modules/npm/after.js")))
+  }
+
+  @Test
+  fun `a long name that leads outside, belongs to a link or to nothing, or is too long refuses the archive`() {
+    val long = "$top/lib/node_modules/npm/${"a".repeat(90)}"
+    val name = longNamed(long, "x").first()
+    for ((what, bad) in listOf(
+      "outside" to longNamed("$top/../../${"evil".repeat(30)}", "x").toList(), "a link" to listOf(name, tarEntry("$top/bin/npm", type = '2', link = "node")),
+      "two names" to listOf(name, name, tarEntry("$top/x", "x")), "no file" to listOf(name),
+      "too long" to longNamed("$top/lib/node_modules/npm/${"a/".repeat(5000)}x", "x").toList(), "no name" to listOf(tarEntry("././@LongLink", type = 'L'), tarEntry("$top/x", "x")),
+    )) {
+      assertEquals("The Node.js build archive is not safe to unpack. Nothing was installed.", get(own(archive(*bad.toTypedArray())).shared).exceptionOrNull()?.message, what)
+      assertFalse(Files.exists(home.resolve("node")), what)
+    }
+  }
+
   @Test
   fun `what lies beside the top folder is not unpacked`() {
     get(own(archive(tarEntry("bin/node", "x"), tarEntry("LICENSE", "of another"))).shared).getOrThrow()
