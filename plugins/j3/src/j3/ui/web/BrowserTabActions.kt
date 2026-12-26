@@ -102,10 +102,23 @@ internal enum class TabsAddKind { THREAD, BROWSER }
 internal fun tabsAddEntries(browserEnabled: Boolean): List<TabsAddKind> =
   if (browserEnabled) listOf(TabsAddKind.THREAD, TabsAddKind.BROWSER) else listOf(TabsAddKind.THREAD)
 
+/** Whether an invocation came from a keyboard shortcut or key-promotion probe rather than an explicit menu/toolbar click. */
+internal fun isKeyboardInvocation(inputEvent: java.awt.event.InputEvent?, place: String): Boolean =
+  inputEvent is java.awt.event.KeyEvent ||
+    place == com.intellij.openapi.actionSystem.ActionPlaces.KEYBOARD_SHORTCUT ||
+    place == "j3.keys"
+
+/** Terminal exclusion applies only to keyboard shortcuts; menu invocations stay available with terminal focus (#124). */
+internal fun allowsNewBrowserTabHere(
+  context: com.intellij.openapi.actionSystem.DataContext,
+  inputEvent: java.awt.event.InputEvent?,
+  place: String,
+): Boolean = !isKeyboardInvocation(inputEvent, place) || j3.ui.focusKind(context) != j3.ui.FocusKind.TERMINAL
+
 /** Opens an empty browser tab owned by the thread in front, or by no thread; starts in the user's hands (#124). */
 internal class NewBrowserTabAction : j3.ui.J3WindowAction() {
   override fun shown(e: AnActionEvent): Boolean = browserEnabled()
-  override fun here(e: AnActionEvent): Boolean = j3.ui.focusKind(e.dataContext) != j3.ui.FocusKind.TERMINAL
+  override fun here(e: AnActionEvent): Boolean = allowsNewBrowserTabHere(e.dataContext, e.inputEvent, e.place)
   override fun enabled(controller: j3.ui.ThreadsController): Boolean = browserEnabled()
   override fun look(e: AnActionEvent) {
     e.presentation.icon = WebTabIcon(works = false)

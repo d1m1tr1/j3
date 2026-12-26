@@ -40,11 +40,13 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -150,28 +152,57 @@ private fun withFullLeading(styling: MarkdownStyling.Paragraph): MarkdownStyling
 
 /** Handles modified clicks, middle clicks, right-click menus and two-line tooltips on web links in a thread (#129). */
 internal class ThreadLinkHandler(
-  val onOpen: (url: String, button: j3.ui.web.LinkButton, modifier: Boolean) -> Unit,
+  val onOpen: (url: String, button: j3.ui.web.LinkButton, modifier: Boolean, tooltipSawLocal: Boolean?) -> Unit,
   val onMenu: (url: String) -> Unit,
   val tooltip: (url: String) -> j3.ui.web.LinkTooltip?,
-  val resolveLocal: suspend (url: String) -> Unit = {},
+  val resolveLocal: suspend (url: String) -> Boolean? = { null },
 )
 
 internal val LocalThreadLinkHandler = androidx.compose.runtime.compositionLocalOf<ThreadLinkHandler?> { null }
 
-/** Returns the web link URL strictly under [position] (checking line and glyph bounds so trailing blank space never matches). */
+/**
+ * Returns the web link URL strictly under [position]. Checks character boxes on both sides of the caret offset
+ * (on the same visual line) so trailing halves, final glyphs, wrapped lines and RTL runs all hit accurately while
+ * blank space outside the glyphs still returns null.
+ */
 internal fun webLinkAt(layout: TextLayoutResult?, position: Offset): String? {
   if (layout == null) return null
   if (position.x < 0f || position.y < 0f || position.x > layout.size.width || position.y > layout.size.height) return null
   val line = layout.getLineForVerticalPosition(position.y)
   if (position.y < layout.getLineTop(line) || position.y > layout.getLineBottom(line)) return null
   if (position.x < layout.getLineLeft(line) || position.x > layout.getLineRight(line)) return null
-  val offset = layout.getOffsetForPosition(position)
   val text = layout.layoutInput.text
-  if (offset !in 0 until text.length) return null
-  val box = layout.getBoundingBox(offset)
-  if (position.x < box.left || position.x > box.right || position.y < box.top || position.y > box.bottom) return null
-  val link = text.getLinkAnnotations(offset, offset + 1).firstOrNull { offset in it.start until it.end }?.item as? LinkAnnotation.Clickable ?: return null
-  return link.tag.takeIf { opensInBrowser(it) }
+  if (text.isEmpty()) return null
+  fun boxContains(index: Int): Boolean {
+    if (index !in 0 until text.length || layout.getLineForOffset(index) != line) return false
+    val box = layout.getBoundingBox(index)
+    val minX = minOf(box.left, box.right)
+    val maxX = maxOf(box.left, box.right)
+    val minY = minOf(box.top, box.bottom)
+    val maxY = maxOf(box.top, box.bottom)
+    return position.x in minX..maxX && position.y in minY..maxY
+  }
+  fun linkAt(index: Int): String? {
+    val link = text.getLinkAnnotations(index, index + 1).firstOrNull { index in it.start until it.end }?.item as? LinkAnnotation.Clickable ?: return null
+    return link.tag.takeIf { opensInBrowser(it) }
+  }
+  val offset = layout.getOffsetForPosition(position)
+  for (candidate in intArrayOf(offset, offset - 1)) {
+    if (boxContains(candidate)) return linkAt(candidate)
+  }
+  // Bidi run boundaries can jump across an RTL run: inspect link glyph boxes on this visual line only.
+  val lineStart = layout.getLineStart(line)
+  val lineEnd = layout.getLineEnd(line, visibleEnd = true)
+  for (ann in text.getLinkAnnotations(lineStart, lineEnd)) {
+    val clickable = ann.item as? LinkAnnotation.Clickable ?: continue
+    if (!opensInBrowser(clickable.tag)) continue
+    val from = maxOf(ann.start, lineStart)
+    val until = minOf(ann.end, lineEnd)
+    for (i in from until until) {
+      if (boxContains(i)) return clickable.tag
+    }
+  }
+  return null
 }
 
 private const val LINK_TOOLTIP_MAX_W = 360
@@ -222,33 +253,38 @@ internal open class J3BlockRenderer(
     var hoverPos by remember(block) { mutableStateOf(Offset.Zero) }
     var showTip by remember(block) { mutableStateOf(false) }
     var tipVersion by remember(block) { mutableStateOf(0) }
-    var enterMod by remember(block) { mutableStateOf(false) }
-    var enterAt by remember(block) { mutableStateOf(0L) }
+    var tooltipShownLocal by remember(block) { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var heldEnterMod by remember(block) { mutableStateOf<Boolean?>(null) }
+    var activeEnterMod by remember(block) { mutableStateOf<Boolean?>(null) }
     androidx.compose.runtime.LaunchedEffect(hoveredUrl, linkHandler) {
       showTip = false
+      tooltipShownLocal = null
       val url = hoveredUrl
       if (url != null) {
         delay(TOOLTIP_DELAY_MS.toLong())
         showTip = true
         if (linkHandler != null) {
-          linkHandler.resolveLocal(url)
+          val known = j3.ui.web.knownLocalPreview(url)
+          if (known != null) tooltipShownLocal = url to known
+          val resolved = linkHandler.resolveLocal(url)
+          if (resolved != null) tooltipShownLocal = url to resolved
           tipVersion++
         }
       }
     }
+    fun tooltipSaw(url: String): Boolean? = tooltipShownLocal?.takeIf { it.first == url }?.second
     val wrappedOnUrlClick: (String) -> Unit = { url ->
-      val recentEnter = System.nanoTime() - enterAt < 250_000_000L
-      if (recentEnter && linkHandler != null) {
-        val mod = enterMod
-        enterAt = 0L
-        enterMod = false
-        linkHandler.onOpen(url, j3.ui.web.LinkButton.PRIMARY, mod)
+      val keyMod = activeEnterMod
+      activeEnterMod = null
+      if (linkHandler != null) {
+        linkHandler.onOpen(url, j3.ui.web.LinkButton.PRIMARY, keyMod == true, tooltipSaw(url))
       }
       else {
         onUrlClick(url)
       }
     }
     val linkMod = if (linkHandler == null) Modifier else Modifier
+      .onFocusChanged { if (!it.hasFocus) { heldEnterMod = null; activeEnterMod = null } }
       .pointerInput(linkHandler, block) {
         awaitPointerEventScope {
           while (true) {
@@ -263,6 +299,9 @@ internal open class J3BlockRenderer(
               }
               PointerEventType.Exit -> hoveredUrl = null
               PointerEventType.Press -> {
+                // Any pointer press clears keyboard activation state so an unconsumed Cmd+Enter never leaks to a click.
+                heldEnterMod = null
+                activeEnterMod = null
                 val url = pos?.let { webLinkAt(layout, it) } ?: continue
                 val mod = if (SystemInfoRt.isMac) event.keyboardModifiers.isMetaPressed else event.keyboardModifiers.isCtrlPressed
                 when {
@@ -273,11 +312,11 @@ internal open class J3BlockRenderer(
                   }
                   event.buttons.isTertiaryPressed -> {
                     event.changes.forEach { it.consume() }
-                    linkHandler.onOpen(url, j3.ui.web.LinkButton.MIDDLE, false)
+                    linkHandler.onOpen(url, j3.ui.web.LinkButton.MIDDLE, false, tooltipSaw(url))
                   }
                   event.buttons.isPrimaryPressed && mod -> {
                     event.changes.forEach { it.consume() }
-                    linkHandler.onOpen(url, j3.ui.web.LinkButton.PRIMARY, true)
+                    linkHandler.onOpen(url, j3.ui.web.LinkButton.PRIMARY, true, tooltipSaw(url))
                   }
                 }
               }
@@ -287,10 +326,23 @@ internal open class J3BlockRenderer(
         }
       }
       .onPreviewKeyEvent { event ->
-        // Keyboard Enter / Cmd+Enter follows the link with keyboard focus (never hoveredUrl).
-        if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
-          enterMod = if (SystemInfoRt.isMac) event.isMetaPressed else event.isCtrlPressed
-          enterAt = System.nanoTime()
+        // Keyboard Enter / Cmd+Enter binds its modifier directly to the synchronous key activation without any timer.
+        if (event.key == Key.Enter || event.key == Key.NumPadEnter) {
+          val mod = if (SystemInfoRt.isMac) event.isMetaPressed else event.isCtrlPressed
+          when (event.type) {
+            KeyEventType.KeyDown -> heldEnterMod = mod
+            KeyEventType.KeyUp -> {
+              activeEnterMod = mod || (heldEnterMod == true)
+              heldEnterMod = null
+            }
+          }
+        }
+        false
+      }
+      .onKeyEvent { event ->
+        // If no focused link consumed the Enter KeyUp, clear immediately before returning.
+        if (event.type == KeyEventType.KeyUp && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
+          activeEnterMod = null
         }
         false
       }

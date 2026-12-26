@@ -46,6 +46,8 @@ interface WebEvents {
   fun popup(url: String, ticket: Long)
   /** Something was refused, with the [reason] for the user. [address]: the main page did not go there. */
   fun blocked(reason: String, address: String? = null)
+  /** The browser engine itself could not start or verify its sandbox/profile. Separate from page/action [blocked] notices. */
+  fun startupFailed(reason: String) { blocked(reason) }
   fun loadFailed(url: String)
   /** The certificate of the main page at [url] could not be verified, so it was not opened. Call on the event thread, before [loadFailed] of the same load. */
   fun certificateProblem(url: String) {}

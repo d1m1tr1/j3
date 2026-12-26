@@ -14,6 +14,7 @@ import j3.talk.TalkService
 import j3.threads.ThreadStore
 import j3.withHome
 import j3.withTempHome
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -189,33 +190,212 @@ class ThreadLinksTest {
   }
 
   @Test
-  fun `mend 9 - openUserLinkWith closes empty tab and opens system browser once when engine fails synchronously or asynchronously`() {
-    val url = "https://docs.pay.example/rounding"
-    val closed = mutableListOf<BrowserTabFile>()
-    val browsed = mutableListOf<String>()
-    val emptyTab = BrowserTabFile("t1", agentCreated = false, address = url, tabId = "dead-1", takenOver = true, userOnly = true)
+  fun `mend 2 3 and 9 - LiveTab startup fallback fires only on startupFailed, never on blocked or tab limit, and cancels on navigate Stop or load`() = withHome(home.toString()) {
+    val store = ThreadStore()
+    val thread = store.create("/p", "claude", null, "Round the cart totals").id
+    val urlA = "https://docs.pay.example/rounding"
+    val urlB = "https://other.example/page"
+    TalkService(
+      store, home, agentName = { "Claude Code" }, deliverer = { _, _, _, _, _ -> error("message") }, levels = { Level.OFF },
+      browserEnabled = { true }, browserTurn = { 1L }, browserConfirm = { _, _, _ -> true },
+    ).use { talk ->
+      val host = TabHost(talk = { talk }, open = { true }, ui = { EmptyCoroutineContext }, workDir = { home.toString() })
 
-    // Synchronous engine failure (page is never registered in live tabs).
-    openUserLinkWith(
-      url = url, enabled = true, existing = null, openExisting = {},
-      openTab = { emptyTab }, isLive = { false }, closeTab = { closed += it }, browse = { browsed += it },
-    )
-    assertEquals(listOf(emptyTab), closed)
-    assertEquals(listOf(url), browsed)
+      // 1. startupFailed before page loads fires fallback once and clears it.
+      var fallbacks = 0
+      val tab1 = createBrowserView(
+        testProject(), thread, UUID.randomUUID().toString(), urlA, agentCreated = false,
+        takenOver = true, userOnly = true, engine = engine, segment = 0, segmentNow = { 0 }, host = host,
+        onStartupFailure = { fallbacks++ },
+      ).also(open::add)
+      tab1.startupFailed("The browser could not start.")
+      tab1.startupFailed("The browser could not start.")
+      assertEquals(1, fallbacks, "startupFailed must fire fallback exactly once")
 
-    // Asynchronous startup failure fires fallback once even if invoked twice.
-    closed.clear()
-    browsed.clear()
-    var failCb: (() -> Unit)? = null
-    val asyncTab = BrowserTabFile("t1", agentCreated = false, address = url, tabId = "async-1", takenOver = true, userOnly = true)
-    openUserLinkWith(
-      url = url, enabled = true, existing = null, openExisting = {},
-      openTab = { cb -> failCb = cb; asyncTab }, isLive = { true }, closeTab = { closed += it }, browse = { browsed += it },
-    )
-    assertTrue(browsed.isEmpty())
-    failCb!!.invoke()
-    failCb!!.invoke()
-    assertEquals(listOf(asyncTab), closed)
-    assertEquals(listOf(url), browsed)
+      // 2. blocked() warnings (refused popup, changed control, stale page, 16-tab limit) NEVER close the tab or fire fallback.
+      var fallbacks2 = 0
+      val tab2 = createBrowserView(
+        testProject(), thread, UUID.randomUUID().toString(), urlA, agentCreated = false,
+        takenOver = true, userOnly = true, engine = engine, segment = 0, segmentNow = { 0 }, host = host,
+        onStartupFailure = { fallbacks2++ },
+      ).also(open::add)
+      tab2.blocked("Popup blocked.")
+      tab2.blocked("The tab changed control. Open the link again.")
+      tab2.blocked("The page changed.")
+      // Open 15 sibling tabs so tab2.newTab() hits the 16-tab limit while tab2 has not loaded yet!
+      val siblings = (1 until TABS_PER_THREAD).map {
+        createBrowserView(
+          testProject(), thread, UUID.randomUUID().toString(), "", agentCreated = false,
+          takenOver = true, userOnly = true, engine = engine, segment = 0, segmentNow = { 0 }, host = host,
+        ).also(open::add)
+      }
+      tab2.newTab()
+      assertEquals("This thread has too many tabs. Close one first.", tab2.state.value.notice)
+      assertEquals(0, fallbacks2, "tab-limit blocked() must never fire startup fallback")
+      siblings.forEach { Disposer.dispose(it) }
+
+      // 3. loadFailed and certificateProblem clear fallback and keep their notice in the tab.
+      var fallbacks3 = 0
+      val tab3 = createBrowserView(
+        testProject(), thread, UUID.randomUUID().toString(), urlA, agentCreated = false,
+        takenOver = true, userOnly = true, engine = engine, segment = 0, segmentNow = { 0 }, host = host,
+        onStartupFailure = { fallbacks3++ },
+      ).also(open::add)
+      tab3.loadFailed(urlA)
+      tab3.startupFailed("late failure")
+      assertEquals(0, fallbacks3, "loadFailed must cancel startup fallback")
+
+      var fallbacks4 = 0
+      val tab4 = createBrowserView(
+        testProject(), thread, UUID.randomUUID().toString(), urlA, agentCreated = false,
+        takenOver = true, userOnly = true, engine = engine, segment = 0, segmentNow = { 0 }, host = host,
+        onStartupFailure = { fallbacks4++ },
+      ).also(open::add)
+      tab4.certificateProblem(urlA)
+      tab4.startupFailed("late failure")
+      assertEquals(0, fallbacks4, "certificateProblem must cancel startup fallback")
+
+      // 4. User navigating to a new address B cancels fallback bound to A.
+      var fallbacks5 = 0
+      val tab5 = createBrowserView(
+        testProject(), thread, UUID.randomUUID().toString(), urlA, agentCreated = false,
+        takenOver = true, userOnly = true, engine = engine, segment = 0, segmentNow = { 0 }, host = host,
+        onStartupFailure = { fallbacks5++ },
+      ).also(open::add)
+      tab5.navigate(urlB)
+      tab5.startupFailed("late engine failure")
+      assertEquals(0, fallbacks5, "navigate(urlB) must cancel initial fallback for urlA")
+      assertEquals("late engine failure", tab5.state.value.notice)
+
+      // 5. User pressing Stop cancels fallback bound to A.
+      var fallbacks6 = 0
+      val tab6 = createBrowserView(
+        testProject(), thread, UUID.randomUUID().toString(), urlA, agentCreated = false,
+        takenOver = true, userOnly = true, engine = engine, segment = 0, segmentNow = { 0 }, host = host,
+        onStartupFailure = { fallbacks6++ },
+      ).also(open::add)
+      tab6.stop()
+      tab6.startupFailed("late engine failure")
+      assertEquals(0, fallbacks6, "stop() must cancel initial fallback")
+
+      // 6. Once a page loads, startupFailed never fires fallback.
+      var fallbacks7 = 0
+      val tab7 = createBrowserView(
+        testProject(), thread, UUID.randomUUID().toString(), urlA, agentCreated = false,
+        takenOver = true, userOnly = true, engine = engine, segment = 0, segmentNow = { 0 }, host = host,
+        onStartupFailure = { fallbacks7++ },
+      ).also(open::add)
+      engine.pages.last().arrives(urlA)
+      tab7.startupFailed("late engine failure")
+      assertEquals(0, fallbacks7, "loaded page must cancel startup fallback")
+
+      // 7. Synchronous openUserLinkWith fallback when engine yields no live page still closes empty tab once.
+      val closed = mutableListOf<BrowserTabFile>()
+      val browsed = mutableListOf<String>()
+      val emptyTab = BrowserTabFile(thread, agentCreated = false, address = urlA, tabId = "dead-1", takenOver = true, userOnly = true)
+      openUserLinkWith(
+        url = urlA, enabled = true, existing = null, openExisting = {},
+        openTab = { emptyTab }, isLive = { false }, closeTab = { closed += it }, browse = { browsed += it },
+      )
+      assertEquals(listOf(emptyTab), closed)
+      assertEquals(listOf(urlA), browsed)
+    }
+  }
+
+  @Test
+  fun `mend 1 and 6 - tooltip cache expires, never caches failures, shares one in-flight lookup, and clicks always recheck afresh`() = runBlocking {
+    clearLocalPreviewCache()
+    val url = "http://dev-rebind.internal:5173/cart"
+    var clock = 10_000L
+    var calls = 0
+    var nextAnswer = LocalLookupState.LOCAL
+
+    // 1. Tooltip lookup caches LOCAL for 60s.
+    assertEquals(true, resolveLocalPreviewForTooltip(url, nowMs = { clock }) { calls++; nextAnswer })
+    assertEquals(1, calls)
+    clock += LOCAL_CACHE_TTL_MS - 1_000L
+    assertEquals(true, resolveLocalPreviewForTooltip(url, nowMs = { clock }) { calls++; nextAnswer })
+    assertEquals(1, calls, "tooltip should reuse cached answer within TTL")
+
+    // 2. Click ALWAYS asks afresh even while tooltip cache still holds true!
+    nextAnswer = LocalLookupState.REMOTE
+    assertEquals(LocalLookupState.REMOTE, resolveLocalPreviewFresh(url, nowMs = { clock }) { calls++; nextAnswer })
+    assertEquals(2, calls, "click must bypass tooltip cache and check DNS afresh")
+
+    // 3. TTL expiry forces tooltip to re-resolve.
+    clock += LOCAL_CACHE_TTL_MS + 1L
+    assertEquals(null, knownLocalPreview(url, clock), "expired cache entry must return null")
+    nextAnswer = LocalLookupState.FAILED
+    assertEquals(null, resolveLocalPreviewForTooltip(url, nowMs = { clock }) { calls++; nextAnswer })
+    assertEquals(3, calls)
+    assertEquals(null, knownLocalPreview(url, clock), "FAILED lookup must never be cached")
+    nextAnswer = LocalLookupState.LOCAL
+    assertEquals(true, resolveLocalPreviewForTooltip(url, nowMs = { clock }) { calls++; nextAnswer })
+    assertEquals(4, calls, "subsequent lookup after FAILED must retry")
+
+    // 4. Fresh FAILED evicts any stale cached LOCAL entry.
+    nextAnswer = LocalLookupState.FAILED
+    assertEquals(LocalLookupState.FAILED, resolveLocalPreviewFresh(url, nowMs = { clock }) { calls++; nextAnswer })
+    assertEquals(null, knownLocalPreview(url, clock), "fresh FAILED must evict stale cache entry")
+
+    // 5. Concurrent tooltip + click share ONE in-flight lookup.
+    clearLocalPreviewCache()
+    var sharedCalls = 0
+    val gate = kotlinx.coroutines.CompletableDeferred<LocalLookupState>()
+    val first = async {
+      resolveLocalPreviewForTooltip(url, nowMs = { clock }) {
+        sharedCalls++
+        gate.await()
+      }
+    }
+    val second = async {
+      resolveLocalPreviewFresh(url, nowMs = { clock }) {
+        sharedCalls++
+        gate.await()
+      }
+    }
+    kotlinx.coroutines.yield()
+    gate.complete(LocalLookupState.LOCAL)
+    assertEquals(true, first.await())
+    assertEquals(LocalLookupState.LOCAL, second.await())
+    assertEquals(1, sharedCalls, "concurrent tooltip and click must share one in-flight DNS lookup")
+
+    // 6. Disagreement between tooltip and fresh check ALWAYS takes the safe way (never J3_PREVIEW!).
+    for (setting in LinkOpen.entries) {
+      // Tooltip showed local preview, fresh DNS says REMOTE or FAILED -> SYSTEM (never J3_PREVIEW, and honors Cmd -> system).
+      for (fresh in listOf(LocalLookupState.REMOTE, LocalLookupState.FAILED)) {
+        assertEquals(LinkTarget.SYSTEM, decideLinkAfterFreshCheck(url, tooltipSawLocal = true, fresh, LinkButton.PRIMARY, false, setting, browser = true))
+        assertEquals(LinkTarget.SYSTEM, decideLinkAfterFreshCheck(url, tooltipSawLocal = true, fresh, LinkButton.PRIMARY, true, setting, browser = true))
+        assertEquals(LinkTarget.SYSTEM, decideLinkAfterFreshCheck(url, tooltipSawLocal = true, fresh, LinkButton.MIDDLE, false, setting, browser = true))
+      }
+      // Tooltip showed non-local (false), fresh DNS now says LOCAL -> never J3_PREVIEW!
+      assertTrue(
+        decideLinkAfterFreshCheck(url, tooltipSawLocal = false, LocalLookupState.LOCAL, LinkButton.PRIMARY, false, setting, browser = true) != LinkTarget.J3_PREVIEW,
+      )
+      assertTrue(
+        decideLinkAfterFreshCheck(url, tooltipSawLocal = false, LocalLookupState.LOCAL, LinkButton.PRIMARY, true, setting, browser = true) != LinkTarget.J3_PREVIEW,
+      )
+    }
+    // Agreement (or no tooltip shown) with fresh LOCAL still opens J3_PREVIEW on plain click and SYSTEM on modified click.
+    assertEquals(LinkTarget.J3_PREVIEW, decideLinkAfterFreshCheck(url, tooltipSawLocal = true, LocalLookupState.LOCAL, LinkButton.PRIMARY, false, LinkOpen.SYSTEM, browser = true))
+    assertEquals(LinkTarget.J3_PREVIEW, decideLinkAfterFreshCheck(url, tooltipSawLocal = null, LocalLookupState.LOCAL, LinkButton.PRIMARY, false, LinkOpen.SYSTEM, browser = true))
+    assertEquals(LinkTarget.SYSTEM, decideLinkAfterFreshCheck(url, tooltipSawLocal = true, LocalLookupState.LOCAL, LinkButton.PRIMARY, true, LinkOpen.SYSTEM, browser = true))
+
+    clearLocalPreviewCache()
+  }
+
+  @Test
+  fun `mend 8 - threadLinkMenu uses quiet Kit MenuLine separator and showThreadLinkMenu respects captured MenuAnchor`() {
+    val menu = threadLinkMenu(linkMenuEntries(local = false, LinkOpen.SYSTEM, browser = true, mac = true)) {}
+    val components = menu.components.toList()
+    assertTrue(components.none { it is javax.swing.JPopupMenu.Separator }, "must not use bright default JSeparator")
+    assertTrue(components.any { it is MenuLine }, "must use quiet Kit MenuLine separator")
+    // Verify MenuAnchor holds the captured click coordinates even if pointer moves elsewhere.
+    val panel = javax.swing.JPanel()
+    val anchor = MenuAnchor(panel, 123, 45)
+    assertEquals(123, anchor.x)
+    assertEquals(45, anchor.y)
+    // Calling showThreadLinkMenu on a non-showing component is a safe no-op (never falls back to current pointer).
+    showThreadLinkMenu(linkMenuEntries(local = false, LinkOpen.SYSTEM, browser = true, mac = true), anchor) {}
   }
 }

@@ -236,7 +236,7 @@ internal class ChromiumPage(
   }
 
   private fun failed() {
-    events.blocked("The browser could not verify its engine, profile or sandbox. Open the address in your system browser.")
+    events.startupFailed("The browser could not verify its engine, profile or sandbox. Open the address in your system browser.")
     Disposer.dispose(this)
   }
 

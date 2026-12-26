@@ -254,10 +254,10 @@ private fun MarkdownBody(markdown: String, modifier: Modifier, fallback: TextSty
   val linkHandler = remember(preview, linkSetting, onLink) {
     if (onLink != null) null
     else ThreadLinkHandler(
-      onOpen = { url, button, modifier ->
+      onOpen = { url, button, modifier, tooltipSawLocal ->
         when (val act = j3.ui.linkAct(url)) {
           is j3.ui.LinkAct.Browse -> {
-            if (preview != null) preview.link(act.url, button, modifier)
+            if (preview != null) preview.link(act.url, button, modifier, tooltipSawLocal)
             else if (j3.ui.web.decideLink(act.url, local = false, button, modifier, linkSetting, browser = false) == j3.ui.web.LinkTarget.SYSTEM) {
               BrowserUtil.browse(act.url)
             }
@@ -267,10 +267,11 @@ private fun MarkdownBody(markdown: String, modifier: Modifier, fallback: TextSty
         }
       },
       onMenu = { url ->
-        if (preview != null) preview.openMenu(url, linkSetting)
+        val anchor = j3.ui.web.captureMenuAnchor()
+        if (preview != null) preview.openMenu(url, linkSetting, anchor)
         else {
           val entries = j3.ui.web.linkMenuEntries(local = false, linkSetting, browser = false)
-          j3.ui.web.showThreadLinkMenu(entries) { act ->
+          j3.ui.web.showThreadLinkMenu(entries, anchor) { act ->
             when (act) {
               j3.ui.web.LinkMenuAct.SYSTEM, j3.ui.web.LinkMenuAct.J3 -> BrowserUtil.browse(url)
               j3.ui.web.LinkMenuAct.COPY -> copyToClipboard(url)
@@ -285,7 +286,7 @@ private fun MarkdownBody(markdown: String, modifier: Modifier, fallback: TextSty
         j3.ui.web.linkTooltip(url, local, linkSetting, enabled, agentName = agent)
       },
       resolveLocal = { url ->
-        if (preview != null && j3.ui.web.browserEnabled()) j3.ui.web.resolveLocalPreview(url)
+        if (preview != null && j3.ui.web.browserEnabled()) j3.ui.web.resolveLocalPreviewForTooltip(url) else null
       },
     )
   }

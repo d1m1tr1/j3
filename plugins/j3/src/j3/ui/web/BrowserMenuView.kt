@@ -83,7 +83,7 @@ private fun dress(item: JMenuItem, words: String) {
   item.border = JBUI.Borders.empty()
 }
 
-private fun dressed(menu: JPopupMenu) = menu.apply {
+internal fun dressed(menu: JPopupMenu) = menu.apply {
   background = KitSwing.color(KitColor.SurfaceIsland)
   border = MenuEdge()
 }
@@ -226,7 +226,7 @@ internal class ZoomRow(words: String, private val mark: String, private val perc
 }
 
 /** The line between two groups. */
-private class MenuLine : JComponent() {
+internal class MenuLine : JComponent() {
   override fun getPreferredSize() = Dimension(0, KitSwing.space(1 + 2 * KitSpace.s1))
   override fun getMaximumSize() = Dimension(Short.MAX_VALUE.toInt(), preferredSize.height)
   override fun paintComponent(g: Graphics) {

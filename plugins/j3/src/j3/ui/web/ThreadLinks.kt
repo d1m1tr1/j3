@@ -6,6 +6,11 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.SystemInfoRt
 import com.intellij.openapi.vfs.VirtualFile
 import j3.settings.LinkOpen
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import java.awt.Component
 import java.awt.MouseInfo
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
@@ -50,8 +55,18 @@ internal fun isLoopbackUrl(url: String): Boolean {
   return loopbackName(host)
 }
 
+internal const val LOCAL_CACHE_TTL_MS = 60_000L
 private const val LOCAL_CACHE_MAX = 256
-private val localHostCache = ConcurrentHashMap<String, Boolean>()
+
+private data class CachedLocal(val local: Boolean, val expiresAt: Long)
+
+private val localHostCache = ConcurrentHashMap<String, CachedLocal>()
+private val localInFlight = ConcurrentHashMap<String, CompletableDeferred<LocalLookupState>>()
+
+internal fun clearLocalPreviewCache() {
+  localHostCache.clear()
+  localInFlight.clear()
+}
 
 private fun linkHost(url: String): String? {
   val safe = browserUrl(url) ?: return null
@@ -59,23 +74,115 @@ private fun linkHost(url: String): String? {
 }
 
 /**
- * Returns whether [url] is already known to resolve to a local preview (`true`/`false`), or `null` when DNS has not
- * answered yet. Loopback spellings answer `true` immediately without network I/O.
+ * Returns whether [url] is currently remembered for the tooltip (`true`/`false`), or `null` when unknown or expired.
+ * Loopback spellings answer `true` immediately without network I/O. Never used directly to authorize a shared preview.
  */
-internal fun knownLocalPreview(url: String): Boolean? {
+internal fun knownLocalPreview(url: String, nowMs: Long = System.currentTimeMillis()): Boolean? {
   if (isLoopbackUrl(url)) return true
   val host = linkHost(url) ?: return false
-  return localHostCache[host]
+  val entry = localHostCache[host] ?: return null
+  if (entry.expiresAt <= nowMs) {
+    localHostCache.remove(host, entry)
+    return null
+  }
+  return entry.local
 }
 
-/** Resolves whether [url] leads to this computer using the single [localPreview] decision, caching the host result. */
-internal suspend fun resolveLocalPreview(url: String): Boolean {
-  knownLocalPreview(url)?.let { return it }
+/**
+ * Runs at most one concurrent DNS lookup per host; callers awaiting the same host share the running lookup.
+ * Only settled [LocalLookupState.LOCAL] / [LocalLookupState.REMOTE] answers are cached for the tooltip TTL.
+ * Lookup failures/timeouts are never cached and evict any stale cached entry for [host].
+ */
+private suspend fun runSharedLocalLookup(
+  host: String,
+  url: String,
+  nowMs: () -> Long,
+  check: suspend (String) -> LocalLookupState,
+): LocalLookupState {
+  while (true) {
+    val existing = localInFlight[host]
+    if (existing != null) {
+      try {
+        return existing.await()
+      }
+      catch (e: CancellationException) {
+        if (!currentCoroutineContext().isActive) throw e
+        continue
+      }
+    }
+    val created = CompletableDeferred<LocalLookupState>()
+    if (localInFlight.putIfAbsent(host, created) != null) continue
+    return try {
+      val state = check(url)
+      if (state == LocalLookupState.FAILED) {
+        localHostCache.remove(host)
+      }
+      else {
+        if (localHostCache.size >= LOCAL_CACHE_MAX) localHostCache.clear()
+        localHostCache[host] = CachedLocal(state == LocalLookupState.LOCAL, nowMs() + LOCAL_CACHE_TTL_MS)
+      }
+      created.complete(state)
+      state
+    }
+    catch (e: Throwable) {
+      created.completeExceptionally(e)
+      throw e
+    }
+    finally {
+      localInFlight.remove(host, created)
+    }
+  }
+}
+
+/** Tooltip-only resolution: uses the 1-minute cache when valid, else joins/starts one shared lookup. Returns null on failure. */
+internal suspend fun resolveLocalPreviewForTooltip(
+  url: String,
+  nowMs: () -> Long = System::currentTimeMillis,
+  check: suspend (String) -> LocalLookupState = ::checkLocalPreview,
+): Boolean? {
+  knownLocalPreview(url, nowMs())?.let { return it }
   val host = linkHost(url) ?: return false
-  val result = localPreview(url)
-  if (localHostCache.size >= LOCAL_CACHE_MAX) localHostCache.clear()
-  localHostCache[host] = result
-  return result
+  return when (runSharedLocalLookup(host, url, nowMs, check)) {
+    LocalLookupState.LOCAL -> true
+    LocalLookupState.REMOTE -> false
+    LocalLookupState.FAILED -> null
+  }
+}
+
+/**
+ * Click/menu resolution: always asks afresh whether [url] resolves to loopback (never returns a cached answer),
+ * sharing an in-flight lookup for the same host if one is already running.
+ */
+internal suspend fun resolveLocalPreviewFresh(
+  url: String,
+  nowMs: () -> Long = System::currentTimeMillis,
+  check: suspend (String) -> LocalLookupState = ::checkLocalPreview,
+): LocalLookupState {
+  if (isLoopbackUrl(url)) return LocalLookupState.LOCAL
+  val host = linkHost(url) ?: return LocalLookupState.REMOTE
+  return runSharedLocalLookup(host, url, nowMs, check)
+}
+
+/**
+ * Decides where a click goes after a fresh DNS check. If the fresh answer disagrees with what the tooltip showed
+ * (or the lookup failed), takes the safe way and never opens an agent-accessible shared preview.
+ */
+internal fun decideLinkAfterFreshCheck(
+  url: String,
+  tooltipSawLocal: Boolean?,
+  fresh: LocalLookupState,
+  button: LinkButton,
+  modifier: Boolean,
+  setting: LinkOpen,
+  browser: Boolean,
+): LinkTarget {
+  if (button == LinkButton.OTHER) return LinkTarget.NOTHING
+  if (browserUrl(url) == null) return LinkTarget.NOTHING
+  if (!browser) return LinkTarget.SYSTEM
+  val freshLocal = fresh == LocalLookupState.LOCAL
+  if (tooltipSawLocal == true && !freshLocal) return LinkTarget.SYSTEM
+  val effectiveLocal = freshLocal && tooltipSawLocal != false
+  return decideLink(url, effectiveLocal, button, modifier, setting, browser)
 }
 
 /** Two-line tooltip for a link under the pointer (board LinksAndSize L1). [ways] is empty while local status is not known yet. */
@@ -215,35 +322,40 @@ internal fun openUserLink(project: Project, threadId: String, address: String) {
   )
 }
 
-/** Builds the context menu of a link in a thread (board LinksAndSize L1). */
+/** Component and local coordinates captured at the moment the user right-clicks a link (#129). */
+internal data class MenuAnchor(val component: Component, val x: Int, val y: Int)
+
+/** Captures the current pointer position relative to the active window right when the user right-clicks. */
+internal fun captureMenuAnchor(): MenuAnchor? {
+  val pointer = MouseInfo.getPointerInfo()?.location ?: return null
+  val frame = com.intellij.openapi.wm.IdeFocusManager.getGlobalInstance().lastFocusedFrame?.component ?: return null
+  val point = java.awt.Point(pointer)
+  SwingUtilities.convertPointFromScreen(point, frame)
+  return MenuAnchor(frame, point.x, point.y)
+}
+
+/** Builds the context menu of a link in a thread (board LinksAndSize L1) using j3's quiet Kit menu chrome and separator. */
 internal fun threadLinkMenu(
   entries: List<LinkMenuEntry>,
   onAct: (LinkMenuAct) -> Unit,
 ): JPopupMenu {
-  val menu = JPopupMenu().apply {
-    background = j3.ui.kit.KitSwing.color(j3.ui.kit.KitColor.SurfaceIsland)
-    border = javax.swing.BorderFactory.createCompoundBorder(
-      javax.swing.BorderFactory.createLineBorder(j3.ui.kit.KitSwing.color(j3.ui.kit.KitColor.Border)),
-      com.intellij.util.ui.JBUI.Borders.empty(j3.ui.kit.KitSpace.s1),
-    )
-  }
+  val menu = dressed(JPopupMenu())
   val copyIdx = entries.indexOfFirst { it.act == LinkMenuAct.COPY }
   for ((index, entry) in entries.withIndex()) {
-    if (index == copyIdx && index > 0) menu.addSeparator()
+    if (index == copyIdx && index > 0) menu.add(MenuLine())
     menu.add(menuRow(entry.words, linkMenuIcon(entry.act), entry.shortcut) { onAct(entry.act) })
   }
   return menu
 }
 
-/** Shows the context menu of a link in a thread at the current pointer location (board LinksAndSize L1). */
+/** Shows the context menu of a link in a thread at [anchor] (captured at right-click time, before any async DNS lookup). */
 internal fun showThreadLinkMenu(
   entries: List<LinkMenuEntry>,
+  anchor: MenuAnchor? = captureMenuAnchor(),
   onAct: (LinkMenuAct) -> Unit,
 ) {
+  val at = anchor ?: return
+  if (!at.component.isShowing) return
   val menu = threadLinkMenu(entries, onAct)
-  val pointer = MouseInfo.getPointerInfo()?.location ?: return
-  val frame = com.intellij.openapi.wm.IdeFocusManager.getGlobalInstance().lastFocusedFrame?.component ?: return
-  val point = java.awt.Point(pointer)
-  SwingUtilities.convertPointFromScreen(point, frame)
-  menu.show(frame, point.x, point.y)
+  menu.show(at.component, at.x, at.y)
 }

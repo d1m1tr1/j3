@@ -174,11 +174,26 @@ class BrowserTabByHandTest {
     shared.openInTab("https://tern.example/b", spot)
     assertEquals(NewTab("https://tern.example/b", agentCreated = false, takenOver = true, segment = 0, offered = false, userOnly = true), opened.last())
 
-    // Mend 4: agent change (takeOver) on a userOnly tab preserves userOnly = true!
-    val priv = openTab(thread, talk, opened, takenOver = true, userOnly = true, agentCreated = false)
+    // Mend 4: actual agent-change path (segment advances -> agentGone() + takeOverFromGone()) keeps userOnly in state and saved BrowserKept!
+    var currentSegment = 0
+    val kept = mutableListOf<BrowserKept>()
+    val privHost = TabHost(talk = { talk }, open = { opened += it; true }, ui = { EmptyCoroutineContext }, workDir = { home.toString() })
+    val priv = createBrowserView(
+      testProject(), thread, UUID.randomUUID().toString(), "https://tern.example/account",
+      agentCreated = false, takenOver = true, userOnly = true,
+      engine = engine, segment = 0, segmentNow = { currentSegment }, host = privHost,
+      keeps = { kept += it },
+    ).also(open::add)
     page.arrives("https://tern.example/account")
-    priv.takeOver()
-    assertTrue(priv.state.value.userOnly, "takeOver must not clear userOnly")
+    kept.clear()
+    currentSegment = 1
+    priv.agentGone()
+    priv.takeOverFromGone()
+    assertTrue(priv.state.value.userOnly, "agent change via takeOverFromGone must preserve userOnly")
+    assertEquals(BrowserControl.USER, priv.state.value.control)
+    assertTrue(kept.isNotEmpty(), "takeOverFromGone must persist BrowserKept flags")
+    assertTrue(kept.last().takenOver, "saved BrowserKept must stay takenOver")
+    assertTrue(kept.last().userOnly, "saved BrowserKept must preserve userOnly after agent change")
     opened.clear()
     val privTicket = priv.popupTicket(gesture = true)!!
     priv.popup("https://tern.example/sub", privTicket)
@@ -202,23 +217,92 @@ class BrowserTabByHandTest {
   }
 
   @Test
-  fun `mend 11 - Cmd-T in j3 Terminal prefers WindowKeyAction over j3 NewBrowserTab`() {
-    val order = j3.ui.keyOrder(
-      actionIds = listOf("j3.NewBrowserTab", null),
-      focus = FocusKind.TERMINAL,
-      ofWindow = listOf(1),
-    )!!
-    assertEquals(listOf(1), order.first)
-    // Even without a WindowKeyAction, NewBrowserTab is not promoted in TERMINAL focus.
+  fun `mend 7 and 11 - NewBrowserTabAction blocks keyboard shortcuts in terminal but stays enabled in menus`() {
+    val terminalPanel = javax.swing.JPanel()
+    // Reworked terminal editor context triggers FocusKind.TERMINAL without needing a live terminal PTY.
+    val terminalEditor = java.lang.reflect.Proxy.newProxyInstance(
+      com.intellij.openapi.editor.Editor::class.java.classLoader,
+      arrayOf(com.intellij.openapi.editor.Editor::class.java),
+    ) { _, method, args ->
+      when (method.name) {
+        "getUserData" -> if (args?.firstOrNull()?.toString() == "OutputModelEditor") true else null
+        "getEditorKind" -> com.intellij.openapi.editor.EditorKind.CONSOLE
+        "hashCode" -> 0
+        "equals" -> false
+        "toString" -> "FakeTerminalEditor"
+        else -> null
+      }
+    } as com.intellij.openapi.editor.Editor
+    val terminalCtx = com.intellij.openapi.actionSystem.DataContext { dataId ->
+      when (dataId) {
+        com.intellij.openapi.actionSystem.PlatformCoreDataKeys.CONTEXT_COMPONENT.name -> terminalPanel
+        com.intellij.openapi.actionSystem.CommonDataKeys.EDITOR.name -> terminalEditor
+        else -> null
+      }
+    }
+    val keyEvent = java.awt.event.KeyEvent(
+      terminalPanel, java.awt.event.KeyEvent.KEY_PRESSED, 0L,
+      java.awt.event.InputEvent.META_DOWN_MASK, java.awt.event.KeyEvent.VK_T, 't',
+    )
+    val mouseEvent = java.awt.event.MouseEvent(
+      terminalPanel, java.awt.event.MouseEvent.MOUSE_CLICKED, 0L, 0, 5, 5, 1, false,
+    )
+    assertTrue(isKeyboardInvocation(keyEvent, com.intellij.openapi.actionSystem.ActionPlaces.KEYBOARD_SHORTCUT))
+    assertTrue(isKeyboardInvocation(null, "j3.keys"))
+    assertFalse(isKeyboardInvocation(mouseEvent, com.intellij.openapi.actionSystem.ActionPlaces.EDITOR_TAB_POPUP))
+    assertFalse(isKeyboardInvocation(null, com.intellij.openapi.actionSystem.ActionPlaces.MAIN_MENU))
+
+    // Terminal focus exclusion applies ONLY to keyboard invocations, NOT menu invocations!
+    assertEquals(FocusKind.TERMINAL, j3.ui.focusKind(terminalCtx))
+    assertFalse(allowsNewBrowserTabHere(terminalCtx, keyEvent, com.intellij.openapi.actionSystem.ActionPlaces.KEYBOARD_SHORTCUT))
+    assertFalse(allowsNewBrowserTabHere(terminalCtx, null, "j3.keys"))
+    assertTrue(allowsNewBrowserTabHere(terminalCtx, mouseEvent, com.intellij.openapi.actionSystem.ActionPlaces.EDITOR_TAB_POPUP))
+    assertTrue(allowsNewBrowserTabHere(terminalCtx, null, com.intellij.openapi.actionSystem.ActionPlaces.MAIN_MENU))
     assertFalse(promote(true, J3Key.NEW_BROWSER_TAB, FocusKind.TERMINAL))
   }
 
   @Test
-  fun `mend 12 - plugin xml registers NewBrowserTab first in EditorTabsEntryPoint with a separator`() {
-    val xml = javaClass.classLoader.getResources("META-INF/plugin.xml").toList()
-      .map { it.readText() }
-      .first { "j3.NewBrowserTab" in it }
-    assertTrue("""group-id="EditorTabsEntryPoint" anchor="first"""" in xml, "EditorTabsEntryPoint missing")
-    assertTrue("""<reference ref="j3.NewBrowserTab"/>""" in xml, "j3.NewBrowserTab reference missing")
+  fun `mend 12 - plugin xml registers j3 EditorTabsMenu first in EditorTabsEntryPoint with ordered NewBrowserTab then separator`() {
+    val urls = javaClass.classLoader.getResources("META-INF/plugin.xml").toList()
+    val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+    val doc = urls.firstNotNullOf { url ->
+      val parsed = url.openStream().use { factory.newDocumentBuilder().parse(it) }
+      val actions = parsed.getElementsByTagName("action")
+      var hasAction = false
+      for (i in 0 until actions.length) {
+        val el = actions.item(i) as org.w3c.dom.Element
+        if (el.getAttribute("id") == "j3.NewBrowserTab") hasAction = true
+      }
+      if (hasAction) parsed else null
+    }
+    val groups = doc.getElementsByTagName("group")
+    var editorTabsMenu: org.w3c.dom.Element? = null
+    for (i in 0 until groups.length) {
+      val el = groups.item(i) as org.w3c.dom.Element
+      if (el.getAttribute("id") == "j3.EditorTabsMenu") {
+        editorTabsMenu = el
+        break
+      }
+    }
+    assertTrue(editorTabsMenu != null, "group j3.EditorTabsMenu missing from plugin.xml")
+    val children = mutableListOf<org.w3c.dom.Element>()
+    val nodes = editorTabsMenu!!.childNodes
+    for (i in 0 until nodes.length) {
+      val node = nodes.item(i)
+      if (node is org.w3c.dom.Element) children += node
+    }
+    val addToGroup = children.filter { it.tagName == "add-to-group" }
+    assertTrue(
+      addToGroup.any { it.getAttribute("group-id") == "EditorTabsEntryPoint" && it.getAttribute("anchor") == "first" },
+      "j3.EditorTabsMenu must attach to EditorTabsEntryPoint with anchor=first",
+    )
+    val orderedItems = children.filter { it.tagName != "add-to-group" }.map {
+      if (it.tagName == "reference") "reference:${it.getAttribute("ref")}" else it.tagName
+    }
+    assertEquals(
+      listOf("reference:j3.NewBrowserTab", "separator"),
+      orderedItems,
+      "j3.EditorTabsMenu must contain j3.NewBrowserTab immediately followed by separator",
+    )
   }
 }

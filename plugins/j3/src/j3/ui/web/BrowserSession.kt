@@ -237,6 +237,9 @@ internal class LiveTab(
 
   override fun localResource(url: String) = if (closed || !currentFolder()) null else local?.read(url)?.takeIf { !closed && currentFolder() }
 
+  /** One-shot fallback for initial engine startup failure only; cleared once a page loads, fails, stops, or navigates elsewhere. */
+  @Volatile private var startupFallback: (() -> Unit)? = onStartupFailure
+
   fun start(address: String) {
     page = engine?.open(owner, agentCreated || local != null, this)
     if (page == null) {
@@ -265,6 +268,8 @@ internal class LiveTab(
 
   override fun state(address: String, title: String, loading: Boolean, back: Boolean, forward: Boolean, document: Long) {
     if (closed) return
+    // Once a real page exists/reports state, initial startup succeeded; the startup fallback no longer applies.
+    startupFallback = null
     // The page is there, and it is not where the user went: a redirect to another origin, or a load that was cancelled.
     // What is told of an earlier document says nothing of the one that is on its way.
     if (!loading) show { if (document >= it.document) it.ended() else it }
@@ -278,6 +283,7 @@ internal class LiveTab(
 
   override fun loadFailed(url: String) {
     if (closed || !webAddress(url)) return
+    startupFallback = null
     show { it.failsAt(url) }
     // The same load ends with an error of its own: the certificate says more.
     state.update { it.copy(address = url, loading = false, unavailable = true, certificate = it.certificate && it.address == url) }
@@ -285,6 +291,7 @@ internal class LiveTab(
 
   override fun certificateProblem(url: String) {
     if (closed || !webAddress(url)) return
+    startupFallback = null
     show { it.copy(moving = false) }
     state.update { it.copy(address = url, loading = false, unavailable = true, certificate = true) }
   }
@@ -334,10 +341,15 @@ internal class LiveTab(
   override fun blocked(reason: String, address: String?) {
     if (closed) return
     if (address != null) show { it.refusedAt(address) }
-    // Async engine startup failure before any page loaded: trigger fallback (e.g. open in system browser once).
-    val startupFallback = onStartupFailure
-    if (address == null && !state.value.loaded && startupFallback != null) {
-      startupFallback()
+    state.update { it.copy(notice = reason) }
+  }
+
+  override fun startupFailed(reason: String) {
+    if (closed) return
+    val fallback = startupFallback
+    startupFallback = null
+    if (fallback != null && !state.value.loaded) {
+      fallback()
       return
     }
     state.update { it.copy(notice = reason) }
@@ -356,6 +368,8 @@ internal class LiveTab(
   /** The user goes to [url]: by the address, a bookmark or the history. */
   override fun navigate(url: String) {
     if (!webAddress(url)) return blocked("Enter a valid HTTP or HTTPS address.")
+    // Navigating to a user-typed address cancels any fallback bound to the initial link.
+    startupFallback = null
     if (local != null) return beside(url)
     show { it.goesBy(url) }
     load(url)
@@ -393,6 +407,7 @@ internal class LiveTab(
     }
   }
   override fun stop() {
+    startupFallback = null
     show { it.arrived() }
     // Before the first page the engine may say nothing of it.
     state.update { it.copy(stopped = true, loading = it.loading && it.loaded) }

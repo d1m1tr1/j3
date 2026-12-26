@@ -463,12 +463,42 @@ class LiveTabTest {
 
   @Test
   fun `a link opens beside the tab with its profile, and private unless an agent actively controls it`() = tabs {
-    for (agentCreated in listOf(true, false)) for (control in BrowserControl.entries) {
-      val tab = tab(agentCreated, control)
+    // Independent truth table for every (agentCreated, control, initialUserOnly) -> (expectedTakenOver, expectedUserOnly).
+    data class Case(
+      val agentCreated: Boolean,
+      val control: BrowserControl,
+      val userOnly: Boolean,
+      val expectedTakenOver: Boolean,
+      val expectedUserOnly: Boolean,
+    )
+    val cases = listOf(
+      Case(agentCreated = true, control = BrowserControl.AGENT, userOnly = false, expectedTakenOver = false, expectedUserOnly = false),
+      Case(agentCreated = true, control = BrowserControl.NONE, userOnly = false, expectedTakenOver = false, expectedUserOnly = false),
+      Case(agentCreated = true, control = BrowserControl.USER, userOnly = false, expectedTakenOver = true, expectedUserOnly = false),
+      Case(agentCreated = false, control = BrowserControl.AGENT, userOnly = false, expectedTakenOver = false, expectedUserOnly = false),
+      Case(agentCreated = false, control = BrowserControl.NONE, userOnly = false, expectedTakenOver = true, expectedUserOnly = true),
+      Case(agentCreated = false, control = BrowserControl.USER, userOnly = false, expectedTakenOver = true, expectedUserOnly = true),
+      Case(agentCreated = false, control = BrowserControl.USER, userOnly = true, expectedTakenOver = true, expectedUserOnly = true),
+    )
+    for (c in cases) {
+      val host = TabHost(talk = { talk }, open = { opened += it; true }, ui = { EmptyCoroutineContext }, close = { closed += it })
+      val tab = createBrowserView(
+        testProject(), thread, UUID.randomUUID().toString(), "", c.agentCreated,
+        takenOver = c.control == BrowserControl.USER, userOnly = c.userOnly,
+        engine = engine, segment = 0, segmentNow = { 0 }, host = host,
+      ).also(open::add)
+      page.arrives("https://tern.example/a")
+      if (c.control == BrowserControl.AGENT) {
+        assertFalse(tab.act(thread, WebCommand.Read, BrowserGate { _, _ -> true }) { true }.error)
+        assertEquals(BrowserControl.AGENT, tab.state.value.control)
+      }
       opened.clear()
       tab.openInTab("https://tern.example/b", spot())
-      val (expectedTakenOver, expectedUserOnly) = childTabFlags(agentCreated, control, tab.state.value.userOnly)
-      assertEquals(listOf(NewTab("https://tern.example/b", agentCreated, takenOver = expectedTakenOver, segment = 0, offered = false, userOnly = expectedUserOnly)), opened)
+      assertEquals(
+        listOf(NewTab("https://tern.example/b", c.agentCreated, takenOver = c.expectedTakenOver, segment = 0, offered = false, userOnly = c.expectedUserOnly)),
+        opened,
+        "case $c",
+      )
       Disposer.dispose(tab)
     }
   }

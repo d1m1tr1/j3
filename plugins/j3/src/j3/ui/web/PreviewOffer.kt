@@ -38,14 +38,19 @@ internal class PreviewTarget(val project: Project, val threadId: String, private
     return agentId?.let { j3.agents.AgentDefinitions.byId(it)?.name } ?: "the agent"
   }
 
-  fun link(url: String, button: LinkButton = LinkButton.PRIMARY, modifier: Boolean = false) {
+  fun link(
+    url: String,
+    button: LinkButton = LinkButton.PRIMARY,
+    modifier: Boolean = false,
+    tooltipSawLocal: Boolean? = null,
+  ) {
     val address = browserUrl(url) ?: return
     scope.launch(Dispatchers.EDT) {
       val enabled = browserEnabled()
-      val local = enabled && resolveLocalPreview(address)
+      val fresh = if (enabled) resolveLocalPreviewFresh(address) else LocalLookupState.REMOTE
       if (project.isDisposed) return@launch
       val setting = j3.settings.J3SettingsService.getInstance().values.value.linkOpen
-      when (decideLink(address, local, button, modifier, setting, enabled)) {
+      when (decideLinkAfterFreshCheck(address, tooltipSawLocal, fresh, button, modifier, setting, enabled)) {
         LinkTarget.J3_PREVIEW -> openLocalPreview(project, threadId, address)
         LinkTarget.J3_USER -> openUserLink(project, threadId, address)
         LinkTarget.SYSTEM -> BrowserUtil.browse(address)
@@ -54,20 +59,31 @@ internal class PreviewTarget(val project: Project, val threadId: String, private
     }
   }
 
-  fun openMenu(url: String, setting: j3.settings.LinkOpen) {
+  fun openMenu(url: String, setting: j3.settings.LinkOpen, anchor: MenuAnchor? = captureMenuAnchor()) {
     val address = browserUrl(url) ?: return
     scope.launch(Dispatchers.EDT) {
       val enabled = browserEnabled()
-      val local = enabled && resolveLocalPreview(address)
+      val fresh = if (enabled) resolveLocalPreviewFresh(address) else LocalLookupState.REMOTE
+      val local = enabled && fresh == LocalLookupState.LOCAL
       if (project.isDisposed) return@launch
       val entries = linkMenuEntries(local, setting, enabled, agentName = agentName())
-      showThreadLinkMenu(entries) { act ->
+      showThreadLinkMenu(entries, anchor) { act ->
         when (act) {
           LinkMenuAct.SYSTEM -> openInSystem(address)
-          LinkMenuAct.J3 -> if (local) openLocalPreview(project, threadId, address) else openUserLink(project, threadId, address)
+          LinkMenuAct.J3 -> if (local) openPreviewFreshOrSafe(address) else openUserLink(project, threadId, address)
           LinkMenuAct.COPY -> copyAddress(address)
         }
       }
+    }
+  }
+
+  private fun openPreviewFreshOrSafe(address: String) {
+    scope.launch(Dispatchers.EDT) {
+      val enabled = browserEnabled()
+      val fresh = if (enabled) resolveLocalPreviewFresh(address) else LocalLookupState.REMOTE
+      if (project.isDisposed) return@launch
+      if (enabled && fresh == LocalLookupState.LOCAL) openLocalPreview(project, threadId, address)
+      else BrowserUtil.browse(address)
     }
   }
 
@@ -75,10 +91,10 @@ internal class PreviewTarget(val project: Project, val threadId: String, private
     val address = browserUrl(url) ?: return
     scope.launch(Dispatchers.EDT) {
       val enabled = browserEnabled()
-      val local = enabled && resolveLocalPreview(address)
+      val fresh = if (enabled) resolveLocalPreviewFresh(address) else LocalLookupState.REMOTE
       if (project.isDisposed) return@launch
       if (!enabled) BrowserUtil.browse(address)
-      else if (local) openLocalPreview(project, threadId, address)
+      else if (fresh == LocalLookupState.LOCAL) openLocalPreview(project, threadId, address)
       else openUserLink(project, threadId, address)
     }
   }
