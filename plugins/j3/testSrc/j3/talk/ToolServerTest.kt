@@ -1692,7 +1692,7 @@ class ToolServerTest {
     }
     assertEquals(toolInstructions(setOf(TOOL_SHOW_FILE), false, "claude", true), of("claude", true))
     assertEquals(toolInstructions(setOf(TOOL_SHOW_FILE), false, "codex", false), of("codex", false))
-    assertTrue(of("claude", true) != of("codex", true))
+    assertTrue(of("claude", true) != of("antigravity", true))
   }
 
   @Test

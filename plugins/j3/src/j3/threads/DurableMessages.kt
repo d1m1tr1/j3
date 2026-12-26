@@ -17,7 +17,7 @@ enum class DurableKind {
   /** User pressed a button (sent answers, card main button, Continue). Always starts a turn. */
   USER_PRESSED,
 
-  /** End of a wait or second opinion. The turn that it starts counts toward [AUTO_CONTINUE_LIMIT]. */
+  /** End of a wait, a second opinion or a background command. The turn that it starts counts toward [AUTO_CONTINUE_LIMIT]. */
   AUTO_CONTINUATION,
 
   /** Cancel, Dismiss, or Stop waiting. Never starts a turn; goes with the next message. */
@@ -60,7 +60,7 @@ fun formatDurableText(message: DurableMessage): String {
   val repeated = if (message.deliveredCount > 0 || message.tries > 0) " (delivered again; ignore if already handled)" else ""
   val origin = when (message.kind) {
     DurableKind.USER_PRESSED -> "j3 message from user action"
-    DurableKind.AUTO_CONTINUATION -> "j3 message about a finished wait or review"
+    DurableKind.AUTO_CONTINUATION -> "j3 message about a finished wait, review or command"
     DurableKind.PASSIVE_NOTE -> "j3 note"
   }
   return "[j3: $origin · id ${message.id}$repeated]\n${message.text}"

@@ -28,11 +28,11 @@ internal fun readsInstructions(agentId: String): Boolean = agentId in READS_INST
 
 /**
  * What [agentId] should do with a long command; null when there is nothing to say. Antigravity goes on without waiting
- * by itself. Codex has background commands, but nothing wakes it at their end yet: it is not told to end its turn.
+ * by itself. Claude's own program wakes it at the end of its background command, and j3 wakes Codex ([commandEndMessage]).
  */
 internal fun longCommandWords(agentId: String?): String? = when (agentId) {
-  null, "codex", "antigravity" -> null
-  "claude" -> "A command over 2 minutes: run it in the background, it wakes you when it ends."
+  null, "antigravity" -> null
+  "claude", "codex" -> "A command over 2 minutes: run it in the background, it wakes you when it ends."
   else -> "Messages to you can wait until your turn ends: run long commands in parts."
 }
 
@@ -53,16 +53,17 @@ internal fun worthTelling(tools: Set<String>, thread: j3.threads.J3Thread, repo:
 /**
  * How long a command of the agent held the last turn of [items], in milliseconds: from the end of the last call that ran
  * beside it to its own. A second command beside it holds the turn as well: that one counts from its start. A command that the user was asked about does not count, because the time holds their answer too, nor
- * does one of a subagent. Zero for none.
+ * does one of a subagent, nor one that went on in the background: its end is not one of the turn. Zero for none.
  */
 internal fun heldByCommand(items: List<TranscriptItem>): Long {
   val turn = items.drop(items.indexOfLast { j3.ui.chat.startsTurn(it) } + 1)
   val calls = turn.filterIsInstance<TranscriptItem.ToolCall>().filter { it.parent == null }
   val asked = turn.filterIsInstance<TranscriptItem.Permission>().filter { !it.automatic }.mapTo(HashSet()) { it.toolCallKey }
+  val behind = items.filterIsInstance<TranscriptItem.Background>().mapTo(HashSet()) { it.toolKey }
   return calls.maxOfOrNull { call ->
     val start = call.startedAt
     val end = call.endedAt
-    if (call.kind != "execute" || start == null || end == null || end < start || call.key in asked) 0L
+    if (call.kind != "execute" || start == null || end == null || end < start || call.key in asked || call.key in behind) 0L
     else end - calls.maxOf { other ->
       val began = other.startedAt
       // One that ended before it began, as the clock was set back, says nothing of when it ran.
