@@ -6,10 +6,7 @@ import kotlinx.coroutines.runBlocking
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
-import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.deleteRecursively
 
 private val LOG = logger<AdapterSource>()
 
@@ -163,7 +160,6 @@ internal class ShippedAdapter(
     is NodeHere.Good -> AgentInstallException("Could not lay out the $name adapter: its folder could not be written.")
   }
 
-  @OptIn(ExperimentalPathApi::class)
   private fun laidOut(): Path = synchronized(INSTALL_LOCK) {
     val script = script()
     if (isWhole()) return script
@@ -171,10 +167,10 @@ internal class ShippedAdapter(
     val staging = Files.createTempDirectory(script.parent.parent, STAGING)
     try {
       // In one step: a node of another thread can be reading the file.
-      Files.move(Files.write(staging.resolve("$id.mjs"), code()), script, StandardCopyOption.ATOMIC_MOVE)
+      moveWhole(Files.write(staging.resolve("$id.mjs"), code()), script)
     }
     finally {
-      staging.deleteRecursively()
+      cleanUp(staging)
     }
     return script
   }

@@ -15,8 +15,6 @@ import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import kotlin.io.path.ExperimentalPathApi
-import kotlin.io.path.deleteRecursively
 
 /*
  * The adapter of Claude Code as npm packages (#111, spec 2026-12-25). j3 ships a `package.json` and a
@@ -111,7 +109,6 @@ internal class NpmInstaller(
     Files.isRegularFile(folder.resolve(adapter.script)) && Files.isRegularFile(folder.resolve("node_modules/.package-lock.json")) && adapter.packages.all { Files.isDirectory(folder.resolve(it)) }
 
   /** Runs [npm], the program or a node with npm's script, in the environment [env]. The user's settings of npm count: its registry and its proxy. */
-  @OptIn(ExperimentalPathApi::class)
   fun install(adapter: NpmAdapter, npm: List<String>, env: Map<String, String>): Path = synchronized(INSTALL_LOCK) {
     installed(adapter)?.let { return it }
     refuseInUse(folderOf(adapter), adapter.name, running)
@@ -131,7 +128,7 @@ internal class NpmInstaller(
         replaceFolder(made, folderOf(adapter))
       }
       finally {
-        staging.deleteRecursively()
+        cleanUp(staging)
       }
     }
     catch (e: IOException) {
@@ -139,7 +136,7 @@ internal class NpmInstaller(
       throw AgentInstallException("Could not install the ${adapter.name}: its folder could not be written.")
     }
     finally {
-      if (!existedBefore && installed(adapter) == null) agentDir.deleteRecursively()
+      if (!existedBefore && installed(adapter) == null) cleanUp(agentDir)
     }
     return folderOf(adapter).resolve(adapter.script)
   }

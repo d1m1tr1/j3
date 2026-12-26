@@ -64,6 +64,45 @@ class AgentInstallerTest {
   }
 
   @Test
+  fun `a folder that is held for a moment is moved when it is free`() = withTempHome { home ->
+    val made = Files.createDirectories(home.resolve("made"))
+    Files.writeString(made.resolve("a"), "x")
+    var tries = 0
+    val held: (Path, Path) -> Unit = { from, to -> if (++tries < 4) throw java.nio.file.AccessDeniedException("$from") else Files.move(from, to) }
+    moveWhole(made, home.resolve("there"), waitMs = 10_000, move = held)
+    assertEquals(4, tries)
+    assertEquals("x", Files.readString(home.resolve("there/a")))
+  }
+
+  @Test
+  fun `a folder that stays held, is not there, or lies where nothing is waited for fails with its own error`() = withTempHome { home ->
+    var tries = 0
+    val held: (Path, Path) -> Unit = { from, _ -> tries++; throw java.nio.file.AccessDeniedException("$from") }
+    assertThrows(java.nio.file.AccessDeniedException::class.java) { moveWhole(home.resolve("a"), home.resolve("b"), waitMs = 300, move = held) }
+    assertTrue(tries > 1)
+    tries = 0
+    assertThrows(java.nio.file.AccessDeniedException::class.java) { moveWhole(home.resolve("a"), home.resolve("b"), waitMs = 0, move = held) }
+    assertEquals(1, tries)
+    val began = System.nanoTime()
+    assertThrows(java.nio.file.NoSuchFileException::class.java) { moveWhole(home.resolve("a"), home.resolve("b"), waitMs = 10_000) }
+    assertTrue(System.nanoTime() - began < 5_000_000_000)
+  }
+
+  @Test
+  fun `the end of j3 ends the wait for a held folder, and the version that was there is back`() = withTempHome { home ->
+    val target = Files.createDirectories(home.resolve("1.0.0"))
+    Files.writeString(target.resolve("a"), "old")
+    val made = Files.createDirectories(home.resolve("made"))
+    val move: (Path, Path) -> Unit = { from, to ->
+      if (from == made) { Thread.currentThread().interrupt(); throw java.nio.file.AccessDeniedException("$from") }
+      Files.move(from, to)
+    }
+    assertThrows(InstallStopped::class.java) { replaceFolder(made, target) { from, to -> moveWhole(from, to, waitMs = 10_000, move = move) } }
+    Thread.interrupted()
+    assertEquals("old", Files.readString(target.resolve("a")))
+  }
+
+  @Test
   fun `files that are executable in the archive stay executable`() = withTempHome { home ->
     val zipFile = Files.createTempFile("agent", ".zip").also { Files.delete(it) }
     java.nio.file.FileSystems.newFileSystem(zipFile, mapOf("create" to "true", "enablePosixFileAttributes" to "true")).use { fs ->

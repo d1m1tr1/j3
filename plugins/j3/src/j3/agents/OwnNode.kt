@@ -90,6 +90,9 @@ internal class NodeProblem(val trouble: NodeTrouble, message: String) : AgentIns
 /** The names of npm's files and the sum of the program, in the folder of j3's Node.js. */
 private const val PARTS = ".j3-parts"
 
+/** The first run of a program that just came can take long: the antivirus of Windows reads all of it before it starts. */
+private const val FIRST_RUN_LIMIT_MS = 60_000L
+
 /** The one Node.js of j3's own in the app, in `<root>/node/<version>`. [pkg] is asked once, off the UI thread. */
 internal class OwnNode(
   private val pkg: () -> AgentPackage?, private val root: () -> Path = { J3Paths.home() },
@@ -150,7 +153,7 @@ internal class OwnNode(
     val build = checkNotNull(made)
     val program = folder.resolve(build.command)
     if (!Files.isRegularFile(npmScript(folder))) throw NodeProblem(NodeTrouble.CHECK, versionWord("node.noNpm"))
-    if (runBlocking { AgentProbe().versionOf(program.toString(), withWholePath(System.getenv())) } != build.version) {
+    if (runBlocking { AgentProbe().versionOf(program.toString(), withWholePath(System.getenv()), FIRST_RUN_LIMIT_MS) } != build.version) {
       runsNot = true
       throw NodeProblem(NodeTrouble.DOWNLOAD, versionWord("node.runsNot"))
     }

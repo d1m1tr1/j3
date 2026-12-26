@@ -28,10 +28,10 @@ class OwnNodeTest {
   private fun nodeText(version: String = "v$NODE_VERSION") =
     "#!/bin/sh\necho \"\$PATH|\$*\" >> '$dir/calls'\nif [ \"\$1\" = --version ]; then echo $version; exit 0; fi\n/bin/mkdir -p node_modules/a; echo x > node_modules/a/index.js; echo {} > node_modules/.package-lock.json\n"
 
-  private fun archive(vararg more: ByteArray, version: String = "v$NODE_VERSION", npm: Boolean = true): ByteArray = tarGzOf(
+  private fun archive(vararg more: ByteArray, version: String = "v$NODE_VERSION", npm: Boolean = true, program: String = nodeText(version)): ByteArray = tarGzOf(
     *listOfNotNull(
       tarEntry("$top/", type = '5', mode = "0000755"), tarEntry("$top/LICENSE", "the licence"), tarEntry("$top/README.md", "read me"),
-      tarEntry("$top/include/node/node.h", "a header"), tarEntry("$top/bin/", type = '5', mode = "0000755"), tarEntry("$top/bin/node", nodeText(version), mode = "0000755"),
+      tarEntry("$top/include/node/node.h", "a header"), tarEntry("$top/bin/", type = '5', mode = "0000755"), tarEntry("$top/bin/node", program, mode = "0000755"),
       tarEntry("$top/bin/npm", type = '2', link = "../lib/node_modules/npm/bin/npm-cli.js"), tarEntry("$top/bin/npx", type = '2', link = "../lib/node_modules/npm/bin/npx-cli.js"),
       tarEntry("$top/bin/corepack", type = '2', link = "../lib/node_modules/corepack/dist/corepack.js"),
       if (npm) tarEntry("$top/lib/node_modules/npm/bin/npm-cli.js", "npm") else null, tarEntry("$top/lib/node_modules/npm/lib/deep/er.js", "more"),
@@ -168,6 +168,28 @@ class OwnNodeTest {
     assertNull(own.build)
     assertFalse(Files.exists(home.resolve("node")))
     assertEquals(versionWord("node.noNpm"), get(own(archive(npm = false)).shared).exceptionOrNull()?.message)
+  }
+
+  @Test
+  fun `a first run of more than five seconds, as the antivirus of Windows makes it, is waited for`() {
+    val slow = nodeText().replace("then echo", "then /bin/sleep 5.3; echo")
+    assertTrue("sleep" in slow)
+    val own = own(archive(program = slow))
+    assertEquals(NodeHere.Good(node, NODE_VERSION, own = true), get(own.shared).getOrThrow())
+  }
+
+  @Test
+  fun `what cannot be cleaned up after a failure does not hide the failure`() {
+    // A program that holds its folder, as Windows holds one that ran a moment ago: here the folder cannot be written.
+    val stuck = "#!/bin/sh\n/bin/chmod 555 \"\$(/usr/bin/dirname \"\$0\")\"\necho v1.0.0\n"
+    val own = own(archive(program = stuck))
+    try {
+      val problem = get(own.shared).exceptionOrNull()
+      assertEquals(versionWord("node.runsNot"), problem?.message)
+    }
+    finally {
+      Files.walk(home.resolve("node")).use { all -> all.filter { Files.isDirectory(it) }.forEach { it.toFile().setWritable(true) } }
+    }
   }
 
   @Test

@@ -10,9 +10,11 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.nio.file.FileSystemException
 import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermission
@@ -185,7 +187,6 @@ class AgentInstaller(
   /** One install at a time in the whole app: two threads that both need the agent must not download it twice or undo each other. */
   fun install(pkg: AgentPackage, read: (Long) -> Unit = {}): Path = synchronized(INSTALL_LOCK) { installLocked(pkg, read) }
 
-  @OptIn(ExperimentalPathApi::class)
   private fun installLocked(pkg: AgentPackage, read: (Long) -> Unit): Path {
     installed(pkg)?.let { return it }
     refuseInUse(versionDir(pkg), pkg.name, running)
@@ -224,8 +225,8 @@ class AgentInstaller(
       return commandPath(pkg)
     }
     finally {
-      staging.deleteRecursively()
-      if (!existedBefore && installed(pkg) == null) agentDir.deleteRecursively()
+      cleanUp(staging)
+      if (!existedBefore && installed(pkg) == null) cleanUp(agentDir)
     }
   }
 
@@ -335,15 +336,51 @@ catch (_: IOException) {
 /** What the folder of an install that runs begins with. The rest is a number. */
 internal const val STAGING = "installing-"
 
+/** How long a move waits on Windows for a file that is held. */
+private val HELD_WAIT_MS = if (System.getProperty("os.name").orEmpty().startsWith("Windows")) 20_000L else 0L
+
+/**
+ * Moves [from] to [to] in one step. Windows refuses that while a program that just ran, or the antivirus that looks at
+ * it, still holds a file in there: there the move is tried again for [waitMs].
+ */
+internal fun moveWhole(from: Path, to: Path, waitMs: Long = HELD_WAIT_MS, move: (Path, Path) -> Unit = { a, b -> Files.move(a, b, StandardCopyOption.ATOMIC_MOVE) }) {
+  val until = System.nanoTime() + waitMs * 1_000_000
+  while (true) {
+    try {
+      return move(from, to)
+    }
+    catch (e: NoSuchFileException) {
+      throw e
+    }
+    catch (e: FileSystemException) {
+      if (System.nanoTime() >= until) throw e
+    }
+    try {
+      Thread.sleep(HELD_LOOK_MS)
+    }
+    catch (_: InterruptedException) {
+      throw InstallStopped()
+    }
+  }
+}
+
+private const val HELD_LOOK_MS = 100L
+
+/** Takes away what an install does not need any more. What is held stays until the next start of j3, and is no reason for the install to fail, nor hides why it did. */
+@OptIn(ExperimentalPathApi::class)
+internal fun cleanUp(folder: Path) {
+  try { folder.deleteRecursively() } catch (e: IOException) { logger<AgentInstaller>().info("j3: a folder of an install was left (${e.javaClass.simpleName})") }
+}
+
 /** Puts [made] in the place of [target]. What was there goes out of the way first and is deleted only when the new one is in its place. */
 @OptIn(ExperimentalPathApi::class)
-internal fun replaceFolder(made: Path, target: Path) {
-  val old = if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) Files.move(target, goingPlace(target), StandardCopyOption.ATOMIC_MOVE) else null
+internal fun replaceFolder(made: Path, target: Path, move: (Path, Path) -> Unit = { from, to -> moveWhole(from, to) }) {
+  val old = if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) goingPlace(target).also { move(target, it) } else null
   try {
-    Files.move(made, target, StandardCopyOption.ATOMIC_MOVE)
+    move(made, target)
   }
-  catch (e: IOException) {
-    old?.let { Files.move(it, target, StandardCopyOption.ATOMIC_MOVE) }
+  catch (e: Exception) {
+    old?.let { move(it, target) }
     throw e
   }
   // One that cannot be deleted whole is no version any more, and goes at the next start.
