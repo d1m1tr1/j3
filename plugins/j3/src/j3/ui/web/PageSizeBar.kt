@@ -81,6 +81,7 @@ private const val NUM_BOX_PAD_Y = 6
 internal class PageSizeBar(
   private val onPick: (PageSize?) -> Unit,
   private val onOwn: () -> Unit,
+  private val isFocused: (NumberBox) -> Boolean = { it.isFocusOwner },
 ) : JPanel(BorderLayout(JBUI.scale(KitSpace.s2), 0)) {
   private val smallFont: Font = UIUtil.getLabelFont().let { it.deriveFont(kitType(it.size).secondary.size.toFloat()) }
   private var current: PageSize? = null
@@ -99,10 +100,10 @@ internal class PageSizeBar(
     addActionListener { showPresetPopup() }
   }
 
-  internal val widthField = NumberBox(smallFont) { applyNumbers() }.apply {
+  internal val widthField = NumberBox(smallFont, { updating }) { applyNumbers() }.apply {
     getAccessibleContext().accessibleName = "Page width"
   }
-  internal val heightField = NumberBox(smallFont) { applyNumbers() }.apply {
+  internal val heightField = NumberBox(smallFont, { updating }) { applyNumbers() }.apply {
     getAccessibleContext().accessibleName = "Page height"
   }
   private val timesLabel = JLabel("×").apply {
@@ -177,8 +178,15 @@ internal class PageSizeBar(
     presetButton.getAccessibleContext().accessibleName = browserWord("menu.size") + ": " + size.label
     updating = true
     try {
-      if (!widthField.isFocusOwner) widthField.text = size.width.toString()
-      if (!heightField.isFocusOwner) heightField.text = size.height.toString()
+      // Only preserve a focused field's text if the user actually edited it; an untouched focused field tracks newer sizes.
+      if (!isFocused(widthField) || !widthField.dirty) {
+        widthField.text = size.width.toString()
+        widthField.dirty = false
+      }
+      if (!isFocused(heightField) || !heightField.dirty) {
+        heightField.text = size.height.toString()
+        heightField.dirty = false
+      }
       widthField.invalid = false
       heightField.invalid = false
     }
@@ -221,6 +229,19 @@ internal class PageSizeBar(
 
   private fun applyNumbers() {
     if (updating) return
+    // Ignore untouched fields on focus-lost/Enter so a focused field never overwrites a newer agent size with stale text (#130).
+    if (!widthField.dirty && !heightField.dirty) {
+      val ps = current ?: return
+      updating = true
+      try {
+        widthField.text = ps.width.toString()
+        heightField.text = ps.height.toString()
+      }
+      finally {
+        updating = false
+      }
+      return
+    }
     val w = widthField.text.trim().toIntOrNull()
     val h = heightField.text.trim().toIntOrNull()
     val okW = w != null && w in PAGE_SIZE_MIN..PAGE_SIZE_MAX
@@ -233,6 +254,8 @@ internal class PageSizeBar(
     widthField.repaint()
     heightField.repaint()
     if (!okW || !okH || w == null || h == null || !validPageSize(w, h)) return
+    widthField.dirty = false
+    heightField.dirty = false
     val ps = current
     if (ps != null && ps.width == w && ps.height == h) return
     val matchedPreset = SizePreset.entries.firstOrNull { (it.width == w && it.height == h) || (it.height == w && it.width == h) }
@@ -241,8 +264,9 @@ internal class PageSizeBar(
 }
 
 /** Compact numeric field (4 digits) with rounded Kit border and danger edge on out-of-range input. */
-internal class NumberBox(small: Font, onCommit: () -> Unit) : JTextField(4) {
+internal class NumberBox(small: Font, private val isUpdating: () -> Boolean, onCommit: () -> Unit) : JTextField(4) {
   var invalid: Boolean = false
+  var dirty: Boolean = false
 
   init {
     font = small
@@ -251,6 +275,11 @@ internal class NumberBox(small: Font, onCommit: () -> Unit) : JTextField(4) {
     horizontalAlignment = SwingConstants.CENTER
     isOpaque = false
     border = JBUI.Borders.empty(KitSpace.s0_5, KitSpace.s1)
+    document.addDocumentListener(object : javax.swing.event.DocumentListener {
+      override fun insertUpdate(e: javax.swing.event.DocumentEvent) { if (!isUpdating()) dirty = true }
+      override fun removeUpdate(e: javax.swing.event.DocumentEvent) { if (!isUpdating()) dirty = true }
+      override fun changedUpdate(e: javax.swing.event.DocumentEvent) { if (!isUpdating()) dirty = true }
+    })
     addActionListener { onCommit() }
     addFocusListener(object : FocusAdapter() {
       override fun focusLost(e: FocusEvent) {

@@ -61,6 +61,9 @@ interface TalkLink {
   /** The user stopped [threadId]'s turn: a card of it that waits for the user is withdrawn, and sends nothing. */
   fun stopped(threadId: String) {}
 
+  /** Turn-specific form of [stopped] so stopping an earlier turn never clears a newer turn's agent page size (#130). */
+  fun stopped(threadId: String, turnStartedAt: Long?) = stopped(threadId)
+
   /**
    * The user changed the agent of [threadId]. A card of the agent before that waits is withdrawn. The threads of
    * [waiting] each have a message in its queue that was meant for the agent before: they are told that it waits.
@@ -1317,14 +1320,16 @@ class TalkService(
    */
   private val leases = Any()
 
-  override fun stopped(threadId: String) {
+  override fun stopped(threadId: String) = stopped(threadId, null)
+
+  override fun stopped(threadId: String, turnStartedAt: Long?) {
     val withdrawn = synchronized(lock) {
       workClaims.forget(threadId)
       stops[threadId] = (stops[threadId] ?: 0L) + 1
       asks.entries.filter { it.value.first == threadId }.mapNotNull { (key, ask) -> ask.takeIf { asks.remove(key, it) } }
     }
     for ((_, waiting) in withdrawn) waiting.cancel(false)
-    try { browserTurnEnded(threadId, null) }
+    try { browserTurnEnded(threadId, turnStartedAt) }
     catch (_: Exception) {}
   }
 

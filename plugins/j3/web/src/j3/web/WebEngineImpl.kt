@@ -20,6 +20,9 @@ import j3.browser.BrowserDiagnostics
 import j3.browser.MainLoad
 import j3.browser.PagePoint
 import j3.browser.PageSize
+import j3.browser.ScaledMouseDispatch
+import j3.browser.ScaledMouseKind
+import j3.browser.ScaledPointerTracker
 import j3.browser.ViewportFit
 import j3.browser.WebCommand
 import j3.browser.WebEdit
@@ -268,18 +271,19 @@ internal class ChromiumPage(
     activePageSize = size
     onEdt {
       scaledHost?.applyPageSize(size)
-      if (usable()) {
-        scope.launch { controls?.applyEmulation(size) }
+      val ctrl = controls
+      if (usable() && ctrl != null && ctrl.shouldReconcileEmulation(size)) {
+        scope.launch { ctrl.applyEmulation(size) }
       }
     }
   }
 
-  /** Applies [size] to the Swing host on EDT without re-entering [PageControls]. */
-  internal suspend fun applyHostPageSize(size: PageSize?) {
+  /** Applies [size] to both [activePageSize] and the Swing host on EDT only if [allowed] still holds right before mutation (#130). */
+  internal suspend fun applyHostPageSize(size: PageSize?, allowed: () -> Boolean): Boolean = withContext(Dispatchers.EDT) {
+    if (closed || !usable() || !allowed()) return@withContext false
     activePageSize = size
-    withContext(Dispatchers.EDT) {
-      if (!closed) scaledHost?.applyPageSize(size)
-    }
+    scaledHost?.applyPageSize(size)
+    true
   }
 
   /** The last right click, and the frame that it was in. */
@@ -399,9 +403,12 @@ internal class ChromiumPage(
     changed()
     if (committed) onEdt {
       keepZoom()
-      // Always reconcile all three CDP emulation settings on every committed document, including normal (null) state (#130).
+      // Reconcile CDP emulation on committed loads only when fixed touch emulation is active or cleanup is still pending (#130).
       val desired = activePageSize
-      scope.launch { controls?.applyEmulation(desired) }
+      val ctrl = controls
+      if (ctrl != null && ctrl.shouldReconcileEmulation(desired)) {
+        scope.launch { ctrl.applyEmulation(desired) }
+      }
     }
   }
 
@@ -560,8 +567,7 @@ private class ScaledPageHost(
   @Volatile private var pageSize: PageSize? = null
   @Volatile private var lastFit: ViewportFit? = null
   @Volatile private var lastPageCursor: java.awt.Cursor = java.awt.Cursor.getDefaultCursor()
-  private var pressedInPage: Boolean = false
-  private var pointerInPage: Boolean = false
+  private val pointer = ScaledPointerTracker()
   private val ground = JBColor(0xF2F3F5, 0x1E1F22)
   private val edge = JBColor(0xD3D5DB, 0x393B40)
 
@@ -572,13 +578,9 @@ private class ScaledPageHost(
       addMouseListener(object : MouseAdapter() {
         override fun mousePressed(e: MouseEvent) { handlePressed(e) }
         override fun mouseReleased(e: MouseEvent) { handleReleased(e) }
-        override fun mouseClicked(e: MouseEvent) { forwardInside(e) }
+        override fun mouseClicked(e: MouseEvent) { handleClicked(e) }
         override fun mouseEntered(e: MouseEvent) { handleMoved(e) }
-        override fun mouseExited(e: MouseEvent) {
-          pointerInPage = false
-          if (!pressedInPage) cursor = java.awt.Cursor.getDefaultCursor()
-          forwardInside(e)
-        }
+        override fun mouseExited(e: MouseEvent) { handleHostExited(e) }
       })
       addMouseMotionListener(object : MouseMotionAdapter() {
         override fun mouseMoved(e: MouseEvent) { handleMoved(e) }
@@ -608,15 +610,14 @@ private class ScaledPageHost(
     val next = runCatching { java.awt.Cursor(cursorType) }.getOrDefault(java.awt.Cursor.getDefaultCursor())
     lastPageCursor = next
     SwingUtilities.invokeLater {
-      if (pageSize != null && (pointerInPage || pressedInPage)) glass.cursor = next
+      if (pageSize != null && (pointer.pointerInside || pointer.hasPressed)) glass.cursor = next
     }
   }
 
   fun applyPageSize(size: PageSize?) {
     pageSize = size
     if (size == null) {
-      pressedInPage = false
-      pointerInPage = false
+      pointer.reset()
       lastPageCursor = java.awt.Cursor.getDefaultCursor()
       glass.cursor = java.awt.Cursor.getDefaultCursor()
     }
@@ -680,66 +681,79 @@ private class ScaledPageHost(
     g.drawRect(fit.offsetX, fit.offsetY, (fit.drawnWidth - 1).coerceAtLeast(0), (fit.drawnHeight - 1).coerceAtLeast(0))
   }
 
+  private fun syncCursor() {
+    glass.cursor = if (pointer.pointerInside || pointer.hasPressed) lastPageCursor else java.awt.Cursor.getDefaultCursor()
+  }
+
   private fun handlePressed(e: MouseEvent) {
     val ps = pageSize ?: return
     val fit = lastFit ?: fitViewport(width, height, ps.width, ps.height)
     val pt = tabToPage(e.x, e.y, fit, ps.width, ps.height)
-    if (pt == null) {
-      pressedInPage = false
-      return
-    }
-    pressedInPage = true
-    pointerInPage = true
-    glass.cursor = lastPageCursor
-    inputTarget.requestFocusInWindow()
-    dispatchMouse(e, pt)
+    val events = pointer.onPress(pt, e.button)
+    syncCursor()
+    if (events.isNotEmpty()) inputTarget.requestFocusInWindow()
+    for (ev in events) dispatchMapped(e, ev)
   }
 
   private fun handleDragged(e: MouseEvent) {
     val ps = pageSize ?: return
-    if (!pressedInPage) return
     val fit = lastFit ?: fitViewport(width, height, ps.width, ps.height)
-    dispatchMouse(e, tabToPageClamped(e.x, e.y, fit, ps.width, ps.height))
+    val clamped = tabToPageClamped(e.x, e.y, fit, ps.width, ps.height)
+    for (ev in pointer.onDrag(clamped)) dispatchMapped(e, ev)
   }
 
   private fun handleReleased(e: MouseEvent) {
     val ps = pageSize ?: return
     val fit = lastFit ?: fitViewport(width, height, ps.width, ps.height)
-    val wasPressed = pressedInPage
-    pressedInPage = false
-    val pt = if (wasPressed) tabToPageClamped(e.x, e.y, fit, ps.width, ps.height)
-             else tabToPage(e.x, e.y, fit, ps.width, ps.height) ?: return
-    dispatchMouse(e, pt)
-    if (tabToPage(e.x, e.y, fit, ps.width, ps.height) == null) {
-      pointerInPage = false
-      glass.cursor = java.awt.Cursor.getDefaultCursor()
-    }
+    val inside = tabToPage(e.x, e.y, fit, ps.width, ps.height)
+    val clamped = tabToPageClamped(e.x, e.y, fit, ps.width, ps.height)
+    val events = pointer.onRelease(inside, clamped, e.button)
+    syncCursor()
+    for (ev in events) dispatchMapped(e, ev)
+  }
+
+  private fun handleClicked(e: MouseEvent) {
+    val ps = pageSize ?: return
+    val fit = lastFit ?: fitViewport(width, height, ps.width, ps.height)
+    val inside = tabToPage(e.x, e.y, fit, ps.width, ps.height)
+    for (ev in pointer.onClick(inside, e.button)) dispatchMapped(e, ev)
   }
 
   private fun handleMoved(e: MouseEvent) {
     val ps = pageSize ?: return
     val fit = lastFit ?: fitViewport(width, height, ps.width, ps.height)
-    val pt = tabToPage(e.x, e.y, fit, ps.width, ps.height)
-    if (pt == null) {
-      pointerInPage = false
-      if (!pressedInPage) glass.cursor = java.awt.Cursor.getDefaultCursor()
-      return
-    }
-    pointerInPage = true
-    glass.cursor = lastPageCursor
-    dispatchMouse(e, pt)
+    val inside = tabToPage(e.x, e.y, fit, ps.width, ps.height)
+    val clamped = tabToPageClamped(e.x, e.y, fit, ps.width, ps.height)
+    val events = pointer.onMove(inside, clamped)
+    syncCursor()
+    for (ev in events) dispatchMapped(e, ev)
   }
 
-  private fun forwardInside(e: MouseEvent) {
+  private fun handleHostExited(e: MouseEvent) {
     val ps = pageSize ?: return
     val fit = lastFit ?: fitViewport(width, height, ps.width, ps.height)
-    val pt = tabToPage(e.x, e.y, fit, ps.width, ps.height) ?: return
-    dispatchMouse(e, pt)
+    val clamped = tabToPageClamped(e.x, e.y, fit, ps.width, ps.height)
+    val events = pointer.onHostExit(clamped)
+    syncCursor()
+    for (ev in events) dispatchMapped(e, ev)
   }
 
-  private fun dispatchMouse(e: MouseEvent, pt: PagePoint) {
+  private fun dispatchMapped(e: MouseEvent, ev: ScaledMouseDispatch) {
+    val id = when (ev.kind) {
+      ScaledMouseKind.ENTERED -> MouseEvent.MOUSE_ENTERED
+      ScaledMouseKind.EXITED -> MouseEvent.MOUSE_EXITED
+      ScaledMouseKind.MOVED -> MouseEvent.MOUSE_MOVED
+      ScaledMouseKind.PRESSED -> MouseEvent.MOUSE_PRESSED
+      ScaledMouseKind.DRAGGED -> MouseEvent.MOUSE_DRAGGED
+      ScaledMouseKind.RELEASED -> MouseEvent.MOUSE_RELEASED
+      ScaledMouseKind.CLICKED -> MouseEvent.MOUSE_CLICKED
+    }
+    val boundary = ev.kind == ScaledMouseKind.ENTERED || ev.kind == ScaledMouseKind.EXITED
+    val button = if (boundary) MouseEvent.NOBUTTON else e.button
+    val clicks = if (boundary) 0 else e.clickCount
+    val popup = if (boundary) false else e.isPopupTrigger
     inputTarget.dispatchEvent(
-      MouseEvent(inputTarget, e.id, e.`when`, e.modifiersEx, pt.x, pt.y, e.xOnScreen, e.yOnScreen, e.clickCount, e.isPopupTrigger, e.button)
+      MouseEvent(inputTarget, id, e.`when`, e.modifiersEx, ev.point.x, ev.point.y, e.xOnScreen, e.yOnScreen, clicks, popup, button)
     )
   }
 

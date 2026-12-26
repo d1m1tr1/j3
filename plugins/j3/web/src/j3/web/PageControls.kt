@@ -76,8 +76,12 @@ internal class PictureNode(val node: Int, val source: String)
 /** One serialized command stream per page. No user-provided method, script or protocol argument is accepted. */
 internal class PageControls(private val page: ChromiumPage, private val browser: CefBrowser) {
   private val lock = Mutex()
+  private val emulation = j3.browser.EmulationTracker()
   private var refs: Map<String, Int> = emptyMap()
   private var refDocument = -1L
+
+  /** Whether [size] requires CDP emulation updates or cleanup (false for untouched normal pages, #130). */
+  fun shouldReconcileEmulation(size: PageSize?): Boolean = emulation.shouldReconcile(size)
 
   suspend fun perform(command: WebCommand, document: Long, allowed: () -> Boolean): WebReply = lock.withLock {
     try {
@@ -112,6 +116,7 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
    * abort cleanup mid-flight; instead we guard strictly on [page.usable] and [page.activePageSize] == [size].
    */
   suspend fun applyEmulation(size: PageSize?) = lock.withLock {
+    if (!emulation.shouldReconcile(size)) return@withLock
     try {
       withContext(Dispatchers.IO) {
         suspend fun sendTab(name: String, params: JsonObject = JsonObject(emptyMap())) {
@@ -123,6 +128,7 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
           result.get(3, TimeUnit.SECONDS)
         }
         if (size != null && size.touch) {
+          emulation.beginApply(size)
           sendTab("Emulation.setDeviceMetricsOverride", buildJsonObject {
             put("width", size.width)
             put("height", size.height)
@@ -136,6 +142,7 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
           sendTab("Emulation.clearDeviceMetricsOverride")
           sendTab("Emulation.setTouchEmulationEnabled", buildJsonObject { put("enabled", false) })
           sendTab("Emulation.setEmitTouchEventsForMouse", buildJsonObject { put("enabled", false) })
+          emulation.finishClear()
         }
       }
     }
@@ -202,7 +209,9 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
     }
 
     suspend fun emulate(size: PageSize?) {
+      if (!emulation.shouldReconcile(size)) return
       if (size != null && size.touch) {
+        emulation.beginApply(size)
         send("Emulation.setDeviceMetricsOverride", buildJsonObject {
           put("width", size.width)
           put("height", size.height)
@@ -216,6 +225,7 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
         send("Emulation.clearDeviceMetricsOverride")
         send("Emulation.setTouchEmulationEnabled", buildJsonObject { put("enabled", false) })
         send("Emulation.setEmitTouchEventsForMouse", buildJsonObject { put("enabled", false) })
+        emulation.finishClear()
       }
     }
 
@@ -290,7 +300,8 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
           WebReply("The screenshot is larger than 3 MB. Try a smaller page size.", error = true)
         }
         is WebCommand.Resize -> {
-          page.applyHostPageSize(command.size)
+          guarded { Unit }
+          if (!page.applyHostPageSize(command.size, allowed)) throw Revoked()
           emulate(command.size)
           kotlinx.coroutines.delay(60)
           val metrics = send("Page.getLayoutMetrics")

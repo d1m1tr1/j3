@@ -87,4 +87,54 @@ class PageSizeTest {
     assertEquals(PagePoint(0, 400), tabToPageClamped(0, 212, fit, 1280, 800))
     assertEquals(PagePoint(1279, 799), tabToPageClamped(663, 423, fit, 1280, 800))
   }
+
+  @Test
+  fun `B4 - EmulationTracker skips normal pages until touch emulation runs and clears dirty only after reset succeeds`() {
+    val tracker = EmulationTracker()
+    val phone = PageSize(390, 844, SizePreset.PHONE, SizeOwner.USER)
+    val desktop = PageSize(1280, 800, SizePreset.DESKTOP, SizeOwner.USER)
+
+    // Untouched normal page and non-touch Desktop size need zero CDP emulation commands.
+    assertFalse(tracker.shouldReconcile(null))
+    assertFalse(tracker.shouldReconcile(desktop))
+
+    // Applying Phone marks emulation dirty; resetting to null now requires cleanup until finishClear().
+    assertTrue(tracker.shouldReconcile(phone))
+    tracker.beginApply(phone)
+    assertTrue(tracker.dirty)
+    assertTrue(tracker.shouldReconcile(null))
+    assertTrue(tracker.shouldReconcile(desktop))
+
+    // After all three clear commands succeed, normal pages go back to issuing zero commands!
+    tracker.finishClear()
+    assertFalse(tracker.dirty)
+    assertFalse(tracker.shouldReconcile(null))
+  }
+
+  @Test
+  fun `B5 and B6 - ScaledPointerTracker blocks releases from margin presses and sends enter and exit across margin while preserving drags`() {
+    val tracker = ScaledPointerTracker()
+    val inside = PagePoint(100, 120)
+    val edge = PagePoint(0, 120)
+
+    // B5: press in margin, drag onto page, release and click inside -> ZERO events forwarded!
+    assertTrue(tracker.onPress(null, 1).isEmpty())
+    assertTrue(tracker.onDrag(inside).isEmpty())
+    assertTrue(tracker.onRelease(inside, inside, 1).isEmpty())
+    assertTrue(tracker.onClick(inside, 1).isEmpty())
+
+    // B6: move into page -> ENTERED + MOVED; move into margin -> ONE EXITED; moving further in margin -> nothing; return -> ENTERED + MOVED.
+    assertEquals(listOf(ScaledMouseKind.ENTERED, ScaledMouseKind.MOVED), tracker.onMove(inside, inside).map { it.kind })
+    assertEquals(listOf(ScaledMouseKind.EXITED), tracker.onMove(null, edge).map { it.kind })
+    assertTrue(tracker.onMove(null, edge).isEmpty())
+    assertEquals(listOf(ScaledMouseKind.ENTERED, ScaledMouseKind.MOVED), tracker.onMove(inside, inside).map { it.kind })
+
+    // Active drag into margin preserves drag and only exits on release outside!
+    assertEquals(listOf(ScaledMouseKind.PRESSED), tracker.onPress(inside, 1).map { it.kind })
+    assertEquals(listOf(ScaledMouseKind.DRAGGED), tracker.onDrag(edge).map { it.kind })
+    assertTrue(tracker.onHostExit(edge).isEmpty(), "host exit during active drag must not prematurely exit")
+    // Releasing an unpressed secondary button (button 3) is ignored!
+    assertTrue(tracker.onRelease(inside, inside, 3).isEmpty())
+    assertEquals(listOf(ScaledMouseKind.RELEASED, ScaledMouseKind.EXITED), tracker.onRelease(null, edge, 1).map { it.kind })
+  }
 }

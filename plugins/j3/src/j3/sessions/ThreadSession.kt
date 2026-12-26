@@ -7376,7 +7376,8 @@ class ThreadSession(
       publishHold()
       turnNumber
     }
-    talk.stopped(threadId)
+    val started = store.get(threadId)?.turnStartedAt
+    talk.stopped(threadId, started)
     folderWait?.complete(Unit)
     scope.launch { cancelTurn(turn) }
     return true
@@ -7397,7 +7398,8 @@ class ThreadSession(
         now.copy(userStopped = true)
       }
       // A card of j3's messaging tools that waits for the user is withdrawn first: the agent's call ends, and so can the turn.
-      talk.stopped(threadId)
+      val started = store.get(threadId)?.turnStartedAt
+    talk.stopped(threadId, started)
       synchronized(gate) {
         if (only != null && (turnNumber != only || !running.get())) return@synchronized null
         stops++

@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -383,5 +384,174 @@ class PageSizeUiTest {
       assertNull(state.value.pageSize)
       scope.cancel()
     }
+  }
+
+  @Test
+  fun `B1 B2 B3 - Take over during agent Reset never restores old size, user pick revokes perform allowed, and cancel during prep rolls back`() = runBlocking {
+    var onPerform: (suspend (WebCommand.Resize, () -> Boolean) -> WebReply)? = null
+    var applied: PageSize? = null
+    val engine = object : WebEngine {
+      override fun open(ownerThread: String, privateProfile: Boolean, events: WebEvents): WebPage = object : WebPage {
+        override val component: JComponent = JPanel()
+        override suspend fun startAgentVisit(url: String, allowed: () -> Boolean) = true
+        override fun navigate(url: String) {
+          events.moved(url, 1L, fresh = true)
+          events.state(url, "Test", false, false, false, 1L)
+        }
+        override fun back() {}
+        override fun forward() {}
+        override fun reload() {}
+        override fun stop() {}
+        override fun find(text: String, forward: Boolean) {}
+        override fun zoomTo(percent: Int) {}
+        override fun developerTools() {}
+        override fun holds(spot: Long) = true
+        override fun edit(edit: WebEdit, spot: Long) = false
+        override suspend fun screenshot(document: Long): ByteArray? = null
+        override suspend fun picture(spot: Long): ByteArray? = null
+        override fun download(url: String, document: Long) {}
+        override fun pageSize(size: PageSize?) { applied = size }
+        override suspend fun perform(command: WebCommand, document: Long, allowed: () -> Boolean): WebReply = when (command) {
+          is WebCommand.Resize -> onPerform?.invoke(command, allowed) ?: run { applied = command.size; WebReply("ok") }
+          else -> WebReply("ok")
+        }
+        override fun dispose() {}
+      }
+      override fun closeThread(ownerThread: String) {}
+    }
+    val uiQueue = java.util.ArrayDeque<Runnable>()
+    var deferUi = false
+    val uiDispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+      override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+        if (deferUi) uiQueue.addLast(block) else block.run()
+      }
+    }
+    val host = TabHost(talk = { error("not needed") }, open = { false }, ui = { uiDispatcher }, turn = { 300L })
+    val tab = createBrowserView(
+      fakeProject(), "t-b123", "tab-b123-1", "https://tern.example/coats",
+      agentCreated = false, engine = engine, segment = 0, segmentNow = { 0 }, offered = "https://tern.example", host = host,
+    )
+    try {
+      val gate = BrowserGate { _, _ -> true }
+      val phone = PageSize(390, 844, SizePreset.PHONE, SizeOwner.AGENT)
+      val userTablet = PageSize(768, 1024, SizePreset.TABLET, SizeOwner.USER)
+
+      // B1a: Agent sets Phone, then starts Reset (size = null); user presses Take over while Reset runs -> must NOT restore Phone!
+      onPerform = null
+      assertFalse(tab.act("t-b123", WebCommand.Resize(phone), gate) { true }.error)
+      assertEquals(phone.copy(turnStartedAt = 300L), tab.state.value.pageSize)
+      onPerform = { _, _ ->
+        tab.takeOver()
+        WebReply("revoked", error = true)
+      }
+      val rTakeOverReset = tab.act("t-b123", WebCommand.Resize(null), gate) { true }
+      assertTrue(rTakeOverReset.error)
+      assertNull(tab.state.value.pageSize, "Take over during agent Reset must never restore previous Phone size")
+      assertNull(applied)
+
+      // B1b: Agent sets Phone, then starts Reset; turn ends while Reset runs -> must NOT restore Phone!
+      tab.resume()
+      onPerform = null
+      assertFalse(tab.act("t-b123", WebCommand.Resize(phone), gate) { true }.error)
+      onPerform = { _, _ ->
+        browserTurnEnded("t-b123", turnStartedAt = 300L)
+        WebReply("turn ended", error = true)
+      }
+      val rTurnEndReset = tab.act("t-b123", WebCommand.Resize(null), gate) { true }
+      assertTrue(rTurnEndReset.error)
+      assertNull(tab.state.value.pageSize, "turn end during agent Reset must never restore previous Phone size")
+      assertNull(applied)
+
+      // B2: User picks Tablet right after prep -> the allowed() passed to perform MUST immediately become false!
+      var allowedAfterUserPick = true
+      onPerform = { _, allowed ->
+        tab.setPageSize(userTablet)
+        allowedAfterUserPick = allowed()
+        WebReply("would have applied", error = !allowedAfterUserPick)
+      }
+      val rUserPick = tab.act("t-b123", WebCommand.Resize(phone), gate) { true }
+      assertFalse(allowedAfterUserPick, "user pick must immediately revoke resize allowed() before Chromium host/emulation runs")
+      assertTrue(rUserPick.error)
+      assertEquals(userTablet, tab.state.value.pageSize)
+
+      // Reset user size, then B3: cancellation right as prep returns (after EDT set provisional Phone) must roll back!
+      tab.setPageSize(null)
+      onPerform = null
+      deferUi = true
+      val pendingResumes = java.util.ArrayDeque<Runnable>()
+      val manualCaller = object : kotlinx.coroutines.CoroutineDispatcher() {
+        override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) { pendingResumes.addLast(block) }
+      }
+      val cancelScope = CoroutineScope(manualCaller)
+      var cancelled = false
+      val job = cancelScope.launch {
+        try {
+          tab.act("t-b123", WebCommand.Resize(phone), gate) { true }
+        }
+        catch (_: kotlinx.coroutines.CancellationException) {
+          cancelled = true
+        }
+      }
+      // Step 1: act() suspends at withContext(host.ui()), enqueuing the EDT prep block on uiQueue.
+      pendingResumes.removeFirst().run()
+      assertEquals(1, uiQueue.size, "prep must be queued on UI dispatcher")
+      // Step 2: EDT prep runs, writing provisional Phone and enqueuing resume back onto manualCaller.
+      uiQueue.removeFirst().run()
+      assertEquals(phone.copy(turnStartedAt = 300L), tab.state.value.pageSize, "prep must have written provisional Phone before cancellation")
+      // Step 3: caller is cancelled right as withContext(host.ui()) is returning!
+      job.cancel(kotlinx.coroutines.CancellationException("timeout right after prep"))
+      while (pendingResumes.isNotEmpty() || uiQueue.isNotEmpty()) {
+        while (pendingResumes.isNotEmpty()) pendingResumes.removeFirst().run()
+        while (uiQueue.isNotEmpty()) uiQueue.removeFirst().run()
+      }
+      deferUi = false
+      cancelScope.cancel()
+      assertTrue(cancelled, "act() must observe cancellation when cancelled right after prep")
+      assertNull(tab.state.value.pageSize, "cancellation during prep must roll back provisional agent size")
+      assertNull(applied)
+    }
+    finally {
+      Disposer.dispose(tab)
+    }
+  }
+
+  @Test
+  fun `Gap 7 - focused untouched width field does not overwrite a newer agent size on focus lost`() {
+    SwingUtilities.invokeAndWait {
+      val picked = mutableListOf<PageSize?>()
+      var focusedBox: NumberBox? = null
+      val bar = PageSizeBar(onPick = { picked.add(it) }, onOwn = {}, isFocused = { it === focusedBox })
+      val phone = PageSize(390, 844, SizePreset.PHONE, SizeOwner.AGENT)
+      val desktop = PageSize(1280, 800, SizePreset.DESKTOP, SizeOwner.AGENT)
+      bar.show(phone, "Claude Code", 680, 480)
+      assertEquals("390", bar.widthField.text)
+
+      // User focuses widthField WITHOUT editing it while agent changes size from Phone to Desktop!
+      focusedBox = bar.widthField
+      bar.show(desktop, "Claude Code", 680, 480)
+      assertEquals("1280", bar.widthField.text, "untouched focused field must sync with newer agent size")
+      focusedBox = null
+      bar.widthField.dispatchEvent(java.awt.event.FocusEvent(bar.widthField, java.awt.event.FocusEvent.FOCUS_LOST))
+      assertTrue(picked.isEmpty(), "untouched field on focusLost must not claim size for user")
+
+      // If user DOES edit widthField while focused, a newer agent size preserves their draft and focusLost commits their edit.
+      bar.show(phone, "Claude Code", 680, 480)
+      focusedBox = bar.widthField
+      bar.widthField.text = "500"
+      bar.show(desktop, "Claude Code", 680, 480)
+      assertEquals("500", bar.widthField.text, "edited focused field keeps user draft")
+      focusedBox = null
+      bar.widthField.postActionEvent()
+      assertEquals(1, picked.size)
+      assertEquals(500, picked.single()!!.width)
+      assertEquals(SizeOwner.USER, picked.single()!!.owner)
+    }
+  }
+
+  @Test
+  fun `B7 - trial commands are restricted to dev home only`() {
+    assertTrue(j3.dev.devOnlyProblem("page-size-trial", "/Users/tester/.j3", "/Users/tester") != null)
+    assertTrue(j3.dev.devOnlyProblem("links-tabs-trial", "/Users/tester/.j3", "/Users/tester") != null)
+    assertNull(j3.dev.devOnlyProblem("page-size-trial", "/Users/tester/.j3-dev-nav", "/Users/tester"))
   }
 }

@@ -87,3 +87,107 @@ fun tabToPageClamped(tabX: Int, tabY: Int, fit: ViewportFit, pageWidth: Int, pag
 /** Converts page CSS pixels into tab component pixels (e.g. to position a context menu). */
 fun pageToTab(pageX: Int, pageY: Int, fit: ViewportFit): PagePoint =
   PagePoint(fit.offsetX + (pageX * fit.scale).roundToInt(), fit.offsetY + (pageY * fit.scale).roundToInt())
+
+/**
+ * Tracks whether a browser tab has active or uncleaned CDP mobile/touch emulation (#130).
+ * Normal pages with no fixed size skip CDP emulation commands completely until mobile emulation is used;
+ * once dirty, the flag is cleared only after all three reset commands succeed.
+ */
+class EmulationTracker {
+  @Volatile var dirty: Boolean = false
+    private set
+
+  fun shouldReconcile(size: PageSize?): Boolean = (size != null && size.touch) || dirty
+
+  fun beginApply(size: PageSize?) {
+    if (size != null && size.touch) dirty = true
+  }
+
+  fun finishClear() {
+    dirty = false
+  }
+}
+
+/** Translated mouse event produced by [ScaledPointerTracker] for Chromium's OSR input target. */
+enum class ScaledMouseKind { ENTERED, EXITED, MOVED, PRESSED, DRAGGED, RELEASED, CLICKED }
+
+data class ScaledMouseDispatch(val kind: ScaledMouseKind, val point: PagePoint)
+
+/**
+ * Per-button press and hover state machine for [ScaledPageHost] (#130).
+ * - Ignores releases and clicks for buttons whose press started in the margin (never reached Chromium).
+ * - Emits one [ScaledMouseKind.EXITED] when moving from page to margin (unless dragging) and [ScaledMouseKind.ENTERED] on return.
+ */
+class ScaledPointerTracker {
+  private val pressedButtons = mutableSetOf<Int>()
+  private val validClickButtons = mutableSetOf<Int>()
+  var pointerInside: Boolean = false
+    private set
+  val hasPressed: Boolean get() = pressedButtons.isNotEmpty()
+
+  fun reset() {
+    pressedButtons.clear()
+    validClickButtons.clear()
+    pointerInside = false
+  }
+
+  fun onPress(ptInside: PagePoint?, button: Int): List<ScaledMouseDispatch> {
+    validClickButtons.remove(button)
+    if (ptInside == null) return emptyList()
+    pressedButtons.add(button)
+    val out = ArrayList<ScaledMouseDispatch>(2)
+    if (!pointerInside) {
+      pointerInside = true
+      out += ScaledMouseDispatch(ScaledMouseKind.ENTERED, ptInside)
+    }
+    out += ScaledMouseDispatch(ScaledMouseKind.PRESSED, ptInside)
+    return out
+  }
+
+  fun onDrag(ptClamped: PagePoint): List<ScaledMouseDispatch> {
+    if (pressedButtons.isEmpty()) return emptyList()
+    return listOf(ScaledMouseDispatch(ScaledMouseKind.DRAGGED, ptClamped))
+  }
+
+  fun onRelease(ptInside: PagePoint?, ptClamped: PagePoint, button: Int): List<ScaledMouseDispatch> {
+    if (!pressedButtons.remove(button)) return emptyList()
+    val out = ArrayList<ScaledMouseDispatch>(2)
+    out += ScaledMouseDispatch(ScaledMouseKind.RELEASED, ptClamped)
+    if (ptInside != null) {
+      validClickButtons.add(button)
+    }
+    else if (pressedButtons.isEmpty() && pointerInside) {
+      pointerInside = false
+      out += ScaledMouseDispatch(ScaledMouseKind.EXITED, ptClamped)
+    }
+    return out
+  }
+
+  fun onClick(ptInside: PagePoint?, button: Int): List<ScaledMouseDispatch> {
+    if (!validClickButtons.remove(button) || ptInside == null) return emptyList()
+    return listOf(ScaledMouseDispatch(ScaledMouseKind.CLICKED, ptInside))
+  }
+
+  fun onMove(ptInside: PagePoint?, ptClamped: PagePoint): List<ScaledMouseDispatch> {
+    if (ptInside == null) {
+      if (pointerInside && pressedButtons.isEmpty()) {
+        pointerInside = false
+        return listOf(ScaledMouseDispatch(ScaledMouseKind.EXITED, ptClamped))
+      }
+      return emptyList()
+    }
+    val out = ArrayList<ScaledMouseDispatch>(2)
+    if (!pointerInside) {
+      pointerInside = true
+      out += ScaledMouseDispatch(ScaledMouseKind.ENTERED, ptInside)
+    }
+    out += ScaledMouseDispatch(ScaledMouseKind.MOVED, ptInside)
+    return out
+  }
+
+  fun onHostExit(ptClamped: PagePoint): List<ScaledMouseDispatch> {
+    if (!pointerInside || pressedButtons.isNotEmpty()) return emptyList()
+    pointerInside = false
+    return listOf(ScaledMouseDispatch(ScaledMouseKind.EXITED, ptClamped))
+  }
+}

@@ -174,11 +174,16 @@ private class BrowserEditor(private val project: Project, private val tab: Brows
       combine(view.state, j3.sessions.ThreadSessions.getInstance().store.revision, threads.selection) { state, _, selected ->
         val threadNow = if (noThread) null else threadThere(tab.threadId)
         val turnDone = threadNow != null && threadNow.state != j3.threads.ThreadState.WORKING && threadNow.state != j3.threads.ThreadState.WAITING
-        Triple(markOf(selected, state), agentName(), turnDone && state.pageSize?.byAgent == true)
+        val clearTurn = if (turnDone && state.pageSize?.byAgent == true) (state.pageSize.turnStartedAt ?: -1L) else null
+        Triple(markOf(selected, state), agentName(), clearTurn)
       }
-        .distinctUntilChanged().flowOn(Dispatchers.Default).collect { (mark, _, clearAgentSize) ->
+        .distinctUntilChanged().flowOn(Dispatchers.Default).collect { (mark, _, clearTurn) ->
           if (project.isDisposed || isDisposed) return@collect
-          if (clearAgentSize) view.clearAgentPageSize()
+          if (clearTurn != null) {
+            val threadNow = if (noThread) null else threadThere(tab.threadId)
+            val stillDone = threadNow != null && threadNow.state != j3.threads.ThreadState.WORKING && threadNow.state != j3.threads.ThreadState.WAITING
+            if (stillDone) view.clearAgentPageSize(clearTurn.takeIf { it >= 0L })
+          }
           panel.showThread(mark)
           showTab(mark)
         }

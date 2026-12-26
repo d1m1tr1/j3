@@ -21,6 +21,8 @@ import j3.talk.AtResume
 import j3.talk.BrowserGate
 import j3.ui.chat.ThreadVirtualFile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -422,21 +424,33 @@ internal class LiveTab(
 
   /** Monotonic revision for every page size change so concurrent agent resizes never overwrite user picks or survive Take over/Stop (#130). */
   private val sizeRevision = java.util.concurrent.atomic.AtomicLong(0L)
+  /** Turn start timestamp of an in-flight agent resize/reset so turn cleanup also invalidates pending agent Resets (#130). */
+  @Volatile private var pendingAgentResizeTurn: Long? = null
 
   override fun setPageSize(size: PageSize?) {
     if (size != null && !validPageSize(size.width, size.height)) return
     sizeRevision.incrementAndGet()
+    pendingAgentResizeTurn = null
     state.update { it.copy(pageSize = size) }
     page?.pageSize(size)
   }
 
-  /** Resets an agent-set page size for [turnStartedAt] (or any agent size when null) while leaving user-set or newer-turn sizes intact (#130). */
+  /** Resets an agent-set page size (and invalidates any pending agent Reset) for [turnStartedAt] while leaving user-set or newer-turn sizes intact (#130). */
   internal fun clearAgentPageSize(turnStartedAt: Long? = null) {
     if (closed) return
-    val current = state.value.pageSize ?: return
-    if (!current.byAgent) return
-    if (turnStartedAt != null && current.turnStartedAt != null && current.turnStartedAt != turnStartedAt) return
-    setPageSize(null)
+    val current = state.value.pageSize
+    if (current != null) {
+      if (!current.byAgent) return
+      if (turnStartedAt != null && current.turnStartedAt != null && current.turnStartedAt != turnStartedAt) return
+      setPageSize(null)
+      return
+    }
+    // No visible agent size right now (e.g. an agent Reset is provisionally in flight): invalidate it so rollback never restores an old agent size.
+    val pendingTurn = pendingAgentResizeTurn ?: return
+    if (turnStartedAt == null || pendingTurn == turnStartedAt) {
+      sizeRevision.incrementAndGet()
+      pendingAgentResizeTurn = null
+    }
   }
   override var onMenu: ((WebSpot) -> Unit)? = null
   override var onLeave: ((next: Boolean) -> Unit)? = null
@@ -485,8 +499,10 @@ internal class LiveTab(
     val keepUserOnly = state.value.userOnly
     keep(takenOver = true, userOnly = keepUserOnly)
     page?.diagnosticsEnabled(false)
+    // Always advance sizeRevision so an in-flight agent Reset (where provisional pageSize is already null) never rolls back to the old agent size.
+    sizeRevision.incrementAndGet()
+    pendingAgentResizeTurn = null
     val clearAgentSize = state.value.pageSize?.byAgent == true
-    if (clearAgentSize) sizeRevision.incrementAndGet()
     state.update { it.copy(control = BrowserControl.USER, userOnly = keepUserOnly, actedIn = null, pageSize = if (clearAgentSize) null else it.pageSize) }
     if (clearAgentSize) page?.pageSize(null)
   }
@@ -577,27 +593,37 @@ internal class LiveTab(
       if (command is WebCommand.Resize) {
         val turnAt = host.turn()
         val requested = command.size?.copy(owner = SizeOwner.AGENT, turnStartedAt = turnAt)
-        // Check ownership and record provisional ownership on the UI thread BEFORE changing the host (#130 Findings 2 & 3).
-        val prep = withContext(host.ui()) {
-          if (!allowed()) return@withContext null
-          val current = state.value.pageSize
-          if (current != null && current.owner == SizeOwner.USER) {
-            return@withContext Triple<WebPage?, PageSize?, Long?>(null, current, -1L)
-          }
-          val rev = sizeRevision.incrementAndGet()
-          state.update { it.copy(control = BrowserControl.AGENT, actedIn = turnAt, pageSize = requested) }
-          Triple(page, current, rev)
-        } ?: return@withLock refused()
-        val (target, previousSize, rev) = prep
-        if (rev == -1L) {
-          val u = previousSize!!
-          return@withLock WebReply("The user set this tab's page size (${u.width} × ${u.height}). It holds until Reset.", error = true)
-        }
-        if (target == null || rev == null) return@withLock refused()
+        var recordedRev: Long? = null
+        var previousSize: PageSize? = null
         var committed = false
         try {
-          val result = target.perform(WebCommand.Resize(requested), revision, ::allowed)
+          // Check ownership and record provisional ownership inside the protected region so cancellation during prep always rolls back (#130).
+          val prep = withContext(host.ui()) {
+            if (!allowed()) return@withContext null
+            val current = state.value.pageSize
+            if (current != null && current.owner == SizeOwner.USER) {
+              previousSize = current
+              return@withContext Pair<WebPage?, Long>(null, -1L)
+            }
+            val rev = sizeRevision.incrementAndGet()
+            previousSize = current
+            recordedRev = rev
+            pendingAgentResizeTurn = turnAt
+            state.update { it.copy(control = BrowserControl.AGENT, actedIn = turnAt, pageSize = requested) }
+            Pair(page, rev)
+          } ?: return@withLock refused()
+          currentCoroutineContext().ensureActive()
+          val (target, rev) = prep
+          if (rev == -1L) {
+            val u = previousSize!!
+            return@withLock WebReply("The user set this tab's page size (${u.width} × ${u.height}). It holds until Reset.", error = true)
+          }
+          if (target == null) return@withLock refused()
+          // Include sizeRevision in the resize permission check so Take over or a user size pick stops host/emulation immediately.
+          fun resizeAllowed() = allowed() && sizeRevision.get() == rev
+          val result = target.perform(WebCommand.Resize(requested), revision, ::resizeAllowed)
           val outcome = withContext(host.ui() + kotlinx.coroutines.NonCancellable) {
+            if (pendingAgentResizeTurn == turnAt) pendingAgentResizeTurn = null
             if (sizeRevision.get() != rev) {
               // User changed size or Take over/Stop cleared it while Chromium processed: re-sync host to authoritative state!
               val current = state.value.pageSize
@@ -612,22 +638,26 @@ internal class LiveTab(
               result
             }
             else {
-              // Failure or revocation with our provisional ownership still active: restore previous size!
+              // Failure or revocation: restore a previous agent size only while its access and turn remain valid.
               sizeRevision.incrementAndGet()
-              state.update { it.copy(pageSize = previousSize) }
-              page?.pageSize(previousSize)
+              val restore = if (previousSize?.byAgent == true && !allowed()) null else previousSize
+              state.update { it.copy(pageSize = restore) }
+              page?.pageSize(restore)
               if (allowed() && command.acceptsDocument(revision, document)) result else refused()
             }
           }
           return@withLock outcome
         }
         finally {
-          if (!committed) {
+          val rev = recordedRev
+          if (rev != null && !committed) {
             withContext(host.ui() + kotlinx.coroutines.NonCancellable) {
+              if (pendingAgentResizeTurn == turnAt) pendingAgentResizeTurn = null
               if (sizeRevision.get() == rev) {
                 sizeRevision.incrementAndGet()
-                state.update { it.copy(pageSize = previousSize) }
-                page?.pageSize(previousSize)
+                val restore = if (previousSize?.byAgent == true && !allowed()) null else previousSize
+                state.update { it.copy(pageSize = restore) }
+                page?.pageSize(restore)
               }
               else {
                 page?.pageSize(state.value.pageSize)
