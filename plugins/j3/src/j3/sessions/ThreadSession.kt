@@ -5028,6 +5028,9 @@ class ThreadSession(
         is AgentEvent.BackgroundReported -> if (event.taskId in followedTasks && followsSubagent(event.taskId) && synchronized(transcriptOrder) { codexOwner !== connection }) {
           backgroundEnded(event.taskId, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis(), by = EndedBy.SUBAGENT_RECORD, from = connection)
         }
+        is AgentEvent.BackgroundEnded -> if (event.taskId in followedTasks) {
+          backgroundEnded(event.taskId, event.state, event.exitCode, System.currentTimeMillis(), by = EndedBy.TOOL, from = connection)
+        }
         is AgentEvent.Failed -> {
           sawEnd = true
           awaitCodexExit(connection)

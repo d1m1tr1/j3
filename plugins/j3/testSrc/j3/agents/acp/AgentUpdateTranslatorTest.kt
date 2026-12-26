@@ -1,0 +1,272 @@
+package j3.agents.acp
+
+import com.agentclientprotocol.model.ContentBlock
+import com.agentclientprotocol.model.SessionUpdate
+import com.agentclientprotocol.model.ToolCallId
+import com.agentclientprotocol.model.ToolCallStatus
+import com.agentclientprotocol.model.ToolKind
+import j3.agents.AgentEvent
+import j3.agents.PlanEntry
+import j3.threads.BackgroundKind
+import j3.threads.BackgroundState
+import j3.threads.BackgroundStart
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+/** Plan 2.4: translator interface for Claude, Codex, and Antigravity using real cleaned lines from the Antigravity trial. */
+class AgentUpdateTranslatorTest {
+  private fun json(text: String): JsonObject = Json.parseToJsonElement(text) as JsonObject
+
+  @Test
+  fun `translatorFor selects the right translator by implementation name`() {
+    assertInstanceOf(AntigravityAgentTranslator::class.java, translatorFor("Antigravity ACP Server" to "1.6.4"))
+    assertInstanceOf(CodexAgentTranslator::class.java, translatorFor(CODEX_IMPLEMENTATION to "2.17.0"))
+    assertInstanceOf(ClaudeAgentTranslator::class.java, translatorFor("claude-code" to "1.0.0"))
+    assertInstanceOf(ClaudeAgentTranslator::class.java, translatorFor(null))
+  }
+
+  @Test
+  fun `Codex translator strips shell wrapper while Claude keeps raw command`() {
+    val input = json("""{"command":"/bin/zsh -lc 'git status'"}""")
+    assertEquals("git status", CodexAgentTranslator().commandOf(input))
+    assertEquals("/bin/zsh -lc 'git status'", ClaudeAgentTranslator().commandOf(input))
+  }
+
+  @Test
+  fun `Antigravity update_steps becomes PlanUpdated with no tool call line, and unreadable falls back`() {
+    var now = 1_000L
+    val ctx = TranslatorContext(nowMs = { now })
+    val tr = AntigravityAgentTranslator()
+
+    // Real cleaned trial payload (lines 9 & 11 of 2026-12-25-antigravity-trial/lines.jsonl)
+    val raw = json("""{"steps":[{"status":"in_progress","title":"wait"},{"status":"pending","title":"finish"}]}""")
+    val start = SessionUpdate.ToolCall(
+      toolCallId = ToolCallId("call_steps_1"),
+      title = "Run update_steps",
+      kind = ToolKind.OTHER,
+      status = ToolCallStatus.IN_PROGRESS,
+      rawInput = raw,
+    )
+    val startEvents = tr.map(start, ctx)
+    assertEquals(
+      listOf(AgentEvent.PlanUpdated(listOf(PlanEntry("wait", done = false), PlanEntry("finish", done = false)))),
+      startEvents,
+    )
+
+    // Matching completed update is swallowed (no "Run update_steps" row in chat).
+    val doneUpdate = SessionUpdate.ToolCallUpdate(
+      toolCallId = ToolCallId("call_steps_1"),
+      title = "Run update_steps",
+      kind = ToolKind.OTHER,
+      status = ToolCallStatus.COMPLETED,
+      rawInput = raw,
+    )
+    assertEquals(emptyList<AgentEvent>(), tr.map(doneUpdate, ctx))
+
+    // Second update_steps marks both done (line 25 of trial).
+    val doneRaw = json("""{"steps":[{"status":"done","title":"wait"},{"status":"done","title":"finish"}]}""")
+    val second = SessionUpdate.ToolCall(
+      toolCallId = ToolCallId("call_steps_2"),
+      title = "Run update_steps",
+      kind = ToolKind.OTHER,
+      status = ToolCallStatus.IN_PROGRESS,
+      rawInput = doneRaw,
+    )
+    assertEquals(
+      listOf(AgentEvent.PlanUpdated(listOf(PlanEntry("wait", done = true), PlanEntry("finish", done = true)))),
+      tr.map(second, ctx),
+    )
+
+    // Unreadable update_steps falls back to a normal tool call.
+    val bad = SessionUpdate.ToolCall(
+      toolCallId = ToolCallId("call_steps_bad"),
+      title = "Run update_steps",
+      kind = ToolKind.OTHER,
+      status = ToolCallStatus.IN_PROGRESS,
+      rawInput = json("""{"steps":"not-an-array"}"""),
+    )
+    val fallback = tr.map(bad, ctx)
+    assertTrue(fallback.any { it is AgentEvent.ToolCallStarted && it.title == "Run update_steps" }, "$fallback")
+  }
+
+  @Test
+  fun `Antigravity run_command that outlives WaitMsBeforeAsync promotes to background and ends with exit code or GONE`() {
+    var now = 80_230L
+    val ctx = TranslatorContext(nowMs = { now })
+    val tr = AntigravityAgentTranslator()
+
+    // Real trial payload (lines 33, 34, 37, 44 of lines.jsonl)
+    val rawIn = json("""{"CommandLine":"sleep 25; echo bg-done","NotificationTimeoutSeconds":120,"WaitMsBeforeAsync":500,"toolSummary":"Sleep and print bg-done"}""")
+    val started = tr.map(
+      SessionUpdate.ToolCall(
+        toolCallId = ToolCallId("call_bg_1"),
+        title = "sleep 25; echo bg-done",
+        kind = ToolKind.EXECUTE,
+        status = ToolCallStatus.IN_PROGRESS,
+        rawInput = rawIn,
+      ),
+      ctx,
+    )
+    val tc = started.filterIsInstance<AgentEvent.ToolCallStarted>().single()
+    assertEquals("sleep 25; echo bg-done", tc.command)
+    assertEquals("Sleep and print bg-done", tc.description)
+    // Not promoted yet at start.
+    assertFalse(started.filterIsInstance<AgentEvent.ToolCallUpdated>().any { it.background != null })
+
+    // Permission pending then approved -> in_progress at t=80230.
+    tr.map(SessionUpdate.ToolCallUpdate(ToolCallId("call_bg_1"), status = ToolCallStatus.PENDING, rawInput = rawIn), ctx)
+    tr.map(SessionUpdate.ToolCallUpdate(ToolCallId("call_bg_1"), status = ToolCallStatus.IN_PROGRESS, rawInput = rawIn), ctx)
+
+    // 510ms later (> WaitMsBeforeAsync=500), agent sends text -> run_command is promoted to background!
+    now = 80_740L
+    val promoted = tr.map(SessionUpdate.AgentMessageChunk(ContentBlock.Text("STARTED")), ctx)
+    val bgUpdate = promoted.filterIsInstance<AgentEvent.ToolCallUpdated>().single { it.id == "call_bg_1" }
+    assertTrue(bgUpdate.backgroundAsked)
+    assertEquals(BackgroundStart("call_bg_1", "", BackgroundKind.COMMAND), bgUpdate.background)
+
+    // Command finishes later with exit_code 0 -> emits BackgroundEnded(FINISHED, 0).
+    now = 105_250L
+    val finished = tr.map(
+      SessionUpdate.ToolCallUpdate(
+        toolCallId = ToolCallId("call_bg_1"),
+        status = ToolCallStatus.COMPLETED,
+        rawInput = rawIn,
+        rawOutput = json("""{"output":"Duration: 25s\nCommand exited with code 0.\n","exit_code":0}"""),
+      ),
+      ctx,
+    )
+    assertTrue(finished.contains(AgentEvent.BackgroundEnded("call_bg_1", BackgroundState.FINISHED, exitCode = 0)), "$finished")
+
+    // A second async command whose end never arrives before the turn finishes -> BackgroundEnded(GONE) ("end not known").
+    now = 120_000L
+    val rawIn2 = json("""{"CommandLine":"tail -f app.log","WaitMsBeforeAsync":500,"toolSummary":"Watch log"}""")
+    tr.map(SessionUpdate.ToolCall(ToolCallId("call_bg_2"), title = "tail -f app.log", kind = ToolKind.EXECUTE, status = ToolCallStatus.IN_PROGRESS, rawInput = rawIn2), ctx)
+    now = 121_000L
+    tr.map(SessionUpdate.AgentMessageChunk(ContentBlock.Text("Running")), ctx)
+    val endEvents = tr.onPromptResponse(json("""{"stopReason":"end_turn"}"""), final = true, cancelled = false, ctx = ctx)
+    assertTrue(endEvents.contains(AgentEvent.BackgroundEnded("call_bg_2", BackgroundState.GONE)), "$endEvents")
+  }
+
+  @Test
+  fun `Antigravity invoke_subagent starts on completed update and stands until turn ends`() {
+    var now = 80_740L
+    val ctx = TranslatorContext(nowMs = { now })
+    val tr = AntigravityAgentTranslator()
+
+    // Real trial payload (lines 38-39 of lines.jsonl)
+    val raw = json("""{"Prompt":"Answer with the word hello.","Role":"Hello Responder","TypeName":"research"}""")
+    val start = tr.map(
+      SessionUpdate.ToolCall(
+        toolCallId = ToolCallId("call_sub_1"),
+        title = "Run invoke_subagent",
+        kind = ToolKind.OTHER,
+        status = ToolCallStatus.IN_PROGRESS,
+        rawInput = raw,
+      ),
+      ctx,
+    )
+    val tc = start.filterIsInstance<AgentEvent.ToolCallStarted>().single()
+    assertEquals("Agent", tc.toolName)
+    assertEquals("Hello Responder", tc.title)
+    assertEquals("research", tc.subject)
+
+    // Immediate completed update is the START of the background subagent.
+    val launched = tr.map(
+      SessionUpdate.ToolCallUpdate(
+        toolCallId = ToolCallId("call_sub_1"),
+        title = "Run invoke_subagent",
+        kind = ToolKind.OTHER,
+        status = ToolCallStatus.COMPLETED,
+        rawInput = raw,
+      ),
+      ctx,
+    )
+    val launchUpdate = launched.filterIsInstance<AgentEvent.ToolCallUpdated>().single()
+    assertTrue(launchUpdate.backgroundAsked)
+    assertEquals(BackgroundStart("call_sub_1", "", BackgroundKind.SUBAGENT), launchUpdate.background)
+
+    // Stands until the turn ends, then ends cleanly.
+    val endEvents = tr.onPromptResponse(json("""{"stopReason":"end_turn"}"""), final = true, cancelled = false, ctx = ctx)
+    assertTrue(endEvents.contains(AgentEvent.BackgroundEnded("call_sub_1", BackgroundState.FINISHED)), "$endEvents")
+
+    // Unreadable invoke_subagent falls back to a normal tool call.
+    val bad = tr.map(
+      SessionUpdate.ToolCall(
+        toolCallId = ToolCallId("call_sub_bad"),
+        title = "Run invoke_subagent",
+        kind = ToolKind.OTHER,
+        status = ToolCallStatus.IN_PROGRESS,
+        rawInput = json("""{"unrelated":1}"""),
+      ),
+      ctx,
+    )
+    assertEquals("Run invoke_subagent", bad.filterIsInstance<AgentEvent.ToolCallStarted>().single().title)
+    assertNull(bad.filterIsInstance<AgentEvent.ToolCallStarted>().single().toolName)
+  }
+
+  @Test
+  fun `tokens are summed across prompts of a steered turn from turnUsage and PromptResponse usage`() {
+    val ctx = TranslatorContext(nowMs = { 10_000L })
+    val tr = AntigravityAgentTranslator()
+    tr.onTurnStart()
+
+    // Prompt 1: usage_update with turnUsage 13345, then intermediate PromptResponse (swallowed when steered).
+    val u1 = tr.map(
+      SessionUpdate.UsageUpdate(
+        used = 13_345, size = 1_048_576,
+        _meta = json("""{"antigravity":{"turnUsage":{"inputTokens":12796,"outputTokens":549,"totalTokens":13345}}}"""),
+      ),
+      ctx,
+    ).filterIsInstance<AgentEvent.Usage>().single()
+    assertEquals(13_345L, u1.usage.turnTokens)
+
+    val mid = tr.onPromptResponse(
+      json("""{"stopReason":"end_turn","usage":{"inputTokens":12796,"outputTokens":549,"totalTokens":13345}}"""),
+      final = false, cancelled = false, ctx = ctx,
+    )
+    assertEquals(emptyList<AgentEvent>(), mid)
+
+    // Prompt 2: turnUsage restarts from 0 (13625 -> 56101); turn total must be 13345 + 56101 = 69446!
+    val u2 = tr.map(
+      SessionUpdate.UsageUpdate(
+        used = 14_326, size = 1_048_576,
+        _meta = json("""{"antigravity":{"turnUsage":{"inputTokens":9918,"outputTokens":450,"cachedReadTokens":45733,"totalTokens":56101}}}"""),
+      ),
+      ctx,
+    ).filterIsInstance<AgentEvent.Usage>().single()
+    assertEquals(69_446L, u2.usage.turnTokens)
+
+    val finalEvents = tr.onPromptResponse(
+      json("""{"stopReason":"end_turn","usage":{"inputTokens":9918,"outputTokens":450,"cachedReadTokens":45733,"totalTokens":56101}}"""),
+      final = true, cancelled = false, ctx = ctx,
+    )
+    val finalUsage = finalEvents.filterIsInstance<AgentEvent.Usage>().single()
+    assertEquals(69_446L, finalUsage.usage.turnTokens)
+    assertEquals(14_326L, finalUsage.usage.used)
+    assertEquals(1_048_576L, finalUsage.usage.size)
+  }
+
+  @Test
+  fun `Details usage displays summed turn tokens in This turn row`() {
+    val usage = j3.usage.ThreadUsage(used = 14_326L, size = 1_048_576L, turnTokens = 69_446L)
+    val facts = j3.ui.details.usage(usage, nowSeconds = 100L, command = null, turns = 2)!!
+    val thisTurn = facts.grid.first { it.name == "This turn" }
+    assertEquals("69k", thisTurn.value)
+    assertEquals(j3.ui.details.FactStyle.PLAIN, thisTurn.style)
+  }
+
+  @Test
+  fun `non-Antigravity agent PromptResponse usage still populates turnTokens`() {
+    val ctx = TranslatorContext(nowMs = { 5_000L })
+    val tr = ClaudeAgentTranslator()
+    tr.onTurnStart()
+    val end = tr.onPromptResponse(json("""{"stopReason":"end_turn","usage":{"inputTokens":4000,"outputTokens":1000}}"""), final = true, cancelled = false, ctx = ctx)
+    assertEquals(5_000L, end.filterIsInstance<AgentEvent.Usage>().single().usage.turnTokens)
+  }
+}

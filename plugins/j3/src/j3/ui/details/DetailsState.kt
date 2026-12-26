@@ -826,7 +826,7 @@ fun usage(usage: j3.usage.ThreadUsage?, nowSeconds: Long, command: String?, turn
   val meter = j3.ui.chat.contextMeter(usage)
   // The cost stands in the grid, the limits under it.
   val lines = j3.usage.usageLines(usage?.copy(cost = null), nowSeconds, context = false)
-  if (meter == null && lines.isEmpty() && command == null && usage?.cost == null && agents == null) return null
+  if (meter == null && lines.isEmpty() && command == null && usage?.cost == null && agents == null && usage?.turnTokens == null) return null
   val used = usage?.takeIf { meter != null }?.let { j3.usage.tokens(it.used.coerceAtLeast(0)) }
   val size = usage?.takeIf { meter != null }?.let { "of ${j3.usage.tokens(it.size)}" }
   val cost = usage?.let { j3.usage.costText(it) }
@@ -846,7 +846,8 @@ fun usage(usage: j3.usage.ThreadUsage?, nowSeconds: Long, command: String?, turn
     return UsageFacts(meter?.percent, used, size?.let { "$it · ${agents.now.name}" }, lines.map { "${agents.now.name} $it" }, command,
                       if (used != null) "context $used $size" else costs ?: "", byAgent)
   }
-  val grid = if (usage == null || (meter == null && cost == null)) emptyList() else listOf(FactRow("This turn", "not reported", style = FactStyle.DIM), thread)
+  val thisTurn = usage?.turnTokens?.let { FactRow("This turn", j3.usage.tokens(it)) } ?: FactRow("This turn", "not reported", style = FactStyle.DIM)
+  val grid = if (usage == null || (meter == null && cost == null && usage.turnTokens == null)) emptyList() else listOf(thisTurn, thread)
   return UsageFacts(meter?.percent, used, size, lines, command, if (used != null) "context $used $size" else cost ?: lines.firstOrNull().orEmpty(), grid)
 }
 
