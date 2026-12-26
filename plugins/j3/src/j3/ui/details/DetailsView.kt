@@ -95,8 +95,10 @@ class DetailsActions(
   val pickLabel: () -> Unit = {},
   /** Opens the list of reviewers under the value of the row, whose place in the panel is given. */
   val pickReviewer: (javax.swing.JComponent?, androidx.compose.ui.geometry.Rect?) -> Unit = { _, _ -> },
-  /** Starts or re-runs a review of this thread's changes (`Review now` / `Review again`). */
+  /** Starts a review of this thread's changes (`Review now`). */
   val startReview: () -> Unit = {},
+  /** Starts a fresh review even when an earlier review ended (`Review again`). */
+  val reviewAgain: () -> Unit = {},
   /** Stops the running review thread with this id. */
   val stopReview: (String) -> Unit = {},
   /** Opens sign-in / Settings › Agents for a reviewer that is signed out. */
@@ -107,11 +109,12 @@ class DetailsActions(
   val sendQueuedNow: (String) -> Unit = {},
   /** Clears open tasks from earlier turns (`Clear`). */
   val clearEarlierTasks: () -> Unit = {},
-  /** Retries a failed turn (`Try again`). */
-  val retryTurn: () -> Unit = {},
-  /** Resumes after a usage limit or switches agent. */
-  val resumeAfterLimit: () -> Unit = {},
-  val changeAgent: () -> Unit = {},
+  /** Retries a failed turn (`Try again`); null when no retry action is available (link hidden). */
+  val retryTurn: (() -> Unit)? = null,
+  /** Schedules continuation after a usage limit (`Go on at`), cancels it, or opens agent switcher (`Change agent`); null hides the link. */
+  val resumeAfterLimit: (() -> Unit)? = null,
+  val cancelContinue: (() -> Unit)? = null,
+  val changeAgent: (() -> Unit)? = null,
   /** `Update` or `How to update` after the version of the thread. */
   val versionLink: (FactLink) -> Unit = {},
   /** Opens the page of a wait on GitHub, and stops waiting for it. */
@@ -564,7 +567,7 @@ private fun ThreadNotes(notes: NotesRow, actions: DetailsActions) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SetupBody(threadId: String, setup: Setup, actions: DetailsActions) {
+internal fun SetupBody(threadId: String, setup: Setup, actions: DetailsActions) {
   // What the user opened, closed or asked more of, for this thread.
   var toggled by remember(threadId) { mutableStateOf<Map<SetupGroup, Boolean>>(emptyMap()) }
   var expanded by remember(threadId) { mutableStateOf<Set<SetupGroup>>(emptySet()) }

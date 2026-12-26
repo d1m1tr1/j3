@@ -90,21 +90,23 @@ internal class ReviewerPicks(private val project: Project, private val scope: Co
    * front; else the reviewer of the thread starts one; with none, or one that cannot review, the picker opens at [anchor], and the pick is
    * stored and starts it. [filesNow] says how many files the list shows for that very thread and scope; null when it shows something else.
    */
-  fun review(threadId: String, scope: ChangeScope, base: String?, files: Int, scopeWords: String, anchor: () -> JComponent?, filesNow: () -> Int?) {
+  fun review(threadId: String, scope: ChangeScope, base: String?, files: Int, scopeWords: String, anchor: () -> JComponent?, filesNow: () -> Int?, restart: Boolean = false) {
     val opened = openedBy()
     this.scope.launch(Dispatchers.IO) {
       val thread = store.get(threadId) ?: return@launch
-      openReview(store.list(), threadId)?.let { return@launch show(it.id) }
+      val chosenAgentId = thread.reviewer?.agent?.id
+      openReview(store.list(), threadId, reviewerAgentId = chosenAgentId, runningOnly = restart)?.let { return@launch show(it.id) }
       if (files <= 0 || !j3.review.reviewOffered(scope, thread.isReview).first) return@launch
-      (fit(thread) as? ReviewFit.Can)?.let { return@launch start(thread, it, scope, base, files, scopeWords) }
+      (fit(thread) as? ReviewFit.Can)?.let { return@launch start(thread, it, scope, base, files, scopeWords, restart = restart) }
       open(PickFor.Changes(files), thread, opened, { filesNow() != null }, { popup -> anchor()?.takeIf { it.isShowing }?.let { inside(popup, it, java.awt.Point(0, it.height)) } ?: popup.showCenteredInCurrentWindow(project) }) { row ->
         val now = store.get(threadId) ?: return@open null
-        openReview(store.list(), threadId)?.let { show(it.id); return@open null }
+        val pickedAgentId = row.pick?.agent?.id
+        openReview(store.list(), threadId, reviewerAgentId = pickedAgentId, runningOnly = restart)?.let { show(it.id); return@open null }
         val left = withContext(Dispatchers.EDT) { filesNow() } ?: return@open null
         if (left <= 0) return@open j3.review.REVIEW_NOTHING
         val fit = fit(row)
         if (fit !is ReviewFit.Can) return@open (fit as? ReviewFit.No)?.words
-        if (keep(threadId, row, reviewerWord("save.review"))) start(now, fit, scope, base, left, scopeWords)
+        if (keep(threadId, row, reviewerWord("save.review"))) start(now, fit, scope, base, left, scopeWords, restart = restart)
         null
       }
     }
@@ -136,9 +138,9 @@ internal class ReviewerPicks(private val project: Project, private val scope: Co
     false
   }
 
-  private suspend fun start(thread: J3Thread, by: ReviewFit.Can, scope: ChangeScope, base: String?, files: Int, scopeWords: String) {
+  private suspend fun start(thread: J3Thread, by: ReviewFit.Can, scope: ChangeScope, base: String?, files: Int, scopeWords: String, restart: Boolean = false) {
     val started = j3.review.startReview(
-      store, ReviewAsk(thread.id, thread.title, scope, base, files, thread.workDir), by.agent, scopeWords, thread.baseCommit, secrets = sessions.talk.secretsOf(thread.id), known = known(by.agent),
+      store, ReviewAsk(thread.id, thread.title, scope, base, files, thread.workDir), by.agent, scopeWords, thread.baseCommit, secrets = sessions.talk.secretsOf(thread.id), known = known(by.agent), restart = restart,
     ) { made, prompt -> send(made, prompt) } ?: return
     show(started.threadId)
   }

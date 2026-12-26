@@ -50,6 +50,9 @@ import j3.threads.waitingCalls
 /** Maximum ended background commands and subagents kept in Details so long threads stay bounded. */
 internal const val ENDED_CAP: Int = 20
 
+/** Maximum open tasks from earlier turns kept in Details so long threads stay bounded. */
+internal const val EARLIER_TASKS_CAP: Int = 50
+
 /** Shown in Details Card 1 from the 8th turn in a row without the user (spec B). */
 internal fun turnsWithoutUserNote(count: Int): String? = if (count >= 8) "$count of 10 turns without you" else null
 
@@ -127,18 +130,21 @@ internal fun threadWork(
   /** How many findings the ended review has; null when its answer gave no list. */
   findings: (J3Thread) -> Int? = { null },
   threadTitle: (String) -> String? = { null },
+  /** Earlier plans from turns at or before this turn are excluded (per-thread Clear cutoff). */
+  clearedBeforeTurn: Int = 0,
 ): ThreadWork {
   val (background, ended) = workBackgrounds(thread, items, live, runs)
   return ThreadWork(
     step = workStep(thread, items),
-    tasks = workTasks(thread, items),
+    tasks = workTasks(thread, items, clearedBeforeTurn),
     background = background,
     ended = ended,
     waiting = workWaiting(thread, queued, waitingFiles, queueHold, takesSteer),
-    checks = workCheck(thread, items, evidence),
+    checks = workCheck(evidence),
     files = files?.takeIf { it.count > 0 },
     threads = thread.talked.map { t -> WorkThread(t.thread, threadTitle(t.thread) ?: t.title, t.sent, t.received) },
     reviewer = workReviewer(thread, reviewerFit, reviews, findings),
+    replySince = if (thread.state == ThreadState.WORKING) thread.turnStartedAt else null,
   )
 }
 
@@ -190,24 +196,34 @@ private fun workStep(thread: J3Thread, items: List<TranscriptItem>): WorkStep? {
   return WorkStep(running.key, label, command = false, since = running.startedAt)
 }
 
-/** The list of the turn of now, and what the lists of earlier turns left open: a task counts as its newest list says. */
-private fun workTasks(thread: J3Thread, items: List<TranscriptItem>): WorkTasks? {
+/** The list of the turn of now, and what the lists of earlier turns (after [clearedBeforeTurn]) left open: a task counts as its newest list says. */
+private fun workTasks(thread: J3Thread, items: List<TranscriptItem>, clearedBeforeTurn: Int = 0): WorkTasks? {
   val earlier = ArrayList<List<PlanEntry>>()
   var latest: List<PlanEntry> = emptyList()
+  var latestAt: Long? = null
+  var turn = 0
   for (item in items) {
     if (j3.ui.chat.startsTurn(item)) {
-      if (latest.isNotEmpty()) earlier += latest
+      if (latest.isNotEmpty() && turn > clearedBeforeTurn) earlier += latest
       latest = emptyList()
+      latestAt = null
+      turn++
     }
-    else if (item is TranscriptItem.Plan && item.entries.isNotEmpty()) latest = item.entries
+    else if (item is TranscriptItem.Plan && item.entries.isNotEmpty()) {
+      latest = item.entries
+      latestAt = item.at
+    }
   }
   val live = thread.state == ThreadState.WORKING || thread.state == ThreadState.WAITING
-  val now = latest.map { entry -> WorkTask(plainLine(entry.text), done = entry.done, running = live && entry.running && !entry.done) }
+  val now = latest.map { entry ->
+    val isRunning = live && entry.running && !entry.done
+    WorkTask(plainLine(entry.text), done = entry.done, running = isRunning, since = if (isRunning) latestAt else null)
+  }
   val seen = now.mapTo(HashSet()) { it.text.trim() }
   // The newest list first, and what it finished too: an older list knows nothing of that.
   val leftOpen = earlier.asReversed().map { list ->
     list.filter { entry -> plainLine(entry.text).trim().let { it.isNotEmpty() && seen.add(it) } && !entry.done }.map { WorkTask(plainLine(it.text), done = false) }
-  }.asReversed().flatten()
+  }.asReversed().flatten().take(EARLIER_TASKS_CAP)
   return WorkTasks(now, leftOpen).takeIf { now.isNotEmpty() || leftOpen.isNotEmpty() }
 }
 
@@ -408,14 +424,11 @@ private fun workWaiting(
 }
 
 /** The newest check that ended. One that was stopped says nothing; of two in one turn the one that failed counts. */
-private fun workCheck(thread: J3Thread, items: List<TranscriptItem>, evidence: List<EvidenceRow>): WorkCheck? {
+private fun workCheck(evidence: List<EvidenceRow>): WorkCheck? {
   val newest = evidence.filter { it.evidence?.state == EvidenceState.ENDED || it.evidence?.state == EvidenceState.FAILED }
     .maxWithOrNull(compareBy({ it.turn }, { it.evidence?.state == EvidenceState.FAILED })) ?: return null
   val ev = newest.evidence ?: return null
-  val matchedCall = items.filterIsInstance<TranscriptItem.ToolCall>()
-    .lastOrNull { it.command != null && ev.command.isNotEmpty() && (it.command == ev.command || it.command.contains(ev.command)) }
-  val at = matchedCall?.startedAt?.let { start -> if (ev.tookMs >= 0) start + ev.tookMs else start } ?: thread.lastEndAt
-  return WorkCheck(name = newest.kind.label, passed = ev.state == EvidenceState.ENDED, exitCode = ev.exit, at = at)
+  return WorkCheck(name = newest.kind.label, passed = ev.state == EvidenceState.ENDED, exitCode = ev.exit, at = newest.endedAt, key = newest.toolKey)
 }
 
 /** The number of findings in the last answer of a review with the conversation [items]; null when it gave no list. */

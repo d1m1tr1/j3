@@ -93,6 +93,8 @@ data class NeedsYou(
   val key: String, val lead: String, val code: String?, val tail: String, val age: String, val allowId: String?, val denyId: String?,
   /** The revision of the request the card was made from: an answer from the card names it. */
   val revision: Int = 0,
+  /** Full retained, masked command with line breaks intact for Details AskBox; null when not a command. */
+  val fullCode: String? = null,
 )
 
 /** A command of the project as a row. [terminal] is the id of the terminal that was opened for it and is still open. */
@@ -302,9 +304,18 @@ data class DetailsFacts(
   val reviewerSignIn: Boolean = false,
   /** Failure detail for J2 Failed state. */
   val failedProblem: String? = null,
-  /** Limit reached note and optional reset time label (e.g. "23:10") for J2 Limit reached state. */
+  /** Limit reached note, optional reset time label (e.g. "23:10"), and whether continue-at-reset is scheduled. */
   val limitNote: String? = null,
   val limitResetAt: String? = null,
+  val limitScheduled: Boolean = false,
+  /** Outcome of the latest turn (for distinguishing FAILED vs LIMITED cleanly). */
+  val outcome: TurnOutcome? = null,
+  /** Non-null when Git changes could not be read (distinguished from an empty diff). */
+  val changesProblem: String? = null,
+  /** Number of changed files omitted by the reader cap, plus unnamed files. */
+  val changesNotListed: Int = 0,
+  /** Current turn number in the transcript (for per-thread Clear cutoff). */
+  val currentTurn: Int = 0,
 )
 
 /** One wait of the thread in Now: [what] it waits for, [since] when, and its page on GitHub ([url]; null for none). [offline]: GitHub cannot be reached. */
@@ -399,6 +410,7 @@ fun needsYou(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): NeedsY
   var whole = true
   // A request with no command and no path is answered here only when it is a command the agent named none for: its words are all that is asked.
   var wordsOnly = false
+  var fullCode: String? = null
   val (lead, code, tail) = when (val kind = request.kind ?: tool!!.kind) {
     "execute" -> when (val command = request.command) {
       // The agent named no command: what is asked is the request's words, said once as they are. The title of a
@@ -412,6 +424,7 @@ fun needsYou(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): NeedsY
       }
       else -> {
         val shown = plain(visible(j3.attention.firstLine(command, COMMAND_SHOWN)), COMMAND_SHOWN, oneLine = true)
+        fullCode = visible(command).takeIf { it.isNotEmpty() && it != shown }
         // The command is kept with what looks like a secret taken out ([j3.permissions.rules.keptCommand]): it is the
         // command that runs only when it is the one the call was announced with, as the agent gave it.
         whole = shown == command && paths.isEmpty() && tool?.command == command
@@ -434,7 +447,7 @@ fun needsYou(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long): NeedsY
   }
   val allow = request.choices.firstOrNull { it.allows && it.once }?.takeIf { whole && drawn && (code != null || wordsOnly) }
   val deny = request.choices.firstOrNull { !it.allows && it.once }?.takeIf { allow != null }
-  return NeedsYou(request.key, if (code == null && lead == "Run") "Run a command" else lead, code, if (code == null) "" else tail, age(since), allow?.id, deny?.id, request.revision)
+  return NeedsYou(request.key, if (code == null && lead == "Run") "Run a command" else lead, code, if (code == null) "" else tail, age(since), allow?.id, deny?.id, request.revision, fullCode = fullCode)
 }
 
 /** The scripts of `j3.json` as rows. [terminals] are the terminals of the thread that are open, by their names. */
@@ -638,7 +651,10 @@ fun now(thread: J3Thread, items: List<TranscriptItem>, nowMs: Long, /** The resu
   }
   val doing = j3.ui.threadNow(thread, items)
   if (!live && progress == null && all.isEmpty() && skills.isEmpty() && evidence.isEmpty() && talked == null && doing == null) return null
-  val time = thread.turnStartedAt?.takeIf { live }?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }
+  val time = when {
+    live -> thread.turnStartedAt?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }
+    else -> thread.turnDurationMs?.let { shortElapsed((it / 1000).coerceAtLeast(0)) }
+  }
   val head = listOfNotNull(detailsText("now.turn").format(turn), time).joinToString(" · ")
   val (running, ended) = all.partition { it.tone == Tone.RUNNING || it.tone == Tone.ASK }
   val hidden = ended.subList(minOf(ENDED_ROWS, ended.size), ended.size)
@@ -836,6 +852,8 @@ fun usage(usage: j3.usage.ThreadUsage?, nowSeconds: Long, command: String?, turn
     turnsSaid != null -> FactRow("Thread", turnsSaid)
     else -> FactRow("Thread", "not reported", style = FactStyle.DIM)
   }
+  val thisTurn = usage?.turnTokens?.let { FactRow("This turn", j3.usage.tokens(it)) } ?: FactRow("This turn", "not reported", style = FactStyle.DIM)
+  val turnNote = usage?.turnTokens?.let { "${j3.usage.tokens(it)} this turn" }
   // One line for each agent of a thread that had more than one. What the context and the limits say is the agent's that has the thread.
   val byAgent = agents?.let { listOf(it.now) + it.before }.orEmpty().map { agent ->
     FactRow(agent.name, j3.usage.costsText(agent.costs) ?: "not reported", if (agent.count == 0) "" else "· ${agent.count} ${if (agent.count == 1) "turn" else "turns"}")
@@ -843,12 +861,14 @@ fun usage(usage: j3.usage.ThreadUsage?, nowSeconds: Long, command: String?, turn
   if (agents != null) {
     // The line of the folded block names whose cost it says.
     val costs = byAgent.firstOrNull { it.value != "not reported" }?.let { "${it.name} ${it.value}" }
-    return UsageFacts(meter?.percent, used, size?.let { "$it · ${agents.now.name}" }, lines.map { "${agents.now.name} $it" }, command,
-                      if (used != null) "context $used $size" else costs ?: "", byAgent)
+    val multiGrid = if (usage?.turnTokens != null) listOf(thisTurn) + byAgent else byAgent
+    val summary = if (used != null) listOfNotNull("context $used $size", turnNote).joinToString(" · ") else listOfNotNull(costs, turnNote).joinToString(" · ")
+    return UsageFacts(meter?.percent, used, size?.let { "$it · ${agents.now.name}" }, lines.map { "${agents.now.name} $it" }, command, summary, multiGrid)
   }
-  val thisTurn = usage?.turnTokens?.let { FactRow("This turn", j3.usage.tokens(it)) } ?: FactRow("This turn", "not reported", style = FactStyle.DIM)
   val grid = if (usage == null || (meter == null && cost == null && usage.turnTokens == null)) emptyList() else listOf(thisTurn, thread)
-  return UsageFacts(meter?.percent, used, size, lines, command, if (used != null) "context $used $size" else cost ?: lines.firstOrNull().orEmpty(), grid)
+  val summary = if (used != null) listOfNotNull("context $used $size", turnNote).joinToString(" · ")
+                else listOfNotNull(turnNote, cost, lines.firstOrNull()).firstOrNull().orEmpty()
+  return UsageFacts(meter?.percent, used, size, lines, command, summary, grid)
 }
 
 /** What stands for the items of a folded summary that did not fit. */

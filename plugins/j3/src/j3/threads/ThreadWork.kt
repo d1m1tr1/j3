@@ -16,6 +16,8 @@ data class ThreadWork(
   val files: WorkFiles? = null,
   val threads: List<WorkThread> = emptyList(),
   val reviewer: WorkReviewer? = null,
+  /** When the active turn started writing its reply; null when not live or unknown. */
+  val replySince: Long? = null,
 ) {
   companion object {
     val NONE: ThreadWork = ThreadWork()
@@ -26,7 +28,7 @@ data class ThreadWork(
 data class WorkStep(val key: String, val text: String, val command: Boolean, val since: Long?)
 
 /** One task of the agent's list. */
-data class WorkTask(val text: String, val done: Boolean, val running: Boolean = false)
+data class WorkTask(val text: String, val done: Boolean, val running: Boolean = false, val since: Long? = null)
 
 /** The newest list of tasks, and the open ones of the lists before it. */
 data class WorkTasks(val now: List<WorkTask>, val leftOpen: List<WorkTask> = emptyList())
@@ -46,11 +48,11 @@ enum class WorkRead { AFTER_STEP, AFTER_TURN, AFTER_ANSWER, HELD }
 /** A message that waits. [from] is the title of the thread that sent it, null for the user. [since] is 0 when not known. */
 data class WorkMessage(val id: String, val from: String?, val fromAgent: String?, val firstLine: String, val since: Long, val read: WorkRead)
 
-/** The newest check of the project's: a test or a build. */
-data class WorkCheck(val name: String, val passed: Boolean, val exitCode: Int?, val at: Long?)
+/** The newest check of the project's: a test or a build. [key] is its tool call in the transcript. */
+data class WorkCheck(val name: String, val passed: Boolean, val exitCode: Int?, val at: Long?, val key: String? = null)
 
-/** What the thread changed. */
-data class WorkFiles(val count: Int, val added: Int, val removed: Int)
+/** What the thread changed. [totalsKnown] is false when omitted or uncounted files make line sums incomplete. */
+data class WorkFiles(val count: Int, val added: Int, val removed: Int, val totalsKnown: Boolean = true)
 
 /** Another thread with which this one talked. */
 data class WorkThread(val id: String, val title: String, val sent: Int, val received: Int)

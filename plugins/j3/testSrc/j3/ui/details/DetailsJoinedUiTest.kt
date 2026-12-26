@@ -181,7 +181,8 @@ class DetailsJoinedUiTest {
   private fun ComposeUiTest.capture(tag: String, name: String) {
     waitForIdle()
     if (System.getenv("J3_DETAILS_SHOTS") != "1") return
-    val dir = Path.of(System.getenv("TEST_UNDECLARED_OUTPUTS_DIR") ?: "/tmp/j3-details-joined-shots").resolve("details")
+    val dir = System.getenv("J3_DETAILS_SHOTS_DIR")?.let { Path.of(it) }
+      ?: Path.of(System.getenv("TEST_UNDECLARED_OUTPUTS_DIR") ?: "/tmp/j3-details-joined-shots").resolve("details")
     Files.createDirectories(dir)
     val image = onNodeWithTag(tag).captureToImage()
     val pixels = image.toPixelMap()
@@ -245,14 +246,14 @@ class DetailsJoinedUiTest {
     ).copy(work = ThreadWork(step = WorkStep("s4", "", command = false, since = nowMs - 5_000L), reviewer = WorkReviewer(WorkReview.NONE)))
 
     for (mode in listOf(KitMode.Light, KitMode.Dark, KitMode.HighContrast)) {
-      runDesktopComposeUiTest(width = 1400, height = 840) {
+      runDesktopComposeUiTest(width = 1480, height = 840) {
         setContent {
-          BoardFrame(mode, "j1-board", "J1 · Four agents at work (320px)") {
+          BoardFrame(mode, "j1-board", "J1 · Four agents at work (340px)") {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-              ColumnShot("Claude Code", 320, 740, claude)
-              ColumnShot("Codex", 320, 740, codex)
-              ColumnShot("Antigravity (waiting subagent + 8th turn)", 320, 740, agy)
-              ColumnShot("Added agent (minimal)", 320, 740, added)
+              ColumnShot("Claude Code", 340, 740, claude)
+              ColumnShot("Codex", 340, 740, codex)
+              ColumnShot("Antigravity (waiting subagent + 8th turn)", 340, 740, agy)
+              ColumnShot("Added agent (minimal)", 340, 740, added)
             }
           }
         }
@@ -312,16 +313,17 @@ class DetailsJoinedUiTest {
       work = ThreadWork(reviewer = WorkReviewer(WorkReview.NONE)),
     )
 
+    val j2Actions = DetailsActions(retryTurn = {}, resumeAfterLimit = {}, changeAgent = {})
     for (mode in listOf(KitMode.Light, KitMode.Dark)) {
-      runDesktopComposeUiTest(width = 1720, height = 720) {
+      runDesktopComposeUiTest(width = 1820, height = 720) {
         setContent {
-          BoardFrame(mode, "j2-board", "J2 · Turn states (320px)") {
+          BoardFrame(mode, "j2-board", "J2 · Turn states (340px)") {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-              ColumnShot("Waits for you", 320, 620, waits)
-              ColumnShot("Done", 320, 620, done)
-              ColumnShot("Stopped", 320, 620, stopped)
-              ColumnShot("Failed", 320, 620, failed)
-              ColumnShot("Limit reached", 320, 620, limited)
+              ColumnShot("Waits for you", 340, 620, waits, actions = j2Actions)
+              ColumnShot("Done", 340, 620, done, actions = j2Actions)
+              ColumnShot("Stopped", 340, 620, stopped, actions = j2Actions)
+              ColumnShot("Failed", 340, 620, failed, actions = j2Actions)
+              ColumnShot("Limit reached", 340, 620, limited, actions = j2Actions)
             }
           }
         }
@@ -366,20 +368,20 @@ class DetailsJoinedUiTest {
     val reviewThread = card("r-target", null, hasFiles = false, target = ReviewTargetInfo("t-main", "0.1.9: Send now", findings = 3))
 
     for (mode in listOf(KitMode.Light, KitMode.Dark)) {
-      runDesktopComposeUiTest(width = 1380, height = 580) {
+      runDesktopComposeUiTest(width = 1460, height = 580) {
         setContent {
-          BoardFrame(mode, "j3-board", "J3 · Reviewer states (320px)") {
+          BoardFrame(mode, "j3-board", "J3 · Reviewer states (340px)") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
               Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ColumnShot("None", 320, 220, none)
-                ColumnShot("Chosen · changes", 320, 220, chosen)
-                ColumnShot("Chosen · no changes", 320, 220, noChanges)
-                ColumnShot("Running", 320, 220, runs)
+                ColumnShot("None", 340, 220, none)
+                ColumnShot("Chosen · changes", 340, 220, chosen)
+                ColumnShot("Chosen · no changes", 340, 220, noChanges)
+                ColumnShot("Running", 340, 220, runs)
               }
               Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ColumnShot("Ended · 3 findings", 320, 220, ended)
-                ColumnShot("Cannot · sign in", 320, 220, signIn)
-                ColumnShot("Review thread", 320, 220, reviewThread)
+                ColumnShot("Ended · 3 findings", 340, 220, ended)
+                ColumnShot("Cannot · sign in", 340, 220, signIn)
+                ColumnShot("Review thread", 340, 220, reviewThread)
               }
             }
           }
@@ -397,19 +399,19 @@ class DetailsJoinedUiTest {
   }
 
   @Test
-  fun `J4 narrow 240px and expanded folds - light, dark, and high contrast`() {
+  fun `J4 narrow 240px and expanded folds at 340px - light, dark, and high contrast`() {
     val full = baseWorking("t-full", "Claude Code", WorkStep("s1", "./bazel.cmd test //plugins/j3:j3-tests_test", command = true, since = nowMs - 14_000L))
     for (mode in listOf(KitMode.Light, KitMode.Dark, KitMode.HighContrast)) {
-      runDesktopComposeUiTest(width = 700, height = 1220) {
+      runDesktopComposeUiTest(width = 720, height = 1220) {
         setContent {
-          BoardFrame(mode, "j4-board", "J4 · 240px narrow & 320px all folds open") {
+          BoardFrame(mode, "j4-board", "J4 · 240px narrow & 340px all folds open") {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
               ColumnShot("240px narrow", 240, 1120, full, folded = DEFAULT_FOLDED)
-              ColumnShot("320px expanded folds", 320, 1120, full, folded = emptySet())
+              ColumnShot("340px expanded folds", 340, 1120, full, folded = emptySet())
             }
           }
         }
-        // Expand Files, Ended, and Left open in earlier turns in the 320px panel to verify J4.
+        // Expand Files, Ended, and Left open in earlier turns in the 340px panel to verify J4.
         onAllNodesWithContentDescription("Files, collapsed")[1].performClick()
         onAllNodesWithContentDescription("Ended, 2, collapsed")[1].performClick()
         onAllNodesWithContentDescription("Left open in earlier turns, 1, collapsed")[1].performClick()
@@ -423,6 +425,97 @@ class DetailsJoinedUiTest {
         assertTrue(onAllNodesWithText("Opus 4.1").fetchSemanticsNodes().size >= 3)
         capture("j4-board", "joined-j4-${mode.name.lowercase()}")
       }
+    }
+  }
+
+  @Test
+  fun `review 7 UI checks - reply ended omits writing, full multiline ask, failed check jumps to call, files show docs and overflow, 3rd command reachable, setup and snapshots`() {
+    val manyChanged = (1..14).map { ChangedFileRow("src/File$it.kt", it, 1) }
+    val docs = listOf(DocumentRow("Design notes", "docs/design.md", 1, j3.threads.DocState.THERE))
+    val threeCommands = Workspace(
+      rows = workspace.rows,
+      folder = workspace.folder,
+      commands = listOf(
+        CommandRow("Test", "./test", null),
+        CommandRow("Build", "./build", null),
+        CommandRow("Lint", "./lint", terminal = 42),
+      ),
+      checkoutBranch = "main",
+    )
+    var jumpedTo: String? = null
+    var reviewedAgain = 0
+    val fullCmd = "line1 --flag\nline2 --more " + "x".repeat(130)
+    val facts1 = DetailsFacts(
+      title = "Thread 1", threadId = "t-1", started = true,
+      activity = ActivityHeader("Working in background", DotState.Working, "Turn 2"),
+      live = LiveGroups(reply = true, background = null, ended = null, emptyLine = false, header = "Working in background", headerLine = "The reply ended 2m ago."),
+      workspace = threeCommands,
+      documents = docs,
+      changedFiles = manyChanged,
+      setup = setup,
+      snapshots = Snapshots(snaps.rows, older = 3, whyNotCompare = null, whyNotRestore = null),
+      work = ThreadWork(
+        checks = WorkCheck("Test", passed = false, exitCode = 1, at = nowMs - 10_000L, key = "tool-fail-9"),
+        files = WorkFiles(14, 105, 14),
+        reviewer = WorkReviewer(WorkReview.ENDED, "codex", findings = 1),
+      ),
+      reviewThreadId = "rev-old",
+    )
+    val actions = DetailsActions(
+      showInThread = { jumpedTo = it },
+      reviewAgain = { reviewedAgain++ },
+    )
+
+    runDesktopComposeUiTest(width = 360, height = 1100) {
+      setContent {
+        BoardFrame(KitMode.Light, "r7-check", "Review 7 checks") {
+          ColumnShot("Review 7", 340, 1020, facts1, folded = emptySet(), actions = actions)
+        }
+      }
+      // Point 11: reply ended must NOT say "Writing the answer"; shows live.headerLine instead.
+      onNodeWithText("Writing the answer").assertDoesNotExist()
+      onNodeWithText("The reply ended 2m ago.").assertExists()
+      // Point 12: failed check Show jumps to check.key.
+      onAllNodesWithText("Show")[0].performClick()
+      assertEquals("tool-fail-9", jumpedTo)
+      // Point 3: Review again invokes reviewAgain (separate from startReview).
+      onNodeWithContentDescription("Review again").performClick()
+      assertEquals(1, reviewedAgain)
+      // Point 16: Files shows both changed files with "Show all (2 more)" AND documents independently!
+      onNodeWithContentDescription("Files, collapsed").performClick()
+      onNodeWithText("Show all (2 more)").assertExists()
+      onNodeWithText("Design notes").assertExists()
+      // Point 17: running 3rd command ("Lint") is visible even before expanding!
+      onNodeWithText("Lint").assertExists()
+      // Point 18: Snapshots total includes older (2 + 3 = 5) and Agent setup uses SetupBody (Skills group visible).
+      onNodeWithText("5").assertExists()
+      onNodeWithText("3 older").assertExists()
+      onNodeWithText("Skills").assertExists()
+    }
+
+    // Point 5 + Point 4: multiline fullCode is shown in AskBox, and missing retryTurn hides "Try again".
+    val askFacts = DetailsFacts(
+      title = "Ask", threadId = "t-ask", started = true,
+      needsYou = NeedsYou("p1", "Run", "line1 --flag", "in checkout", "2s", null, null, fullCode = fullCmd),
+      activity = ActivityHeader("Waits for you", DotState.Waiting, "Turn 1"),
+    )
+    val failedNoRetry = DetailsFacts(
+      title = "Fail", threadId = "t-fail", started = true,
+      activity = ActivityHeader("Failed", DotState.Failed, "Turn 1"),
+      failedProblem = "Crash",
+      outcome = j3.threads.TurnOutcome.FAILED,
+    )
+    runDesktopComposeUiTest(width = 720, height = 400) {
+      setContent {
+        BoardFrame(KitMode.Light, "r7-ask-fail", "Ask & Failed") {
+          Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ColumnShot("Ask", 340, 320, askFacts, actions = DetailsActions())
+            ColumnShot("Failed no retry", 340, 320, failedNoRetry, actions = DetailsActions())
+          }
+        }
+      }
+      onNodeWithText(fullCmd).assertExists()
+      onNodeWithText("Try again").assertDoesNotExist()
     }
   }
 }

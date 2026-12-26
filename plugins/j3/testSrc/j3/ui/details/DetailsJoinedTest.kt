@@ -5,16 +5,24 @@ import j3.actions.Evidence
 import j3.actions.EvidenceRow
 import j3.actions.EvidenceState
 import j3.agents.AgentDefinitions
+import j3.agents.PlanEntry
 import j3.agents.ToolStatus
+import j3.changes.ChangeKind
+import j3.changes.FileChange
+import j3.changes.ThreadChanges
+import j3.review.ReviewAsk
 import j3.review.ReviewFit
 import j3.review.ReviewNo
 import j3.review.ReviewOf
+import j3.review.openReview
 import j3.review.reviewerPick
+import j3.review.startReview
 import j3.sessions.QueueHold
 import j3.sessions.QueuedMessage
 import j3.threads.BackgroundState
 import j3.threads.J3Thread
 import j3.threads.ThreadState
+import j3.threads.ThreadStore
 import j3.threads.TranscriptItem
 import j3.threads.TurnOutcome
 import j3.threads.WorkFiles
@@ -22,9 +30,18 @@ import j3.threads.WorkRead
 import j3.threads.WorkReview
 import j3.threads.WorkReviewer
 import j3.ui.RowAct
+import j3.ui.ThreadAgent
+import j3.ui.ThreadAgents
+import j3.ui.panel.threadPanelState
+import j3.ui.right.ChangeScope
 import j3.ui.rowMenu
+import j3.ui.windows.detailsChangeScope
+import j3.usage.ThreadUsage
+import j3.withTempHome
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -90,16 +107,156 @@ class DetailsJoinedTest {
   }
 
   @Test
-  fun `check age is populated from matching tool call timestamp`() {
+  fun `check carries exact tool key and endedAt and omits unknown age instead of matching unrelated commands`() {
     val items = listOf(
       TranscriptItem.UserMessage("t1-u", "test"),
-      TranscriptItem.ToolCall("c1", "Run tests", "execute", ToolStatus.DONE, startedAt = 10_000L, command = "./test", toolName = "Bash"),
+      TranscriptItem.ToolCall("c1", "Run tests", "execute", ToolStatus.DONE, startedAt = 10_000L, endedAt = 13_000L, command = "./test", toolName = "Bash"),
+      TranscriptItem.ToolCall("c2", "Echo command", "execute", ToolStatus.DONE, startedAt = 90_000L, endedAt = 91_000L, command = "echo ./test", toolName = "Bash"),
     )
     val evidence = listOf(
-      EvidenceRow(CommandKind.TEST, Evidence(CommandKind.TEST, "./test", EvidenceState.ENDED, "exit 0", exit = 0, tookMs = 3_000L), turn = 1),
+      EvidenceRow(CommandKind.TEST, Evidence(CommandKind.TEST, "./test", EvidenceState.FAILED, "exit 1", exit = 1, tookMs = 3_000L), turn = 1, toolKey = "c1", endedAt = 13_000L),
     )
     val check = threadWork(thread(state = ThreadState.IDLE), items, evidence = evidence).checks!!
     assertEquals(13_000L, check.at)
+    assertEquals("c1", check.key)
+
+    // Unknown endedAt is omitted rather than guessing from thread end or unrelated commands.
+    val unknownAge = listOf(
+      EvidenceRow(CommandKind.TEST, Evidence(CommandKind.TEST, "./test", EvidenceState.ENDED, "exit 0", exit = 0, tookMs = 3_000L), turn = 1, toolKey = "c1", endedAt = null),
+    )
+    assertNull(threadWork(thread(state = ThreadState.IDLE), items, evidence = unknownAge).checks!!.at)
+  }
+
+  @Test
+  fun `detailsChangeScope matches Changes initial scope using SINCE_START when baseCommit is recorded`() {
+    val checkoutWithBase = thread().copy(baseCommit = "abc1234", worktreePath = null, baseBranch = null)
+    assertEquals(ChangeScope.SINCE_START, detailsChangeScope(checkoutWithBase))
+
+    val worktreeNoCommit = thread().copy(baseCommit = null, worktreePath = "/tmp/wt", baseBranch = "main")
+    assertEquals(ChangeScope.BRANCH, detailsChangeScope(worktreeNoCommit))
+
+    val plainNoCommit = thread().copy(baseCommit = null, worktreePath = null, baseBranch = null)
+    assertEquals(ChangeScope.UNCOMMITTED, detailsChangeScope(plainNoCommit))
+  }
+
+  @Test
+  fun `DetailsModel preserves omitted file counts, hides partial line totals, and distinguishes unavailable git read`() {
+    val t = thread(state = ThreadState.IDLE).copy(outcome = TurnOutcome.DONE)
+    val capped = ThreadChanges(
+      files = listOf(FileChange("a.kt", ChangeKind.MODIFIED, added = 10, removed = 2, binary = false, committed = true)),
+      problem = null, notListed = 5, uncounted = 0, unnamed = 1,
+    )
+    val modelCapped = DetailsModel(
+      thread = { t }, threads = { listOf(t) }, transcript = { listOf(TranscriptItem.UserMessage("t1-u", "hi")) },
+      projects = { listOf("/repo") }, repos = { emptyList() }, changes = { capped },
+    )
+    val factsCapped = modelCapped.facts(DetailsAsk(threadPanelState(t, null, null), emptyList(), null, null), nowMs = 5_000L)
+    assertEquals(7, factsCapped.work.files!!.count)
+    assertFalse(factsCapped.work.files.totalsKnown)
+    assertEquals(6, factsCapped.changesNotListed)
+    assertNull(factsCapped.changesProblem)
+
+    val failed = ThreadChanges(emptyList(), problem = "git failed")
+    val modelFailed = DetailsModel(
+      thread = { t }, threads = { listOf(t) }, transcript = { listOf(TranscriptItem.UserMessage("t1-u", "hi")) },
+      projects = { listOf("/repo") }, repos = { emptyList() }, changes = { failed },
+    )
+    val factsFailed = modelFailed.facts(DetailsAsk(threadPanelState(t, null, null), emptyList(), null, null), nowMs = 5_000L)
+    assertNull(factsFailed.work.files)
+    assertEquals("git failed", factsFailed.changesProblem)
+  }
+
+  @Test
+  fun `Review again starts a new review after an ended one, changing reviewer ignores old reviewer, and running review still reopens`() = withTempHome {
+    val store = ThreadStore()
+    val main = store.create("/tmp", "claude", null, "Main thread")
+    val ask = ReviewAsk(main.id, main.title, ChangeScope.SINCE_START, null, 2, main.workDir)
+
+    val first = startReview(store, ask, AgentDefinitions.codex, "Since start") { _, _ -> }!!
+    assertTrue(first.made)
+    // Mark first review as ended (IDLE + DONE)
+    store.update(first.threadId) { it.copy(state = ThreadState.IDLE, outcome = TurnOutcome.DONE) }
+
+    // Normal openReview for same reviewer finds ended review; restart=true starts a new review!
+    assertEquals(first.threadId, openReview(store.list(), main.id, reviewerAgentId = "codex", runningOnly = false)?.id)
+    assertNull(openReview(store.list(), main.id, reviewerAgentId = "codex", runningOnly = true))
+
+    val again = startReview(store, ask, AgentDefinitions.codex, "Since start", restart = true) { _, _ -> }!!
+    assertTrue(again.made)
+    assertNotEquals(first.threadId, again.threadId)
+
+    // While the second review is running (WORKING), restart=true reopens it instead of creating a duplicate.
+    store.update(again.threadId) { it.copy(state = ThreadState.WORKING) }
+    val reopened = startReview(store, ask, AgentDefinitions.codex, "Since start", restart = true) { _, _ -> }!!
+    assertFalse(reopened.made)
+    assertEquals(again.threadId, reopened.threadId)
+
+    // Choosing a different reviewer (claude) starts its own review instead of opening codex's review.
+    val other = startReview(store, ask, AgentDefinitions.claude, "Since start", restart = false) { _, _ -> }!!
+    assertTrue(other.made)
+    assertNotEquals(again.threadId, other.threadId)
+  }
+
+  @Test
+  fun `DetailsModel derives limit state from outcome and limitedUntil even when problem is null`() {
+    val resetSec = 1_700_000_000L
+    val t = thread(state = ThreadState.IDLE).copy(outcome = TurnOutcome.LIMITED, problem = null, limitedUntil = resetSec, continueAt = resetSec)
+    val model = DetailsModel(
+      thread = { t }, threads = { listOf(t) }, transcript = { listOf(TranscriptItem.UserMessage("t1-u", "hi")) },
+      projects = { listOf("/repo") }, repos = { emptyList() },
+    )
+    val facts = model.facts(DetailsAsk(threadPanelState(t, null, null), emptyList(), null, null), nowMs = (resetSec - 3600L) * 1000L)
+    assertNotNull(facts.limitNote)
+    assertNotNull(facts.limitResetAt)
+    assertTrue(facts.limitScheduled)
+    assertNull(facts.failedProblem)
+    assertEquals(TurnOutcome.LIMITED, facts.outcome)
+  }
+
+  @Test
+  fun `needsYou preserves full multiline and long command in fullCode`() {
+    val longCmd = "git status &&\n" + "echo " + "a".repeat(150) + "\ngit diff"
+    val t = thread(state = ThreadState.WAITING)
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "run"),
+      TranscriptItem.ToolCall("c1", "Run command", "execute", ToolStatus.RUNNING, command = longCmd),
+      TranscriptItem.Permission("p1", "c1", "Run command", emptyList(), kind = "execute", command = longCmd, resolved = false),
+    )
+    val card = needsYou(t, items, nowMs = 5_000L)!!
+    assertEquals(longCmd, card.fullCode)
+    assertTrue(card.code!!.length <= 121)
+  }
+
+  @Test
+  fun `clearedBeforeTurn excludes older earlier tasks while keeping unfinished tasks from later turns`() {
+    val items = listOf(
+      TranscriptItem.UserMessage("t1-u", "turn 1"),
+      TranscriptItem.Plan("p1", listOf(PlanEntry("Old task", false))),
+      TranscriptItem.UserMessage("t2-u", "turn 2"),
+      TranscriptItem.Plan("p2", listOf(PlanEntry("Newer unfinished", false))),
+      TranscriptItem.UserMessage("t3-u", "turn 3"),
+      TranscriptItem.Plan("p3", listOf(PlanEntry("Current step", false, running = true)), at = 9_000L),
+    )
+    // Clear after turn 1 -> turn 1's old task is excluded, turn 2's newer task remains!
+    val work = threadWork(thread(state = ThreadState.WORKING), items, clearedBeforeTurn = 1)
+    assertEquals(listOf("Newer unfinished"), work.tasks!!.leftOpen.map { it.text })
+    assertEquals(9_000L, work.tasks.now.single().since)
+  }
+
+  @Test
+  fun `completed turn keeps turnDurationMs in activityHeader and multi-agent usage keeps This turn`() {
+    val t = thread(state = ThreadState.IDLE).copy(outcome = TurnOutcome.DONE, turnDurationMs = 125_000L)
+    val header = activityHeader(t, turns = 4, started = true, nowMs = 500_000L)
+    assertTrue("turn 4" in header.turn && "2m" in header.turn, header.turn)
+
+    val multi = ThreadAgents(
+      now = ThreadAgent("claude", "Claude", "turns 2–3", 2, mapOf("USD" to 0.50)),
+      since = 2,
+      before = listOf(ThreadAgent("codex", "Codex", "turn 1", 1, mapOf("USD" to 0.25))),
+    )
+    val u = usage(ThreadUsage(used = 80_000L, size = 200_000L, turnTokens = 15_000L), nowSeconds = 100L, command = null, turns = 3, agents = multi)!!
+    assertEquals("15k", u.grid.first { it.name == "This turn" }.value)
+    assertTrue("15k this turn" in u.summary, u.summary)
   }
 
   @Test

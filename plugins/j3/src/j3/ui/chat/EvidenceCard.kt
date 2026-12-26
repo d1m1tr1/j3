@@ -147,8 +147,11 @@ fun evidenceRows(items: List<TranscriptItem>, scripts: List<ProjectScript>, nowM
     val end = runEndOf(item, answered[item.key], live && turn == turns) ?: continue
     newest[command.kind] = Ran(turn, item, command, end)
   }
-  val last = newest.mapValues { (_, ran) -> ran.turn to toolEvidence(ran.tool, ran.command, ran.end, nowMs, counts) }
-  return kinds.map { kind -> last[kind]?.let { EvidenceRow(kind, it.second, it.first) } ?: EvidenceRow(kind, null, 0) }
+  val last = newest.mapValues { (_, ran) -> Triple(ran.turn, toolEvidence(ran.tool, ran.command, ran.end, nowMs, counts), ran.tool) }
+  return kinds.map { kind ->
+    last[kind]?.let { (ranTurn, ev, tool) -> EvidenceRow(kind, ev, ranTurn, toolKey = tool.key, endedAt = tool.endedAt) }
+      ?: EvidenceRow(kind, null, 0)
+  }
 }
 
 /** What j3 saw of a run, in one line of words, as it goes to another thread: `Test run of “make test”: 12 passing · 0 failing (exit 0), as j3 saw it.` */

@@ -85,6 +85,7 @@ catch (_: Exception) {
  */
 /** A path of a document shorter than this is shown whole ([lookAt]). */
 private const val SHOWN_WHOLE = 200
+private val LIMIT_CLOCK = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
 
 internal class DetailsModel(
   private val thread: (String) -> J3Thread?,
@@ -107,8 +108,10 @@ internal class DetailsModel(
   private val runs: (String) -> List<j3.threads.RunRecord> = { emptyList() },
   /** The waiting messages of other threads (`waiting-messages.json`); empty for a caller that does not read them. */
   private val waitingFiles: (String) -> List<j3.threads.WaitingMessage> = { emptyList() },
-  /** The changed files of the thread for Results › Files; empty for a caller that does not read git. */
-  private val changes: (J3Thread) -> List<ChangedFileRow> = { emptyList() },
+  /** The changed files of the thread for Results › Files; null for a caller that does not read git. */
+  private val changes: (J3Thread) -> j3.changes.ThreadChanges? = { null },
+  /** Per-thread cleared cutoff for earlier tasks (turns <= cutoff are excluded). */
+  private val clearedBeforeTurn: (String) -> Int = { 0 },
 ) {
   /** The findings of the last ended review that was looked at, with when it changed: its conversation can stand on disk, and Details looks every second. */
   @Volatile private var lastFindings: Triple<String, Long, Int?>? = null
@@ -164,8 +167,21 @@ internal class DetailsModel(
     val evidence = j3.ui.chat.evidenceRows(items, state.scripts, nowMs, live = shown.state == j3.threads.ThreadState.WORKING || shown.state == j3.threads.ThreadState.WAITING)
     val allThreads = threads()
     val reviewerFit = reviewer(shown)
-    val changedFiles = if (started) changes(shown) else emptyList()
-    val workFiles = if (changedFiles.isEmpty()) null else j3.threads.WorkFiles(changedFiles.size, changedFiles.sumOf { it.added }, changedFiles.sumOf { it.removed })
+    val threadChanges = if (started) changes(shown) else null
+    val changesProblem = threadChanges?.problem
+    val changedFiles = if (threadChanges != null && changesProblem == null) {
+      threadChanges.files.map { ChangedFileRow(it.path, it.added, it.removed) }
+    }
+    else emptyList()
+    val totalChangedCount = if (threadChanges != null && changesProblem == null) {
+      threadChanges.files.size + threadChanges.notListed + threadChanges.unnamed
+    }
+    else 0
+    val lineTotals = threadChanges?.let { j3.changes.lineTotals(it) }
+    val workFiles = if (totalChangedCount > 0) {
+      j3.threads.WorkFiles(totalChangedCount, lineTotals?.first ?: 0, lineTotals?.second ?: 0, totalsKnown = lineTotals != null)
+    }
+    else null
     val liveTurn = shown.state == j3.threads.ThreadState.WORKING || shown.state == j3.threads.ThreadState.WAITING
     val pick = shown.reviewer
     val matchingReviews = if (pick == null) emptyList() else allThreads.filter { it.reviewOf?.threadId == shown.id && it.agentId == pick.agent.id }
@@ -188,7 +204,23 @@ internal class DetailsModel(
       reviews = allThreads,
       findings = ::findingsOf,
       threadTitle = { id -> thread(id)?.title },
+      clearedBeforeTurn = clearedBeforeTurn(shown.id),
     )
+    val agentDisplay = detailsAgentName(shown.agentId, agent?.name ?: shown.agentId)
+    val nowSec = nowMs / 1000
+    val isLimited = j3.usage.isLimited(shown, nowSec)
+    val limitNote = if (isLimited) {
+      j3.usage.limitBanner(shown, agentDisplay, nowSec)?.text ?: "$agentDisplay's usage limit is reached"
+    }
+    else null
+    val limitResetAt = if (isLimited) {
+      shown.limitedUntil?.let { LIMIT_CLOCK.format(java.time.Instant.ofEpochSecond(it).atZone(java.time.ZoneId.systemDefault())) }
+    }
+    else null
+    val failedProblem = if (shown.outcome == j3.threads.TurnOutcome.FAILED) {
+      shown.problem?.takeIf { it.isNotBlank() } ?: "The turn failed."
+    }
+    else null
     return quietFacts(DetailsFacts(
       title = state.title, threadId = shown.id,
       needsYou = card,
@@ -202,9 +234,9 @@ internal class DetailsModel(
       notes = (if (started) notes(shown.id) else null)?.takeIf { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }
         ?.let { file -> notesRow(j3.threads.readNotes(file), j3.threads.notesChangedIn(items, file.toString()), shown.notesTold) },
       setup = setup,
-      usage = usage(shown.usage, nowMs / 1000, agent?.usageCommand?.takeIf { started }, turns, agents),
+      usage = usage(shown.usage, nowSec, agent?.usageCommand?.takeIf { started }, turns, agents),
       snapshots = snapshots(state.snapshots, messages, worktree != null),
-      thread = threadRows(shown, detailsAgentName(shown.agentId, agent?.name ?: shown.agentId), turns, nowMs, java.time.ZoneId.systemDefault(), started, choices(shown), agents, version(shown)?.let(::versionRow),
+      thread = threadRows(shown, agentDisplay, turns, nowMs, java.time.ZoneId.systemDefault(), started, choices(shown), agents, version(shown)?.let(::versionRow),
                           reviewer = null),
       started = started,
       artifacts = (if (started) artifacts(shown) else null)?.let { detailsArtifacts(it) },
@@ -215,8 +247,14 @@ internal class DetailsModel(
       reviewTarget = reviewTarget,
       reviewThreadId = reviewThreadId,
       reviewerSignIn = (reviewerFit as? j3.review.ReviewFit.No)?.why == j3.review.ReviewNo.SIGNED_OUT,
-      failedProblem = shown.problem?.takeIf { shown.outcome == j3.threads.TurnOutcome.FAILED },
-      limitNote = shown.problem?.takeIf { shown.outcome == j3.threads.TurnOutcome.LIMITED },
+      failedProblem = failedProblem,
+      limitNote = limitNote,
+      limitResetAt = limitResetAt,
+      limitScheduled = isLimited && shown.continueAt != null,
+      outcome = shown.outcome,
+      changesProblem = changesProblem,
+      changesNotListed = if (changesProblem == null) (threadChanges?.notListed ?: 0) + (threadChanges?.unnamed ?: 0) else 0,
+      currentTurn = turns,
     ))
   }
 

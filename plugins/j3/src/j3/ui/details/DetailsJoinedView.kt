@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -93,7 +95,6 @@ internal fun DetailsJoinedPanel(
   nowMs: Long = System.currentTimeMillis(),
 ) {
   val files = remember(facts.documents, facts.artifacts, facts.workspace?.folder) { threadFiles(facts) }
-  var clearedEarlier by remember(facts.threadId) { mutableStateOf(false) }
   Column(Modifier.fillMaxSize().background(Kit.colors.surfaceIsland)) {
     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
       val narrow = maxWidth < NARROW_CUT
@@ -102,10 +103,7 @@ internal fun DetailsJoinedPanel(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = S.s2, vertical = S.s2),
         verticalArrangement = Arrangement.spacedBy(S.s2),
       ) {
-        WorkCard(facts, actions, narrow, nowMs, clearedEarlier) {
-          clearedEarlier = true
-          actions.clearEarlierTasks()
-        }
+        WorkCard(facts, actions, narrow, nowMs)
         ResultsCard(facts, files, actions, narrow, nowMs)
         facts.workspace?.let { ProjectCard(it, actions, showPlaceIcons) }
         ReferenceRows(facts, folded, actions)
@@ -136,8 +134,6 @@ private fun WorkCard(
   actions: DetailsActions,
   narrow: Boolean,
   nowMs: Long,
-  clearedEarlier: Boolean,
-  onClearEarlier: () -> Unit,
 ) {
   val header = liveHeader(activityShown(facts), facts.live)
   val card = facts.needsYou
@@ -150,8 +146,9 @@ private fun WorkCard(
   val turnText = header.turn.replaceFirstChar { if (it.isLowerCase()) it.uppercase() else it.toString() }
   val isWorking = header.dot == DotState.Working && card == null
   val isStopped = header.label == detailsText("activity.stopped")
-  val isFailed = facts.failedProblem != null || header.dot == DotState.Failed && facts.limitNote == null
-  val isLimited = facts.limitNote != null
+  val isLimited = facts.limitNote != null || facts.outcome == j3.threads.TurnOutcome.LIMITED
+  val isFailed = !isLimited && (facts.failedProblem != null || facts.outcome == j3.threads.TurnOutcome.FAILED || header.dot == DotState.Failed)
+  val replyEnded = facts.live?.reply == true
 
   JoinedCard {
     // Header row: status dot + state word + right-aligned Turn N · elapsed
@@ -171,28 +168,51 @@ private fun WorkCard(
     // State-specific lead block (J1 & J2)
     when {
       card != null -> AskBox(card, actions)
+      isWorking && replyEnded -> {
+        val line = facts.live?.headerLine?.takeIf { it.isNotBlank() }
+        if (line != null) {
+          Text(line, color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.padding(start = S.s4))
+        }
+      }
       isWorking -> {
         val step = work.step
         val stepText = step?.text?.takeIf { it.isNotBlank() } ?: "Writing the answer"
         val isCmd = step?.command == true
-        val elapsed = step?.since?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) } ?: ""
-        StepPill(stepText, isCmd, elapsed) {
-          step?.key?.takeIf { it.isNotEmpty() }?.let(actions.showInThread)
+        val since = step?.since ?: work.replySince
+        val elapsed = since?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) } ?: ""
+        val jump = step?.key?.takeIf { it.isNotEmpty() }?.let { key -> { actions.showInThread(key) } }
+        StepPill(stepText, isCmd, elapsed, onClick = jump)
+      }
+      isLimited -> {
+        val note = facts.limitNote ?: "Usage limit reached."
+        Text(note, color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.padding(start = S.s4))
+        val hasGoOn = !facts.limitScheduled && facts.limitResetAt != null && actions.resumeAfterLimit != null
+        val hasScheduled = facts.limitScheduled && facts.limitResetAt != null
+        val hasChange = actions.changeAgent != null
+        if (hasGoOn || hasScheduled || hasChange) {
+          Row(Modifier.padding(start = S.s4), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
+            if (hasScheduled) {
+              Text("Will continue at ${facts.limitResetAt}", color = Kit.colors.inkMuted, style = Kit.type.secondary)
+              actions.cancelContinue?.let { cancel ->
+                LinkText("Cancel", small = true, onClick = cancel)
+              }
+              if (hasChange) Text("·", color = Kit.colors.inkMuted, style = Kit.type.secondary)
+            }
+            else if (hasGoOn) {
+              LinkText("Go on at ${facts.limitResetAt}", small = true, onClick = actions.resumeAfterLimit!!)
+              if (hasChange) Text("·", color = Kit.colors.inkMuted, style = Kit.type.secondary)
+            }
+            if (hasChange) {
+              LinkText("Change agent", small = true, onClick = actions.changeAgent!!)
+            }
+          }
         }
       }
       isFailed -> {
         val msg = facts.failedProblem ?: header.detail ?: "The turn failed."
         Text(msg, color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.padding(start = S.s4))
-        Box(Modifier.padding(start = S.s4)) { LinkText("Try again", small = true, onClick = actions.retryTurn) }
-      }
-      isLimited -> {
-        Text(facts.limitNote.orEmpty(), color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.padding(start = S.s4))
-        Row(Modifier.padding(start = S.s4), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
-          facts.limitResetAt?.let { at ->
-            LinkText("Go on at $at", small = true, onClick = actions.resumeAfterLimit)
-            Text("·", color = Kit.colors.inkMuted, style = Kit.type.secondary)
-          }
-          LinkText("Change agent", small = true, onClick = actions.changeAgent)
+        actions.retryTurn?.let { retry ->
+          Box(Modifier.padding(start = S.s4)) { LinkText("Try again", small = true, onClick = retry) }
         }
       }
       isStopped -> {
@@ -210,28 +230,28 @@ private fun WorkCard(
     val tasks = work.tasks
     if (tasks != null && tasks.now.isNotEmpty()) {
       val defaultFolded = !isWorking && card == null || tasks.now.all { it.done }
-      TasksGroup(tasks, defaultFolded = defaultFolded, key = facts.threadId)
+      TasksGroup(tasks, defaultFolded = defaultFolded, key = facts.threadId, nowMs = nowMs)
     }
 
-    // Background running group (commands & subagents, marking waiting subagents with "needs you")
-    if (work.background.isNotEmpty()) {
-      BackgroundGroup(work.background, facts.waitingBackgroundKeys, nowMs, actions)
+    // Background running group (commands & subagents, reusing live-item controls where backed by a LiveItem)
+    if (work.background.isNotEmpty() || facts.live?.emptyLine == true) {
+      BackgroundGroup(facts.threadId, work.background, facts.live, facts.waitingBackgroundKeys, nowMs, actions)
     }
 
     // Waiting messages group (NO "Send now" when held until user answers: #109 & Why.md)
     if (work.waiting.isNotEmpty()) {
-      WaitingMessagesGroup(work.waiting, facts.queueHold, narrow, nowMs, actions)
+      WaitingMessagesGroup(facts.threadId, work.waiting, facts.queueHold, narrow, nowMs, actions)
     }
 
-    // Ended background commands & subagents (folded by default, tick for ended subagents)
+    // Ended background commands & subagents (folded by default, reusing live-item controls where available)
     if (work.ended.isNotEmpty()) {
-      EndedGroup(work.ended, nowMs, actions)
+      EndedGroup(facts.threadId, work.ended, facts.live, nowMs, actions)
     }
 
-    // Left open in earlier turns (folded by default, with Clear)
-    val leftOpen = if (clearedEarlier) emptyList() else tasks?.leftOpen.orEmpty()
+    // Left open in earlier turns (folded by default, with per-thread Clear cutoff)
+    val leftOpen = tasks?.leftOpen.orEmpty()
     if (leftOpen.isNotEmpty()) {
-      EarlierTasksGroup(leftOpen, onClearEarlier)
+      EarlierTasksGroup(facts.threadId, leftOpen, actions.clearEarlierTasks)
     }
 
     // GitHub waits
@@ -241,12 +261,13 @@ private fun WorkCard(
   }
 }
 
-/** J2 Ask box: shows the whole command and leads to chat ("Show in chat"). No "Approve once" here. */
+/** J2 Ask box: shows the complete retained, masked command (scrolling when very long) and leads to chat ("Show in chat"). */
 @Composable
 private fun AskBox(card: NeedsYou, actions: DetailsActions) {
   val shape = RoundedCornerShape(KitRadius.dp.control)
+  val commandText = card.fullCode ?: card.code
   val heading = when {
-    card.code != null && card.lead == "Run" -> "Allow this command?"
+    commandText != null && card.lead == "Run" -> "Allow this command?"
     else -> card.lead
   }
   Column(
@@ -254,8 +275,13 @@ private fun AskBox(card: NeedsYou, actions: DetailsActions) {
     verticalArrangement = Arrangement.spacedBy(S.s1_5),
   ) {
     Text(heading, color = Kit.colors.ink, style = Kit.type.bodyStrong)
-    card.code?.let { cmd ->
-      Box(Modifier.fillMaxWidth().background(Kit.colors.surfaceControl, RoundedCornerShape(KitRadius.dp.control)).padding(horizontal = S.s1_5, vertical = S.s1)) {
+    commandText?.let { cmd ->
+      Box(
+        Modifier.fillMaxWidth().heightIn(max = 160.dp)
+          .background(Kit.colors.surfaceControl, RoundedCornerShape(KitRadius.dp.control))
+          .verticalScroll(rememberScrollState())
+          .padding(horizontal = S.s1_5, vertical = S.s1),
+      ) {
         Text(cmd, color = Kit.colors.ink, style = Kit.type.code)
       }
     }
@@ -264,12 +290,13 @@ private fun AskBox(card: NeedsYou, actions: DetailsActions) {
 }
 
 @Composable
-private fun StepPill(text: String, command: Boolean, elapsed: String, onClick: () -> Unit) {
+private fun StepPill(text: String, command: Boolean, elapsed: String, onClick: (() -> Unit)?) {
   val ground = Kit.colors.successSurface ?: Kit.colors.surfaceControl
   val shape = RoundedCornerShape(KitRadius.dp.control)
   val borderMod = if (Kit.colors.successSurface == null) Modifier.border(KitStroke, Kit.colors.border, shape) else Modifier
+  val clickMod = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
   Row(
-    Modifier.fillMaxWidth().clip(shape).background(ground, shape).then(borderMod).clickable(onClick = onClick).padding(horizontal = S.s2, vertical = S.s1),
+    Modifier.fillMaxWidth().clip(shape).background(ground, shape).then(borderMod).then(clickMod).padding(horizontal = S.s2, vertical = S.s1),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(S.s1_5),
   ) {
@@ -289,7 +316,7 @@ private fun StepPill(text: String, command: Boolean, elapsed: String, onClick: (
 }
 
 @Composable
-private fun TasksGroup(tasks: WorkTasks, defaultFolded: Boolean, key: String?) {
+private fun TasksGroup(tasks: WorkTasks, defaultFolded: Boolean, key: String?, nowMs: Long) {
   var open by remember(key, defaultFolded) { mutableStateOf(!defaultFolded) }
   val doneCount = tasks.now.count { it.done }
   val total = tasks.now.size
@@ -324,6 +351,7 @@ private fun TasksGroup(tasks: WorkTasks, defaultFolded: Boolean, key: String?) {
         }
         for (task in tasks.now) {
           if (task.done) continue
+          val taskElapsed = task.since?.takeIf { task.running }?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s1_5)) {
             MiniRing(if (task.running) Kit.colors.success else Kit.colors.inkMuted, filled = false)
             Text(
@@ -334,6 +362,9 @@ private fun TasksGroup(tasks: WorkTasks, defaultFolded: Boolean, key: String?) {
               overflow = TextOverflow.Ellipsis,
               modifier = Modifier.weight(1f),
             )
+            if (!taskElapsed.isNullOrEmpty()) {
+              Text(taskElapsed, color = Kit.colors.success, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false)
+            }
           }
         }
       }
@@ -343,38 +374,64 @@ private fun TasksGroup(tasks: WorkTasks, defaultFolded: Boolean, key: String?) {
 
 @Composable
 private fun BackgroundGroup(
+  threadId: String?,
   items: List<WorkBackground>,
+  live: LiveGroups?,
   waitingKeys: Set<String>,
   nowMs: Long,
   actions: DetailsActions,
 ) {
-  var open by remember { mutableStateOf(true) }
+  var localFolded by remember(threadId) { mutableStateOf(false) }
+  val hasLiveGroup = live != null
+  val folded = if (hasLiveGroup) actions.live.groupFolded(LiveGroup.Background) else localFolded
+  val open = !folded
+  val liveByKey = remember(live) { live?.background.orEmpty().associateBy { it.key } }
+  val focusFirst = actions.live.focusFirst
   Column(verticalArrangement = Arrangement.spacedBy(S.s1)) {
-    FoldGroupHead("Background", items.size.toString(), open) { open = !open }
+    val headMod = if (items.isEmpty() && focusFirst != null) Modifier.focusRequester(focusFirst) else Modifier
+    FoldGroupHead("Background", items.size.toString(), open, headMod) {
+      if (hasLiveGroup) actions.live.toggleGroup(LiveGroup.Background) else localFolded = !localFolded
+    }
     if (open) {
-      Column(Modifier.padding(start = S.s1), verticalArrangement = Arrangement.spacedBy(S.s1)) {
-        for (item in items) {
-          val asks = item.key in waitingKeys
-          val elapsed = item.startedAt?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }.orEmpty()
-          Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(KitRadius.dp.control)).clickable { actions.showInThread(item.key) }.padding(vertical = S.s0_5),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(S.s1_5),
-          ) {
-            MiniRing(if (asks) Kit.colors.warning else Kit.colors.success, filled = false)
-            Text(
-              item.label,
-              color = Kit.colors.ink,
-              style = if (item.kind == BackgroundKind.COMMAND) Kit.type.code else Kit.type.secondary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f),
-            )
-            if (asks) {
-              Text("needs you", color = Kit.colors.warning, style = Kit.type.secondary, maxLines = 1, softWrap = false)
+      if (items.isEmpty() && live?.emptyLine == true) {
+        Text(detailsText("live.empty"), color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.padding(start = S.s4))
+      }
+      else {
+        Column(Modifier.padding(start = S.s1), verticalArrangement = Arrangement.spacedBy(S.s1)) {
+          for ((index, item) in items.withIndex()) {
+            val rowFocus = if (index == 0) focusFirst else null
+            val liveItem = liveByKey[item.key]
+            if (liveItem != null) {
+              LiveItemRow(liveItem, open = actions.live.itemOpen(liveItem.key), act = actions.live, focus = rowFocus)
             }
-            else if (elapsed.isNotEmpty()) {
-              Text(elapsed, color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false)
+            else {
+              val asks = item.key in waitingKeys
+              val elapsed = item.startedAt?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }.orEmpty()
+              Row(
+                Modifier.fillMaxWidth()
+                  .then(if (rowFocus != null) Modifier.focusRequester(rowFocus) else Modifier)
+                  .clip(RoundedCornerShape(KitRadius.dp.control))
+                  .clickable { actions.showInThread(item.key) }
+                  .padding(vertical = S.s0_5),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(S.s1_5),
+              ) {
+                MiniRing(if (asks) Kit.colors.warning else Kit.colors.success, filled = false)
+                Text(
+                  item.label,
+                  color = Kit.colors.ink,
+                  style = if (item.kind == BackgroundKind.COMMAND) Kit.type.code else Kit.type.secondary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f),
+                )
+                if (asks) {
+                  Text("needs you", color = Kit.colors.warning, style = Kit.type.secondary, maxLines = 1, softWrap = false)
+                }
+                else if (elapsed.isNotEmpty()) {
+                  Text(elapsed, color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false)
+                }
+              }
             }
           }
         }
@@ -385,13 +442,14 @@ private fun BackgroundGroup(
 
 @Composable
 private fun WaitingMessagesGroup(
+  threadId: String?,
   messages: List<WorkMessage>,
   hold: QueueHold?,
   narrow: Boolean,
   nowMs: Long,
   actions: DetailsActions,
 ) {
-  var open by remember { mutableStateOf(true) }
+  var open by remember(threadId) { mutableStateOf(true) }
   Column(verticalArrangement = Arrangement.spacedBy(S.s1)) {
     FoldGroupHead("Waiting messages", messages.size.toString(), open) { open = !open }
     if (open) {
@@ -455,42 +513,49 @@ private fun WaitingMessagesGroup(
 }
 
 @Composable
-private fun EndedGroup(items: List<WorkBackground>, nowMs: Long, actions: DetailsActions) {
-  var open by remember { mutableStateOf(false) }
+private fun EndedGroup(threadId: String?, items: List<WorkBackground>, live: LiveGroups?, nowMs: Long, actions: DetailsActions) {
+  var open by remember(threadId) { mutableStateOf(false) }
+  val liveByKey = remember(live) { live?.ended.orEmpty().associateBy { it.key } }
   Column(verticalArrangement = Arrangement.spacedBy(S.s1)) {
     FoldGroupHead("Ended", items.size.toString(), open) { open = !open }
     if (open) {
       Column(Modifier.padding(start = S.s1), verticalArrangement = Arrangement.spacedBy(S.s1)) {
         for (item in items) {
-          val stateWords = when (item.state) {
-            BackgroundState.FINISHED -> item.exitCode?.let { "exit $it" } ?: "done"
-            BackgroundState.FAILED -> item.exitCode?.let { "exit $it" } ?: "failed"
-            BackgroundState.STOPPED -> "stopped"
-            BackgroundState.GONE -> "end not known"
-            BackgroundState.RUNNING -> ""
+          val liveItem = liveByKey[item.key]
+          if (liveItem != null) {
+            LiveItemRow(liveItem, open = actions.live.itemOpen(liveItem.key), act = actions.live)
           }
-          val ago = item.endedAt?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }
-          val tail = listOfNotNull(stateWords.takeIf { it.isNotEmpty() }, ago).joinToString(" · ")
-          Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(KitRadius.dp.control)).clickable { actions.showInThread(item.key) }.padding(vertical = S.s0_5),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(S.s1_5),
-          ) {
-            when (item.state) {
-              BackgroundState.FINISHED -> MiniTick(Kit.colors.success)
-              BackgroundState.FAILED -> MiniCross(Kit.colors.danger)
-              else -> MiniRing(Kit.colors.inkMuted, filled = false)
+          else {
+            val stateWords = when (item.state) {
+              BackgroundState.FINISHED -> item.exitCode?.let { "exit $it" } ?: "done"
+              BackgroundState.FAILED -> item.exitCode?.let { "exit $it" } ?: "failed"
+              BackgroundState.STOPPED -> "stopped"
+              BackgroundState.GONE -> "end not known"
+              BackgroundState.RUNNING -> ""
             }
-            Text(
-              item.label,
-              color = Kit.colors.inkMuted,
-              style = if (item.kind == BackgroundKind.COMMAND) Kit.type.code else Kit.type.secondary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f),
-            )
-            if (tail.isNotEmpty()) {
-              Text(tail, color = if (item.state == BackgroundState.FAILED) Kit.colors.danger else Kit.colors.inkMuted, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false)
+            val ago = item.endedAt?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }
+            val tail = listOfNotNull(stateWords.takeIf { it.isNotEmpty() }, ago).joinToString(" · ")
+            Row(
+              Modifier.fillMaxWidth().clip(RoundedCornerShape(KitRadius.dp.control)).clickable { actions.showInThread(item.key) }.padding(vertical = S.s0_5),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(S.s1_5),
+            ) {
+              when (item.state) {
+                BackgroundState.FINISHED -> MiniTick(Kit.colors.success)
+                BackgroundState.FAILED -> MiniCross(Kit.colors.danger)
+                else -> MiniRing(Kit.colors.inkMuted, filled = false)
+              }
+              Text(
+                item.label,
+                color = Kit.colors.inkMuted,
+                style = if (item.kind == BackgroundKind.COMMAND) Kit.type.code else Kit.type.secondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              if (tail.isNotEmpty()) {
+                Text(tail, color = if (item.state == BackgroundState.FAILED) Kit.colors.danger else Kit.colors.inkMuted, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false)
+              }
             }
           }
         }
@@ -500,8 +565,8 @@ private fun EndedGroup(items: List<WorkBackground>, nowMs: Long, actions: Detail
 }
 
 @Composable
-private fun EarlierTasksGroup(tasks: List<j3.threads.WorkTask>, onClear: () -> Unit) {
-  var open by remember { mutableStateOf(false) }
+private fun EarlierTasksGroup(threadId: String?, tasks: List<j3.threads.WorkTask>, onClear: () -> Unit) {
+  var open by remember(threadId) { mutableStateOf(false) }
   Column(verticalArrangement = Arrangement.spacedBy(S.s1)) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
       Box(Modifier.weight(1f)) {
@@ -523,11 +588,11 @@ private fun EarlierTasksGroup(tasks: List<j3.threads.WorkTask>, onClear: () -> U
 }
 
 @Composable
-private fun FoldGroupHead(label: String, count: String, open: Boolean, onToggle: () -> Unit) {
+private fun FoldGroupHead(label: String, count: String, open: Boolean, modifier: Modifier = Modifier, onToggle: () -> Unit) {
   val state = rememberRowShown()
   val desc = listOfNotNull(label, count.takeIf { it.isNotEmpty() }, if (open) "expanded" else "collapsed").joinToString(", ")
   Row(
-    Modifier.fillMaxWidth()
+    modifier.fillMaxWidth()
       .kitFocusRing(state.partShown().ring, RoundedCornerShape(KitRadius.dp.control))
       .kitPress(state, desc, Role.Button, true, onClick = onToggle)
       .padding(vertical = S.s0_5),
@@ -551,7 +616,7 @@ private fun ResultsCard(
 ) {
   val work = facts.work
   val hasChecks = work.checks != null
-  val hasFiles = work.files != null || facts.changedFiles.isNotEmpty() || threadFiles.isNotEmpty()
+  val hasFiles = work.files != null || facts.changedFiles.isNotEmpty() || facts.changesProblem != null || threadFiles.isNotEmpty()
   val hasReviewer = work.reviewer != null && facts.reviewTarget == null
   val hasReviews = facts.reviewTarget != null
   val hasThread = work.threads.isNotEmpty()
@@ -611,7 +676,7 @@ private fun ChecksRow(check: WorkCheck, keyW: Dp, nowMs: Long, actions: DetailsA
       }
     },
     trailing = {
-      if (!check.passed) LinkText("Show", small = true, onClick = actions.openChanges)
+      if (!check.passed) LinkText("Show", small = true) { check.key?.takeIf { it.isNotEmpty() }?.let(actions.showInThread) ?: actions.openChanges() }
       else if (age != null) Text(age, color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false)
     },
   )
@@ -628,7 +693,9 @@ private fun FilesRow(
   actions: DetailsActions,
 ) {
   val wf = facts.work.files
+  val problem = facts.changesProblem
   val expandable = facts.changedFiles.isNotEmpty() || threadFiles.isNotEmpty()
+  var showAllChanged by remember(facts.threadId) { mutableStateOf(false) }
   val countState = rememberRowShown()
   val countDesc = if (expandable) "Files, ${if (open) "expanded" else "collapsed"}" else "Show changed files"
   Column(verticalArrangement = Arrangement.spacedBy(S.s1)) {
@@ -645,9 +712,14 @@ private fun FilesRow(
           if (wf != null) {
             val countWord = if (narrow) wf.count.toString() else if (wf.count == 1) "1 file" else "${wf.count} files"
             Text(countWord, color = Kit.colors.ink, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false)
-            if (wf.added > 0 || wf.removed > 0) {
+            if (wf.totalsKnown && (wf.added > 0 || wf.removed > 0)) {
               Text("+${wf.added}", color = Kit.colors.success, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false)
               Text("−${wf.removed}", color = Kit.colors.danger, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false)
+            }
+          }
+          else if (problem != null) {
+            KitTooltip(problem) {
+              Text("changes not read", color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
           }
           else {
@@ -662,12 +734,14 @@ private fun FilesRow(
           }
         }
       },
-      trailing = { LinkText("Show", small = true, onClick = if (wf != null) actions.openChanges else onToggle) },
+      trailing = { LinkText("Show", small = true, onClick = if (wf != null || problem != null) actions.openChanges else onToggle) },
     )
     if (open) {
       if (facts.changedFiles.isNotEmpty()) {
+        val visible = if (showAllChanged) facts.changedFiles else facts.changedFiles.take(12)
+        val hidden = facts.changedFiles.size - visible.size
         Column(Modifier.padding(start = S.s4), verticalArrangement = Arrangement.spacedBy(S.s0_5)) {
-          for (file in facts.changedFiles.take(12)) {
+          for (file in visible) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
               Text(file.path.substringAfterLast('/'), color = Kit.colors.ink, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
               Row(horizontalArrangement = Arrangement.spacedBy(S.s1)) {
@@ -676,9 +750,18 @@ private fun FilesRow(
               }
             }
           }
+          if (hidden > 0) {
+            LinkText("Show all ($hidden more)", small = true) { showAllChanged = true }
+          }
+          else if (showAllChanged && facts.changedFiles.size > 12) {
+            LinkText("Show fewer", small = true) { showAllChanged = false }
+          }
+          if (facts.changesNotListed > 0) {
+            LinkText("+ ${facts.changesNotListed} more in Changes", small = true, onClick = actions.openChanges)
+          }
         }
       }
-      else if (threadFiles.isNotEmpty()) {
+      if (threadFiles.isNotEmpty()) {
         Box(Modifier.padding(start = S.s2)) { ThreadFilesBody(facts, actions, threadFiles) }
       }
     }
@@ -700,7 +783,11 @@ private fun ReviewerResultRow(
   val agentName = agentId?.let { AgentDefinitions.byId(it)?.name ?: it } ?: "None"
   val hasChanges = (facts.work.files?.count ?: facts.changedFiles.size) > 0
   val runningAge = reviewer.since?.takeIf { reviewer.state == WorkReview.RUNS }?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }
-  val right = reviewerRightAction(reviewer, hasChanges, facts.reviewerSignIn, runningAge)
+  val baseRight = reviewerRightAction(reviewer, hasChanges, facts.reviewerSignIn, runningAge)
+  val right = if (reviewer.state == WorkReview.CHOSEN && !hasChanges && facts.changesProblem != null) {
+    baseRight.copy(label = "changes not read", clickable = false, tip = facts.changesProblem)
+  }
+  else baseRight
 
   val triggerState = rememberRowShown()
   val triggerContent: @Composable () -> Unit = {
@@ -740,7 +827,7 @@ private fun ReviewerResultRow(
           }
         }
         if (right.againIcon) {
-          GlyphButton("Review again", againGlyph, box = IconButtonSize.Row.px.dp, picture = 12.dp, ink = Kit.colors.inkMuted, onClick = actions.startReview)
+          GlyphButton("Review again", againGlyph, box = IconButtonSize.Row.px.dp, picture = 12.dp, ink = Kit.colors.inkMuted, onClick = actions.reviewAgain)
         }
       }
     }
@@ -829,8 +916,11 @@ private fun ProjectCommandsStrip(space: Workspace, actions: DetailsActions) {
     }
     return
   }
+  var expanded by remember(space.folder) { mutableStateOf(false) }
+  val hasMore = space.commands.size > 2
   FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalArrangement = Arrangement.spacedBy(S.s1)) {
-    for (row in space.commands.take(2)) {
+    for ((index, row) in space.commands.withIndex()) {
+      if (!expanded && row.terminal == null && index >= 2) continue
       val running = row.terminal != null
       val label = detailsText(if (running) "project.stop" else "project.run").format(row.name)
       val state = rememberRowShown()
@@ -852,7 +942,17 @@ private fun ProjectCommandsStrip(space: Workspace, actions: DetailsActions) {
       }
     }
     Box(Modifier.align(Alignment.CenterVertically)) {
-      LinkText(detailsText("project.commands"), small = true, onClick = actions.setUpCommands)
+      if (hasMore) {
+        LinkText(detailsText(if (expanded) "project.hideCommands" else "project.commands"), small = true) { expanded = !expanded }
+      }
+      else {
+        LinkText(detailsText("project.commands"), small = true, onClick = actions.setUpCommands)
+      }
+    }
+    if (hasMore && expanded) {
+      Box(Modifier.align(Alignment.CenterVertically)) {
+        LinkText(detailsText("project.edit"), small = true, onClick = actions.setUpCommands)
+      }
     }
   }
 }
@@ -878,7 +978,12 @@ private fun ReferenceRows(facts: DetailsFacts, folded: Set<String>, actions: Det
     // Usage
     facts.usage?.let { usage ->
       val open = BlockId.USAGE.name !in folded
-      val summary = if (usage.used != null && usage.size != null) "${usage.used} ${usage.size}" else usage.summary
+      val turnVal = usage.grid.firstOrNull { it.name == "This turn" && it.value != "not reported" }?.value
+      val summary = when {
+        usage.used != null && usage.size != null -> listOfNotNull("${usage.used} ${usage.size}", turnVal?.let { "$it this turn" }).joinToString(" · ")
+        turnVal != null -> "$turnVal this turn"
+        else -> usage.summary
+      }
       RefRow(
         "Usage", summary, open = open, onToggle = { actions.toggle(BlockId.USAGE) },
         extraTrailing = usage.percent?.let { pct ->
@@ -908,28 +1013,27 @@ private fun ReferenceRows(facts: DetailsFacts, folded: Set<String>, actions: Det
       }
     }
 
-    // Agent setup
+    // Agent setup (reuses SetupBody for skill names, used indicators, and missing setup files)
     facts.setup?.let { setup ->
       val open = BlockId.SETUP.name !in folded
       val summary = listOf(setup.agent, setup.summary).filter { it.isNotBlank() }.joinToString(" · ")
       RefRow("Agent setup", summary, open = open, onToggle = { actions.toggle(BlockId.SETUP) }) {
-        Column(Modifier.padding(start = S.s4, bottom = S.s1), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
+        Column(Modifier.padding(start = S.s3, bottom = S.s1), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
           Row(horizontalArrangement = Arrangement.spacedBy(S.s1)) {
             if (setup.folder != null) GlyphButton("Open the agent's setup folder", folderGlyph, box = IconButtonSize.Row.px.dp, onClick = actions.openSetupFolder)
             if (setup.cli != null) GlyphButton("Manage in a terminal", terminalGlyph, box = IconButtonSize.Row.px.dp, onClick = actions.manageSetup)
             GlyphButton("Read again", againGlyph, box = IconButtonSize.Row.px.dp, onClick = actions.readSetupAgain)
           }
-          for (group in setup.groups) {
-            SimpleKv(group.title, group.count.toString())
-          }
+          SetupBody(facts.threadId.orEmpty(), setup, actions)
         }
       }
     }
 
-    // Snapshots
+    // Snapshots (includes older snapshots in count and note)
     facts.snapshots?.takeIf { it.rows.isNotEmpty() }?.let { snaps ->
       val open = BlockId.SNAPSHOTS.name !in folded
-      RefRow("Snapshots", snaps.rows.size.toString(), open = open, onToggle = { actions.toggle(BlockId.SNAPSHOTS) }) {
+      val totalSnaps = snaps.rows.size + snaps.older
+      RefRow("Snapshots", totalSnaps.toString(), open = open, onToggle = { actions.toggle(BlockId.SNAPSHOTS) }) {
         Column(Modifier.padding(start = S.s4, bottom = S.s1), verticalArrangement = Arrangement.spacedBy(S.s1)) {
           for (row in snaps.rows) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
@@ -937,6 +1041,9 @@ private fun ReferenceRows(facts: DetailsFacts, folded: Set<String>, actions: Det
               Text(row.what, color = Kit.colors.ink, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
               LinkText("Go back", small = true, enabled = snaps.whyNotRestore == null) { actions.restoreSnapshot(row.index) }
             }
+          }
+          if (snaps.older > 0) {
+            Text("${snaps.older} older", color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum)
           }
         }
       }
