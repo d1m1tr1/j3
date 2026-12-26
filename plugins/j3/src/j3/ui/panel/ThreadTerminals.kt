@@ -239,8 +239,8 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
       }
       try {
       val (start, inode) = withContext(Dispatchers.IO) {
-        // A folder the guard could not compare by name is refused here, in plain words, before anything is written or started.
-        val looked = proven(threadId, folder).let { found -> (found as? StartFolder.Start)?.let { guardCannotCheck(it.folder) }?.let { StartFolder.Refused(it) } ?: found }
+        // A folder the guard could not compare by name, or a command it could not run as written, is refused here, in plain words, before anything is written or started.
+        val looked = proven(threadId, folder).let { found -> (found as? StartFolder.Start)?.let { guardCannotCheck(it.folder) ?: commandCannotRun(command) }?.let { StartFolder.Refused(it) } ?: found }
         // Which folder it is, and not only what it is called: the guard asks for the same one. Then the name is looked at once more.
         val inode = (looked as? StartFolder.Start)?.let { folderIdentity(Path.of(it.folder)) }
         val start = if (looked !is StartFolder.Start || (inode != null && stillProven(runCatching { Path.of(looked.folder).toRealPath().form() }.getOrNull(), looked.folder))) looked
@@ -258,6 +258,7 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         if (project.isDisposed || !alive(threadId)) return@withContext started("the thread takes no terminal now")
         if (start !is StartFolder.Start) return@withContext started((start as StartFolder.Refused).reason)
         val written = file ?: return@withContext started("the command could not be handed to a terminal")
+        if (j3.agents.ON_WINDOWS && settingsReachGuard(org.jetbrains.plugins.terminal.TerminalProjectOptionsProvider.getInstance(project).getEffectiveEnvData().envs.keys)) return@withContext started(RUN_SETTINGS)
         val entry = try {
           startWith = j3.ui.panel.withRunPath(guardedRun(System.getenv("SHELL"), start.folder, inode.orEmpty(), written.toString()), j3.agents.LoginPath.env(System.getenv())["PATH"])
           book.open(threadId, start.folder, runTabName(command))

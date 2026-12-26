@@ -137,20 +137,24 @@ fun bridgeCommand(home: Path, threadId: String, windows: Boolean = j3.agents.ON_
 }
 
 /** The Java that j3 itself runs on: it is part of j3, and no other one on the computer is looked for. */
-private fun ownJava(): Path = Path.of(System.getProperty("java.home"), "bin", "java.exe")
+internal fun ownJava(): Path = Path.of(System.getProperty("java.home"), "bin", "java.exe")
 
 /** Where [Bridge] is: a jar of its own beside that of j3, which has 67 MB. */
 internal fun bridgeJar(): Path? = com.intellij.openapi.application.PathManager.getJarForClass(Bridge::class.java)
 
-/** [Bridge] as a program: small, and there quickly. A `;` in the path of the [jar] would part it in two places to load code from. */
+/** [Bridge] as a program: small, and there quickly. */
 internal fun windowsBridge(java: Path, jar: Path, socket: Path): List<String> {
+  return smallJava(java, jar) + listOf("j3.talk.Bridge", socket.toString())
+}
+
+/** [java] for a small program of the [jar], up to its name, with [more] options. A `;` in the path of the [jar] would part it in two places to load code from. */
+internal fun smallJava(java: Path, jar: Path, more: List<String> = emptyList()): List<String> {
   if (';' in jar.toString()) throw IOException("the folder of j3 has a semicolon in its name")
-  return listOf(java.toString(), "-Xshare:auto", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-XX:-UsePerfData", "-Xmx32m",
-                "-cp", jar.toString(), "j3.talk.Bridge", socket.toString())
+  return listOf(java.toString(), "-Xshare:auto", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-XX:-UsePerfData", "-Xmx32m") + more + listOf("-cp", jar.toString())
 }
 
 /** What Java reads options from. A project can name variables for its agent, and an option can load code: the bridge gets them empty. */
-private val JAVA_OPTIONS = listOf("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS")
+internal val JAVA_OPTIONS = listOf("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS")
 
 /**
  * The environment that the bridge is given with the session's [secret]. An agent may start it with no more than this and

@@ -154,10 +154,10 @@ class BridgeTest {
   }
 
   @Test
-  fun `the jar of the bridge has the bridge and nothing of j3`() {
+  fun `the jar of the bridge has the bridge, the guard and nothing of j3`() {
     val jar = checkNotNull(bridgeJar())
     JarFile(jar.toFile()).use { open ->
-      assertEquals(listOf("j3/talk/Bridge.class"), open.stream().map { it.name }.filter { it.endsWith(".class") }.toList())
+      assertEquals(listOf("j3/run/Guard", "j3/talk/Bridge"), open.stream().map { it.name }.filter { it.endsWith(".class") }.map { it.removeSuffix(".class").substringBefore('$') }.distinct().sorted().toList())
     }
     assertTrue(Files.size(jar) < 64 * 1024, "${Files.size(jar)} bytes")
   }

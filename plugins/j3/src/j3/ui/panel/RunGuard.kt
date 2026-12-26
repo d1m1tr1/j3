@@ -19,9 +19,13 @@ const val RUN_FOLDER_NAME = "The name of the folder ends in a line break, so j3 
 /**
  * Why the guard cannot check [realFolder], or null: it asks its shell where it is, and a shell drops the line breaks
  * at the end of what it is told. A folder with such a name is refused before anything is started, and is never
- * compared with a name that lost its end.
+ * compared with a name that lost its end. On [windows] a folder of another computer is refused too ([RUN_SHARE]).
  */
-fun guardCannotCheck(realFolder: String): String? = if (realFolder.endsWith("\n") || realFolder.endsWith("\r")) RUN_FOLDER_NAME else null
+fun guardCannotCheck(realFolder: String, windows: Boolean = j3.agents.ON_WINDOWS): String? = when {
+  realFolder.endsWith("\n") || realFolder.endsWith("\r") -> RUN_FOLDER_NAME
+  windows && isShare(realFolder) -> RUN_SHARE
+  else -> null
+}
 
 const val RUN_FOLDER_ENV = "J3_RUN_FOLDER"
 const val RUN_INODE_ENV = "J3_RUN_INODE"
@@ -98,9 +102,10 @@ class GuardedRun(val argv: List<String>, val env: Map<String, String>)
 
 /**
  * Which folder [folder] is, whatever it is called: the number of its disk and its number on that disk, as `stat`
- * prints the two. Null when it is not there. Not for the UI thread.
+ * prints the two; on Windows as [windowsFolderIdentity] writes them. Null when it is not there. Not for the UI thread.
  */
 fun folderIdentity(folder: Path): String? = runCatching {
+  if (j3.agents.ON_WINDOWS) return@runCatching windowsFolderIdentity(folder)
   val attributes = Files.readAttributes(folder, "unix:dev,ino", java.nio.file.LinkOption.NOFOLLOW_LINKS)
   "${attributes["dev"]}:${attributes["ino"]}"
 }.getOrNull()
@@ -115,9 +120,10 @@ fun folderIdentity(folder: Path): String? = runCatching {
  * a file of the user may have set meanwhile; `/bin/sh` where the user's shell is not known. The platform may start
  * the process in another folder than it is asked to, and it writes the words of the process and its environment
  * into its log: so the check of the folder is made by the process itself, right before the command, and the
- * command is in neither. It is only in the file.
+ * command is in neither. It is only in the file. On Windows the guard is a program of j3 ([ownGuard]).
  */
 fun guardedRun(shell: String?, realFolder: String, inode: String, commandFile: String, environment: Map<String, String> = System.getenv()): GuardedRun {
+  if (j3.agents.ON_WINDOWS) return ownGuard(realFolder, inode, commandFile, environment)
   val sh = shell?.takeIf { it.startsWith("/") && it.none(Char::isWhitespace) && '=' !in it } ?: "/bin/sh"
   val guard = guardEnvironment(environment)
   val names = (GUARD_NEVER_RESTORED + GUARD_PUT_ASIDE + guard.removed).filter { it.isNotEmpty() && '=' !in it }
@@ -139,7 +145,8 @@ fun guardedRun(shell: String?, realFolder: String, inode: String, commandFile: S
  * setup command always did.
  */
 fun guardedSetup(realFolder: String, inode: String, commandFile: String, environment: Map<String, String> = emptyMap()): GuardedRun =
-  GuardedRun(listOf("/bin/sh", "-p", "-c", RUN_GUARD),
+  if (j3.agents.ON_WINDOWS) ownSetupGuard(realFolder, inode, commandFile, environment)
+  else GuardedRun(listOf("/bin/sh", "-p", "-c", RUN_GUARD),
              guardEnvironment(environment).clean + mapOf(RUN_FOLDER_ENV to realFolder, RUN_INODE_ENV to inode, RUN_FILE_ENV to commandFile, RUN_SHELL_ENV to "/bin/sh"))
 
 /**
@@ -178,6 +185,8 @@ fun writeRunFile(dir: Path, command: String): Path {
 /** Removes the files of [dir] that were written more than [RUN_FILE_KEPT_MS] before [now]: commands of runs that never started. Not for the UI thread. */
 fun sweepRunFiles(dir: Path, now: Long) {
   if (Files.isSymbolicLink(dir) || !Files.isDirectory(dir)) return
+  // Java takes a junction for a folder: what is behind one is not j3's.
+  if (j3.agents.ON_WINDOWS && folderIdentity(dir) == null) return
   runCatching {
     Files.list(dir).use { files ->
       files.filter { runCatching { Files.isRegularFile(it, java.nio.file.LinkOption.NOFOLLOW_LINKS) && now - Files.getLastModifiedTime(it, java.nio.file.LinkOption.NOFOLLOW_LINKS).toMillis() > RUN_FILE_KEPT_MS }.getOrDefault(false) }
