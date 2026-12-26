@@ -74,7 +74,9 @@ import j3.agents.ToolStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -554,12 +556,9 @@ class AcpAgentConnection(
   /** The models and the effort levels of the agent, and the ones it runs. */
   internal val models = ModelWire { turn != null }
 
-  /** Whether the agent announced that it takes a message in the middle of a turn. */
+  /** Whether the agent takes a message in the middle of a turn: it announced that, or is known to take a second prompt and has not shown otherwise. */
   @Volatile
   private var canSteer = false
-
-  /** Whether a second prompt may go to an agent that takes one (#120): the user's switch. */
-  @Volatile private var secondPrompts: () -> Boolean = { false }
 
   /** The agent takes a second prompt in place of a steering request. */
   @Volatile private var steersByPrompt = false
@@ -567,7 +566,9 @@ class AcpAgentConnection(
   /** The time without an answer to the open prompt after which it is not known whether the agent took the second one. */
   @Volatile internal var secondPromptMs = 15_000L
 
-  override fun takeSecondPrompts(wanted: () -> Boolean) { secondPrompts = wanted }
+  @Volatile private var steeringEnds: () -> Unit = {}
+
+  override fun steeringEnded(then: () -> Unit) { steeringEnds = then }
 
   /** Guards the writes of [turn], and [own], [ownWaiting], [settledCalls], [backgroundCalls] and [closed]. */
   private val turnLock = Any()
@@ -1356,7 +1357,7 @@ class AcpAgentConnection(
     translator = translatorFor(implementation)
     val announced = steeringAnnounced(agent._meta) || steeringAnnounced(agent.capabilities._meta)
     steersByPrompt = !announced && takesSecondPrompt(implementation)
-    canSteer = announced || (steersByPrompt && secondPrompts())
+    canSteer = announced || steersByPrompt
     return client to agent
   }
 
@@ -1608,7 +1609,7 @@ class AcpAgentConnection(
   override suspend fun steer(message: Message, dispatch: j3.agents.Dispatch): SteerOutcome {
     val session = session ?: return SteerOutcome.UNSUPPORTED
     val protocol = protocol ?: return SteerOutcome.UNSUPPORTED
-    if (!canSteer || (steersByPrompt && !secondPrompts())) return SteerOutcome.UNSUPPORTED
+    if (!canSteer) return SteerOutcome.UNSUPPORTED
     // A message that cannot be read is not steered; sent the ordinary way, it is refused there with the reason.
     val params = withContext(Dispatchers.IO) { steeringParams(session.sessionId.value, message) } ?: return SteerOutcome.UNSUPPORTED
     if (!dispatch.claim()) return SteerOutcome.NO_RUNNING_TURN
@@ -1619,8 +1620,10 @@ class AcpAgentConnection(
 
   /** Sends a prompt with [params] into the open turn. The library allows one prompt at a time, so this one goes past it. */
   private suspend fun secondPrompt(params: JsonObject): SteerOutcome {
-    val taken = synchronized(turnLock) {
-      if (turn == null || turnCancelled || promptOnWire != PromptOnWire.SENT) return SteerOutcome.NO_RUNNING_TURN
+    val (during, taken) = synchronized(turnLock) {
+      if (!canSteer) return SteerOutcome.UNSUPPORTED
+      val during = turn
+      if (during == null || turnCancelled || promptOnWire != PromptOnWire.SENT) return SteerOutcome.NO_RUNNING_TURN
       val wire = wire ?: return SteerOutcome.NO_RUNNING_TURN
       val (id, taken) = openPrompts.add()
       try {
@@ -1633,9 +1636,32 @@ class AcpAgentConnection(
         LOG.info("j3 agent steer: the second prompt was not sent: ${errorForLog(e)}")
         return SteerOutcome.NO_RUNNING_TURN
       }
-      taken
+      during to taken
     }
-    return withTimeoutOrNull(secondPromptMs) { taken.await() } ?: SteerOutcome.UNKNOWN
+    // Beside the caller, who can stop waiting a moment before the time is over: what the agent showed counts all the same.
+    val answer = scope.async {
+      withTimeoutOrNull(secondPromptMs) { taken.await() }.also { noteSecondPrompt(it, during, taken) }
+    }
+    return try { answer.await() ?: SteerOutcome.UNKNOWN }
+    catch (e: CancellationException) {
+      currentCoroutineContext().ensureActive()
+      // The connection closed: the agent may have the message.
+      SteerOutcome.UNKNOWN
+    }
+  }
+
+  /**
+   * Takes no more second prompts to an agent that refused one, or gave no [answer] in the time there is ([secondPromptMs]), until it starts anew:
+   * messages wait for the end of the turn then. Not when a Stop or the end of the turn [during] is why [taken] has no answer.
+   */
+  private fun noteSecondPrompt(answer: SteerOutcome?, during: SendChannel<AgentEvent>, taken: Deferred<SteerOutcome>) {
+    if (answer != null && answer != SteerOutcome.NO_RUNNING_TURN) return
+    synchronized(turnLock) {
+      if (!canSteer || turnCancelled || (answer == null && (turn !== during || taken.isCompleted))) return
+      canSteer = false
+    }
+    LOG.info("j3 agent steer: a second prompt was ${if (answer == null) "not answered in ${secondPromptMs / 1000} s" else "refused"}: messages wait for the end of the turn until the agent starts anew")
+    steeringEnds()
   }
 
   override suspend fun setTitle(title: String): Boolean {

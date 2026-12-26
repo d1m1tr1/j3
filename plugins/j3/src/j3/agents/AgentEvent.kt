@@ -408,10 +408,10 @@ interface AgentConnection {
   ) {}
 
   /**
-   * Call before start: a message for the running turn may go as a second prompt to an agent that is known to take one (#120).
-   * [wanted] is looked at again for each message: the user can turn it off.
+   * Call before start: [then] is called once when the agent shows that it takes no messages into a running turn after all (#120).
+   * From then on they wait for the end of the turn, until the agent starts anew.
    */
-  fun takeSecondPrompts(wanted: () -> Boolean) {}
+  fun steeringEnded(then: () -> Unit) {}
 
   /**
    * Call before start: the start takes up the session it is given and makes no other (#30). When the agent does not

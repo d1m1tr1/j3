@@ -115,9 +115,6 @@ val REMIND_SETTING: String = settingsPageWord("remind.title")
 /** The switch of the suggested next message (#91), and what it says under it. */
 val SUGGEST_SETTING: String = settingsPageWord("suggest.title")
 
-/** The switch of the messages that go into Antigravity's running turn (#120). */
-val STEER_ANTIGRAVITY_SETTING: String = settingsPageWord("antigravity.title")
-
 /** The switch under it (issue #18): Check for Updates asks for j3's own newest release. */
 const val J3_VERSIONS_SETTING: String = "Look for new versions of j3"
 
@@ -271,8 +268,6 @@ internal class AgentsPageActions(
   val flipJ3Look: (Boolean) -> Unit = {},
   /** A press of `Suggest the next message`. */
   val flipSuggest: (Boolean) -> Unit = {},
-  /** A press of `Send messages to Antigravity while it works`. */
-  val flipAntigravity: (Boolean) -> Unit = {},
   /** A press of `Download adapters in the background`. */
   val flipAdapters: (Boolean) -> Unit = {},
   /** A press of `Keep the computer awake while agents work`. */
@@ -307,8 +302,6 @@ internal fun AgentsPageContent(
   suggest: Boolean? = null,
   /** It is off, and an agent of Claude Code that was started before goes on asking. */
   stillAsks: Boolean = false,
-  /** `Send messages to Antigravity while it works` (#120): on or off. Null: no such row. */
-  steerAntigravity: Boolean? = null,
   /** `Keep the computer awake while agents work` (#132): on or off. Null: no such card. */
   awake: Boolean? = null,
   /** It is on, and this system does not let j3 do it. */
@@ -356,11 +349,7 @@ internal fun AgentsPageContent(
               if (look != null || adapters != null) SettingsDivider()
               VersionSwitch(SUGGEST_SETTING, SourceLine(listOfNotNull(settingsPageWord("suggest.note"), settingsPageWord("suggest.restart").takeIf { !suggest && stillAsks }).joinToString("\n"), null, null, ""), suggest, editable) { actions.flipSuggest(!suggest) }
             }
-            if (steerAntigravity != null) {
-              if (look != null || adapters != null || suggest != null) SettingsDivider()
-              VersionSwitch(STEER_ANTIGRAVITY_SETTING, SourceLine(settingsPageWord("antigravity.note"), null, null, ""), steerAntigravity, editable) { actions.flipAntigravity(!steerAntigravity) }
-            }
-            if ((look != null || adapters != null || suggest != null || steerAntigravity != null) && j3Look != null) SettingsDivider()
+            if ((look != null || adapters != null || suggest != null) && j3Look != null) SettingsDivider()
             if (j3Look != null) {
               VersionSwitch(J3_VERSIONS_SETTING, SourceLine(j3VersionsNote(j3.update.GITHUB_API_HOST), null, null, ""), j3Look, editable) { actions.flipJ3Look(!j3Look) }
             }
@@ -949,7 +938,6 @@ internal class J3AgentsConfigurable(
       flipJ3Look = { on -> service.change { it.copy(j3VersionLook = on) } },
       // Stored at the press. The threads hear of it at once ([j3.sessions.ThreadSessions]).
       flipSuggest = { on -> service.change { it.copy(suggestNextMessage = on) } },
-      flipAntigravity = { on -> service.change { it.copy(steerAntigravity = on) } },
       // Stored at the press. The lock is let go or taken at once ([j3.power.KeepAwakeService]).
       flipAwake = { on -> service.change { it.copy(keepAwake = on) } },
       // Stored at the press. Each message asks for it anew ([j3.talk.TalkLink.reminds]).
@@ -1039,7 +1027,6 @@ internal class J3AgentsConfigurable(
         rows, warnings.value, actions, editable = loaded.value, measured = { AgentsPageSeen.measured = it },
         talk = talkRows, pathSkip = pathSkip, look = lookOn, adapters = stored.adapterFetch, j3Look = stored.j3VersionLook,
         suggest = stored.suggestNextMessage, stillAsks = asking.values.any { it == AgentDefinitions.claude.id },
-        steerAntigravity = stored.steerAntigravity,
         awake = stored.keepAwake, awakeCannot = awakeCannot, remind = stored.remindTools,
         pickTalk = talk::pick, tab = tab, toOthers = toOthers,
       )

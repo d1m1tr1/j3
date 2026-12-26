@@ -365,9 +365,9 @@ class ProcessAgentConnection(
 
   override fun askForSuggestions(wanted: () -> Boolean) { suggests = wanted }
 
-  @Volatile private var secondPrompts: (() -> Boolean)? = null
+  @Volatile private var steeringEnds: () -> Unit = {}
 
-  override fun takeSecondPrompts(wanted: () -> Boolean) { secondPrompts = wanted }
+  override fun steeringEnded(then: () -> Unit) { steeringEnds = then }
 
   /** For tests: the time after which a second prompt is not known to be taken. */
   internal var secondPromptMs: Long
@@ -519,7 +519,7 @@ class ProcessAgentConnection(
     if (codex) connection.enableCodexBackground()
     if (onlyResume) connection.resumeOnly()
     suggests?.let(connection::askForSuggestions)
-    secondPrompts?.let(connection::takeSecondPrompts)
+    connection.steeringEnded(steeringEnds)
     delegate = connection
     // A close that came before the delegate was set did not close it.
     if (closed) {

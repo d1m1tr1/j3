@@ -56,7 +56,6 @@ val SETTING_ENTRIES: List<SettingEntry> = listOf(
   SettingEntry(SettingsPage.AGENTS, "agents.remind", REMIND_SETTING, also = listOf("j3's tools", "reminder", "instructions")) { box(it.remindTools) },
   SettingEntry(SettingsPage.AGENTS, "agents.adapters", ADAPTER_SETTING, also = listOf("adapters", "npm", "Node.js", "background download")) { box(it.adapterFetch) },
   SettingEntry(SettingsPage.AGENTS, "agents.suggest", SUGGEST_SETTING, also = listOf("suggestion", "predict", "tab", "next prompt")) { box(it.suggestNextMessage) },
-  SettingEntry(SettingsPage.AGENTS, "agents.antigravity", STEER_ANTIGRAVITY_SETTING, also = listOf("steer", "running turn", "second prompt")) { box(it.steerAntigravity) },
   SettingEntry(SettingsPage.AGENTS, "agents.j3versions", J3_VERSIONS_SETTING, also = listOf("j3 versions", "Check for Updates", "updates")) { box(it.j3VersionLook) },
   SettingEntry(SettingsPage.WORKTREES, "worktrees.folder", "Worktree folder") { worktreesRoot(it.worktrees.root).toString() },
   SettingEntry(SettingsPage.WORKTREES, "worktrees.prefix", "Branch prefix") { j3.worktrees.branchPrefixOf(it.worktrees.branchPrefix) },

@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Antigravity takes a message into its running turn as a second prompt, and answers the first one as it takes it (#120). Over a real pipe. */
 class AcpSecondPromptTest {
@@ -84,8 +86,11 @@ class AcpSecondPromptTest {
     return listOf("/usr/bin/python3", "$file") + arguments
   }
 
-  private fun process(scope: CoroutineScope, command: List<String>, wanted: () -> Boolean = { true }) =
-    ProcessAgentConnection(scope, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> command }.also { it.takeSecondPrompts(wanted) }
+  /** How often a connection said that it takes no more second prompts. */
+  private val ended = AtomicInteger()
+
+  private fun process(scope: CoroutineScope, command: List<String>) =
+    ProcessAgentConnection(scope, mapOf("PATH" to "/usr/bin:/bin")) { _, _ -> command }.also { it.steeringEnded { ended.incrementAndGet() } }
 
   private fun antigravity(version: String = "1.6.4") = python(agent, "Antigravity ACP Server", version, "$folder")
 
@@ -168,8 +173,8 @@ class AcpSecondPromptTest {
     return "$file"
   }
 
-  private fun withAgent(wanted: () -> Boolean = { true }, test: suspend CoroutineScope.(ProcessAgentConnection) -> Unit) = agentTest { scope ->
-    val c = process(scope, antigravity(), wanted)
+  private fun withAgent(test: suspend CoroutineScope.(ProcessAgentConnection) -> Unit) = agentTest { scope ->
+    val c = process(scope, antigravity())
     try {
       c.start(folder)
       test(c)
@@ -280,33 +285,107 @@ class AcpSecondPromptTest {
   }
 
   @Test
-  fun `without a turn, after a Stop, and with the switch off nothing goes to the agent`() {
-    var on = true
-    withAgent({ on }) { c ->
+  fun `without a turn and after a Stop nothing goes to the agent`() = withAgent { c ->
+    assertEquals(SteerOutcome.NO_RUNNING_TURN, c.steer(Message("say no")))
+    turn(c, "say on it;wait;end 1") { events ->
+      until { "on it" in says(events) }
+      c.cancel()
       assertEquals(SteerOutcome.NO_RUNNING_TURN, c.steer(Message("say no")))
+      go()
+    }
+    assertEquals(1, sent("session/prompt"))
+    assertEquals(0, ended.get())
+  }
+
+  @Test
+  fun `after a refused second prompt no other goes to this agent, and a new start tries again`() = agentTest { scope ->
+    val c = process(scope, antigravity())
+    try {
+      c.start(folder)
       turn(c, "say on it;wait;end 1") { events ->
-        until { "on it" in says(events) }
-        on = false
+        assertEquals(SteerOutcome.NO_RUNNING_TURN, steered(c, events, "refuse 2"))
+        assertEquals(1, ended.get())
         assertEquals(SteerOutcome.UNSUPPORTED, c.steer(Message("say no")))
-        on = true
-        c.cancel()
-        assertEquals(SteerOutcome.NO_RUNNING_TURN, c.steer(Message("say no")))
         go()
       }
-      assertEquals(1, sent("session/prompt"))
+      turn(c, "say on it;wait;end 3") { events -> assertEquals(SteerOutcome.UNSUPPORTED, steered(c, events, "say no")) }
+      assertEquals(3, sent("session/prompt"))
+      assertEquals(1, ended.get())
+    }
+    finally { c.close() }
+    val again = process(scope, antigravity())
+    try {
+      assertTrue(again.start(folder).canSteer)
+      turn(again, "say on it") { events -> assertEquals(SteerOutcome.INJECTED, steered(again, events, "end 1;end 2")) }
+    }
+    finally { again.close() }
+  }
+
+  @Test
+  fun `after no answer in the time there is no other goes to this agent`() = withAgent { c ->
+    c.secondPromptMs = 200
+    turn(c, "say on it") { events ->
+      assertEquals(SteerOutcome.UNKNOWN, steered(c, events, "wait;end 1;end 2"))
+      assertEquals(1, ended.get())
+      assertEquals(SteerOutcome.UNSUPPORTED, c.steer(Message("say no")))
+      go()
+    }
+    assertEquals(2, sent("session/prompt"))
+  }
+
+  @Test
+  fun `no answer in time counts also when the thread stopped waiting for it before`() = withAgent { c ->
+    c.secondPromptMs = 400
+    turn(c, "say on it") { events ->
+      until { "on it" in says(events) }
+      assertEquals(null, withTimeoutOrNull(100) { c.steer(Message("wait;end 1;end 2")) })
+      until { ended.get() == 1 }
+      assertEquals(SteerOutcome.UNSUPPORTED, c.steer(Message("say no")))
+      go()
     }
   }
 
   @Test
-  fun `only an Antigravity of a version that is known to take it is given a second prompt, and only with the switch on`() = agentTest { scope ->
+  fun `an answer that is late because of a Stop is no sign that the agent takes none`() = withAgent { c ->
+    c.secondPromptMs = 300
+    val outcome = CompletableDeferred<SteerOutcome>()
+    turn(c, "say on it;stop:wait;cancelled 1") { events ->
+      val steer = async { steered(c, events, "say second") }
+      until { "second" in says(events) }
+      c.cancel()
+      outcome.complete(steer.await())
+      go()
+    }
+    assertEquals(SteerOutcome.UNKNOWN, outcome.await())
+    turn(c, "say on it") { events -> assertEquals(SteerOutcome.INJECTED, steered(c, events, "end 3;end 4")) }
+    assertEquals(0, ended.get())
+  }
+
+  @Test
+  fun `a refusal after a Stop, and a turn that failed with both prompts, are no sign of it either`() = withAgent { c ->
+    val stopped = CompletableDeferred<SteerOutcome>()
+    turn(c, "say on it;stop:refuse 2;cancelled 1") { events ->
+      val steer = async { steered(c, events, "say second") }
+      until { "second" in says(events) }
+      c.cancel()
+      stopped.complete(steer.await())
+    }
+    assertEquals(SteerOutcome.NO_RUNNING_TURN, stopped.await())
+    turn(c, "say on it") { events -> assertEquals(SteerOutcome.UNKNOWN, steered(c, events, "refuse 3;refuse 4")) }
+    turn(c, "say on it") { events -> assertEquals(SteerOutcome.INJECTED, steered(c, events, "end 5;end 6")) }
+    assertEquals(0, ended.get())
+  }
+
+  @Test
+  fun `only an Antigravity of a version that is known to take it is given a second prompt`() = agentTest { scope ->
     for ((version, takes) in listOf("1.5.0" to true, "1.6.4" to true, "2.0" to true, "1.4.9" to false, "" to false, "new" to false)) {
       assertEquals(takes, takesSecondPrompt("Antigravity ACP Server" to version), version)
     }
     assertFalse(takesSecondPrompt("Another Server" to "1.6.4"))
     assertFalse(takesSecondPrompt(null))
-    for ((version, wanted, takes) in listOf(Triple("1.6.4", true, true), Triple("1.6.4", false, false), Triple("1.4.9", true, false))) {
-      val c = process(scope, antigravity(version)) { wanted }
-      try { assertEquals(takes, c.start(folder).canSteer, "$version $wanted") } finally { c.close() }
+    for ((version, takes) in listOf("1.6.4" to true, "1.4.9" to false)) {
+      val c = process(scope, antigravity(version))
+      try { assertEquals(takes, c.start(folder).canSteer, version) } finally { c.close() }
     }
   }
 }

@@ -215,7 +215,6 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
       onLimit = { j3.settings.J3SettingsService.getInstance().let { if (it.isLoaded) it.values.value.onLimit else j3.settings.OnLimit.PAUSE } },
       talk = talk,
       suggesting = suggesting,
-      secondPrompts = { j3.settings.J3SettingsService.getInstance().let { it.isLoaded && it.values.value.steerAntigravity } },
       onSent = { agentId, threadId -> j3.settings.AgentVersionsService.getInstance().messageSent(agentId, threadId) },
     )
   }

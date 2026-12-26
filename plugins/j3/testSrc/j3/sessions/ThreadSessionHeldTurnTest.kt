@@ -45,6 +45,11 @@ internal class HeldAgent(private val canSteer: Boolean, @Volatile var opening: L
   /** What the agent answers to a steered message. */
   @Volatile var onSteer: suspend (String) -> SteerOutcome = { SteerOutcome.INJECTED }
 
+  /** Tells the thread that the agent takes no more messages into a turn, as a connection does. */
+  @Volatile var takesNoMore: () -> Unit = {}
+
+  override fun steeringEnded(then: () -> Unit) { takesNoMore = then }
+
   fun say(vararg events: AgentEvent) {
     for (event in events) more.trySend(event)
   }
@@ -280,7 +285,8 @@ class ThreadSessionHeldTurnTest {
     assertEquals(true, session.deliverFromThread(other, text, onDropped = { events += "dropped $text" }, note = note, onAccepted = {
       events += "accepted $text" + if (rows().any { it.text == text }) "" else " before it was written"
     }))
-    return session.queued.value.last().id
+    // Empty when the agent has it already: it can go before this is read.
+    return session.queued.value.lastOrNull()?.id.orEmpty()
   }
 
   private fun Fixture.rows() = store.transcript(id).filterIsInstance<TranscriptItem.FromThread>()
@@ -672,6 +678,31 @@ class ThreadSessionHeldTurnTest {
       delay(50)
       assertEquals(listOf("dropped Which file?"), events.toList())
       assertEquals(emptyList<String>(), f.waiting())
+    }
+  }
+
+  @Test
+  fun `once the agent takes no more messages into a turn they wait for its end, and nobody asks it again`() = withTempHome {
+    agentTest { background ->
+      events.clear()
+      val f = heldAndQuiet(background)
+      f.agent.onSteer = {
+        f.agent.takesNoMore()
+        SteerOutcome.NO_RUNNING_TURN
+      }
+      assertEquals(true, f.session.canSteer.value)
+      f.fromOther("Which file?")
+      f.await("the agent is asked") { f.agent.steered.isNotEmpty() }
+      f.await("the thread knows") { !f.session.canSteer.value }
+      f.fromOther("And which line?")
+      delay(150)
+      assertEquals(1, f.agent.steered.size)
+      assertEquals(listOf("Which file?", "And which line?"), f.waiting())
+      f.agent.end()
+      f.await("they have their turn") { f.agent.prompts.size == 2 }
+      f.awaitIdle()
+      assertEquals(1, f.agent.steered.size)
+      assertEquals(listOf("accepted Which file?", "accepted And which line?"), events.toList())
     }
   }
 

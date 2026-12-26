@@ -19,7 +19,7 @@ class SettingsCatalogTest {
         "Settings › Agents › Selection in a file goes with the next message",
         "Settings › Agents › Keep the computer awake while agents work",
         "Settings › Agents › Remind agents of j3’s tools",
-        "Settings › Agents › Download adapters in the background", "Settings › Agents › Suggest the next message", "Settings › Agents › Send messages to Antigravity while it works", "Settings › Agents › Look for new versions of j3",
+        "Settings › Agents › Download adapters in the background", "Settings › Agents › Suggest the next message", "Settings › Agents › Look for new versions of j3",
         "Settings › Worktrees › Worktree folder", "Settings › Worktrees › Branch prefix",
         "Settings › Worktrees › Remove the worktree of a settled thread when nothing in it would be lost",
         "Settings › Worktrees › Remove the worktree of a deleted thread when nothing in it would be lost",
@@ -199,16 +199,17 @@ class SettingsCatalogTest {
   }
 
   @Test
-  fun `the switch of the messages for Antigravity is found by what it does, is on at first and is kept`() = j3.withTempHome {
-    for (query in listOf("antigravity", "steer", "second prompt")) {
-      val found = settingItems(SettingsValues(), query, 50).firstOrNull { it.settingId == "agents.antigravity" }
-      assertEquals(PaletteItem.SettingItem(SettingsPage.AGENTS.id, "agents.antigravity", "Settings › Agents › Send messages to Antigravity while it works", "on"), found, query)
-    }
+  fun `no setting is for one agent alone, and a file with the switch of before is read as any other`() = j3.withTempHome {
+    // Settings › Agents has what goes for all of them (#120).
+    for (query in listOf("antigravity", "second prompt", "while it works")) assertEquals(emptyList<String>(), settingItems(SettingsValues(), query, 50).filter { "Antigravity" in it.toString() }.map { it.toString() }, query)
     val file = j3.J3Paths.home().resolve("settings.json")
     java.nio.file.Files.createDirectories(file.parent)
-    java.nio.file.Files.writeString(file, """{"version":1}""")
-    assertEquals(true, J3Settings(file).also { it.load() }.values.value.steerAntigravity)
-    J3Settings(file).also { it.load(); it.change { now -> now.copy(steerAntigravity = false) }; it.save() }
-    assertEquals(false, J3Settings(file).also { it.load() }.values.value.steerAntigravity)
+    java.nio.file.Files.writeString(file, """{"version":1,"steerAntigravity":false,"keepAwake":false}""")
+    val read = J3Settings(file).also { it.load() }
+    assertEquals(SettingsValues(keepAwake = false), read.values.value)
+    assertEquals(emptyList<java.nio.file.Path>(), java.nio.file.Files.list(file.parent).use { files -> files.filter { it != file }.toList() })
+    read.change { it.copy(remindTools = false) }
+    read.save()
+    assertEquals(false to false, J3Settings(file).also { it.load() }.values.value.let { it.keepAwake to it.remindTools })
   }
 }

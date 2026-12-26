@@ -123,8 +123,6 @@ data class SettingsValues(
   val j3VersionLook: Boolean = true,
   /** Settings › Agents › Suggest the next message: after a reply the empty box offers one. On by default; off: none is shown and none is asked for. */
   val suggestNextMessage: Boolean = true,
-  /** Settings › Agents › Send messages to Antigravity while it works (#120): they go as a second prompt. On by default; off: they wait for the end of the turn. */
-  val steerAntigravity: Boolean = true,
   /** Settings › Agents › Keep the computer awake while agents work (#132). On by default. */
   val keepAwake: Boolean = true,
   /** Settings › Agents › Remind agents of j3’s tools (#126): j3 says in front of a message when to use them. On by default. */
