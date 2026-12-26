@@ -169,7 +169,16 @@ internal class ShipController(private val project: Project, private val scope: C
     val planned = j3.pulls.shipPlan(selection.paths.size, message, ahead, pushed = false, pull, problem, slug, push)
     // Without a base no pull request can be asked for: the sheet says why, and nothing runs.
     val plan = if (base == null && ShipStep.CREATE in planned.steps) planned.copy(steps = emptyList(), refusal = j3.pulls.SHIP_NO_BASE) else planned
-    return ShipView.Ready(facts, plan, j3.pulls.shipSheet(plan, selection.paths.size, message, thread.title, branch, push, slug, base.orEmpty(), pull?.takeIf { it.state == PullState.OPEN }))
+    val known = j3.repos.RepoService.getInstance()
+    val repos = if (thread.worktreePath == null) known.repos.value[thread.projectPath]?.repos.orEmpty()
+                else known.worktreeRepos.value[threadId].orEmpty().filter { it.root == workDir || it.root.startsWith("$workDir/") }
+    val others = j3.changes.otherRepos(workDir, repos)
+    val changed = if (others.isEmpty()) emptySet() else {
+      val reads = j3.changes.readRepoChanges(others, j3.changes.ChangesReader(), max = others.size, environment = gitEnv)
+      reads.filter { j3.changes.repoFileCount(listOf(it)) > 0 }.mapTo(HashSet()) { it.repo.root }
+    }
+    val sheet = j3.pulls.shipSheet(plan, selection.paths.size, message, thread.title, branch, push, slug, base.orEmpty(), pull?.takeIf { it.state == PullState.OPEN })
+    return ShipView.Ready(facts, plan, sheet.copy(repositories = j3.pulls.shipRepositories(repos, workDir, slug, changed)))
   }
 
   /**
@@ -338,9 +347,18 @@ private fun Ready(view: ShipView.Ready, actions: ShipSheetActions) {
   val body = remember(view) { TextFieldState(sheet.body) }
   var draft by remember(view) { mutableStateOf(j3.settings.J3SettingsService.getInstance().values.value.pullDrafts) }
   Text(sheet.heading, fontWeight = FontWeight.SemiBold)
+  sheet.repositories?.let { info ->
+    Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s3)) {
+      Text(j3.pulls.pullWords("repository"), color = Kit.colors.inkMuted, modifier = Modifier.width(ShipSize.label.dp),
+           style = Kit.type.secondary)
+      Text(info.name)
+      info.slug?.let { Text("· $it", color = Kit.colors.inkMuted, style = Kit.type.secondary) }
+    }
+  }
   sheet.commitLine?.let { Line("Commit", it) }
   sheet.pushLine?.let { Line("Push", it) }
   sheet.pullLine?.let { Line("Pull request", it) }
+  sheet.repositories?.note?.let { Text(it, color = Kit.colors.inkMuted, style = Kit.type.secondary) }
   if (ShipStep.CREATE in view.plan.steps || (view.plan.refusal != null && "create" in sheet.button.lowercase())) {
     Field("Title") { TextField(title, Modifier.fillMaxWidth()) }
     Field("Description") { TextArea(body, Modifier.fillMaxWidth().heightIn(min = (Kit.size.controlH * 2).dp)) }
