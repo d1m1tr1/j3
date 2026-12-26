@@ -405,8 +405,12 @@ internal class LiveTab(
     page?.zoomTo(next)
   }
 
+  /** Monotonic revision for every page size change so concurrent agent resizes never overwrite user picks or survive Take over/Stop (#130). */
+  private val sizeRevision = java.util.concurrent.atomic.AtomicLong(0L)
+
   override fun setPageSize(size: PageSize?) {
     if (size != null && !validPageSize(size.width, size.height)) return
+    sizeRevision.incrementAndGet()
     state.update { it.copy(pageSize = size) }
     page?.pageSize(size)
   }
@@ -467,6 +471,7 @@ internal class LiveTab(
     keep(takenOver = true, userOnly = keepUserOnly)
     page?.diagnosticsEnabled(false)
     val clearAgentSize = state.value.pageSize?.byAgent == true
+    if (clearAgentSize) sizeRevision.incrementAndGet()
     state.update { it.copy(control = BrowserControl.USER, userOnly = keepUserOnly, actedIn = null, pageSize = if (clearAgentSize) null else it.pageSize) }
     if (clearAgentSize) page?.pageSize(null)
   }
@@ -555,9 +560,65 @@ internal class LiveTab(
     return serial.withLock {
       if (!allowed() || revision != document) return@withLock refused()
       if (command is WebCommand.Resize) {
-        val current = state.value.pageSize
-        if (current != null && current.owner == SizeOwner.USER) {
-          return@withLock WebReply("The user set this tab's page size (${current.width} × ${current.height}). It holds until Reset.", error = true)
+        val turnAt = host.turn()
+        val requested = command.size?.copy(owner = SizeOwner.AGENT, turnStartedAt = turnAt)
+        // Check ownership and record provisional ownership on the UI thread BEFORE changing the host (#130 Findings 2 & 3).
+        val prep = withContext(host.ui()) {
+          if (!allowed()) return@withContext null
+          val current = state.value.pageSize
+          if (current != null && current.owner == SizeOwner.USER) {
+            return@withContext Triple<WebPage?, PageSize?, Long?>(null, current, -1L)
+          }
+          val rev = sizeRevision.incrementAndGet()
+          state.update { it.copy(control = BrowserControl.AGENT, actedIn = turnAt, pageSize = requested) }
+          Triple(page, current, rev)
+        } ?: return@withLock refused()
+        val (target, previousSize, rev) = prep
+        if (rev == -1L) {
+          val u = previousSize!!
+          return@withLock WebReply("The user set this tab's page size (${u.width} × ${u.height}). It holds until Reset.", error = true)
+        }
+        if (target == null || rev == null) return@withLock refused()
+        var committed = false
+        try {
+          val result = target.perform(WebCommand.Resize(requested), revision, ::allowed)
+          val outcome = withContext(host.ui() + kotlinx.coroutines.NonCancellable) {
+            if (sizeRevision.get() != rev) {
+              // User changed size or Take over/Stop cleared it while Chromium processed: re-sync host to authoritative state!
+              val current = state.value.pageSize
+              page?.pageSize(current)
+              if (current != null && current.owner == SizeOwner.USER) {
+                WebReply("The user set this tab's page size (${current.width} × ${current.height}). It holds until Reset.", error = true)
+              }
+              else refused()
+            }
+            else if (allowed() && command.acceptsDocument(revision, document) && !result.error) {
+              committed = true
+              result
+            }
+            else {
+              // Failure or revocation with our provisional ownership still active: restore previous size!
+              sizeRevision.incrementAndGet()
+              state.update { it.copy(pageSize = previousSize) }
+              page?.pageSize(previousSize)
+              if (allowed() && command.acceptsDocument(revision, document)) result else refused()
+            }
+          }
+          return@withLock outcome
+        }
+        finally {
+          if (!committed) {
+            withContext(host.ui() + kotlinx.coroutines.NonCancellable) {
+              if (sizeRevision.get() == rev) {
+                sizeRevision.incrementAndGet()
+                state.update { it.copy(pageSize = previousSize) }
+                page?.pageSize(previousSize)
+              }
+              else {
+                page?.pageSize(state.value.pageSize)
+              }
+            }
+          }
         }
       }
       val target = withContext(host.ui()) {
@@ -566,13 +627,7 @@ internal class LiveTab(
         page
       } ?: return@withLock refused()
       val result = target.perform(command, revision, ::allowed)
-      if (allowed() && command.acceptsDocument(revision, document)) {
-        if (command is WebCommand.Resize && !result.error) {
-          state.update { it.copy(pageSize = command.size) }
-        }
-        result
-      }
-      else refused()
+      if (allowed() && command.acceptsDocument(revision, document)) result else refused()
     }
   }
 

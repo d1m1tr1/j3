@@ -82,5 +82,9 @@ class PageSizeTest {
     assertEquals(PagePoint(1278, 798), tabToPage(12 + 639, 12 + 399, fit, 1280, 800))
     // Round-trip pageToTab
     assertEquals(PagePoint(332, 212), pageToTab(640, 400, fit))
+
+    // Clamped conversion keeps drags/releases that exit into the surrounding margin on the page boundary (#130 Finding 8).
+    assertEquals(PagePoint(0, 400), tabToPageClamped(0, 212, fit, 1280, 800))
+    assertEquals(PagePoint(1279, 799), tabToPageClamped(663, 423, fit, 1280, 800))
   }
 }

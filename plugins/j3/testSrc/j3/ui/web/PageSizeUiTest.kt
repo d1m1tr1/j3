@@ -108,23 +108,27 @@ class PageSizeUiTest {
     )
     try {
       val gate = BrowserGate { _, _ -> true }
-      // Agent resizes to Phone (390x844).
+      // Agent resizes to Phone (390x844); turnStartedAt is stamped from host.turn() = 100L.
       val phone = PageSize(390, 844, SizePreset.PHONE, SizeOwner.AGENT)
       val reply = tab.act("t-size", WebCommand.Resize(phone), gate) { true }
       assertFalse(reply.error, reply.text)
       assertTrue("390 × 844" in reply.text, reply.text)
-      assertEquals(phone, tab.state.value.pageSize)
-      assertEquals(phone, fakePage!!.appliedSize)
+      assertEquals(phone.copy(turnStartedAt = 100L), tab.state.value.pageSize)
+      assertEquals(phone.copy(turnStartedAt = 100L), fakePage!!.appliedSize)
 
-      // Turn ends -> agent size is cleared automatically!
-      browserTurnEnded("t-size")
+      // Queued-turn protection (#130 Finding 6): a delayed cleanup for an earlier turn (50L) does NOT clear turn 100L's size!
+      browserTurnEnded("t-size", turnStartedAt = 50L)
+      assertEquals(phone.copy(turnStartedAt = 100L), tab.state.value.pageSize)
+
+      // Turn 100L ends -> agent size is cleared automatically!
+      browserTurnEnded("t-size", turnStartedAt = 100L)
       assertNull(tab.state.value.pageSize)
       assertNull(fakePage!!.appliedSize)
 
       // Agent resizes again, then user presses Take over -> agent size is cleared!
       val desktop = PageSize(1280, 800, SizePreset.DESKTOP, SizeOwner.AGENT)
       assertFalse(tab.act("t-size", WebCommand.Resize(desktop), gate) { true }.error)
-      assertEquals(desktop, tab.state.value.pageSize)
+      assertEquals(desktop.copy(turnStartedAt = 100L), tab.state.value.pageSize)
       tab.takeOver()
       assertNull(tab.state.value.pageSize)
 
@@ -146,7 +150,89 @@ class PageSizeUiTest {
       tab.setPageSize(null)
       assertNull(tab.state.value.pageSize)
       assertFalse(tab.act("t-size", WebCommand.Resize(phone), gate) { true }.error)
-      assertEquals(phone, tab.state.value.pageSize)
+      assertEquals(phone.copy(turnStartedAt = 100L), tab.state.value.pageSize)
+    }
+    finally {
+      Disposer.dispose(tab)
+    }
+  }
+
+  @Test
+  fun `concurrent Take over, failure, and user size pick during agent resize never leave stale agent size or overwrite user size`() = runBlocking {
+    var onPerform: (suspend (WebCommand.Resize) -> WebReply)? = null
+    var applied: PageSize? = null
+    val engine = object : WebEngine {
+      override fun open(ownerThread: String, privateProfile: Boolean, events: WebEvents): WebPage = object : WebPage {
+        override val component: JComponent = JPanel()
+        override suspend fun startAgentVisit(url: String, allowed: () -> Boolean) = true
+        override fun navigate(url: String) {
+          events.moved(url, 1L, fresh = true)
+          events.state(url, "Test", false, false, false, 1L)
+        }
+        override fun back() {}
+        override fun forward() {}
+        override fun reload() {}
+        override fun stop() {}
+        override fun find(text: String, forward: Boolean) {}
+        override fun zoomTo(percent: Int) {}
+        override fun developerTools() {}
+        override fun holds(spot: Long) = true
+        override fun edit(edit: WebEdit, spot: Long) = false
+        override suspend fun screenshot(document: Long): ByteArray? = null
+        override suspend fun picture(spot: Long): ByteArray? = null
+        override fun download(url: String, document: Long) {}
+        override fun pageSize(size: PageSize?) { applied = size }
+        override suspend fun perform(command: WebCommand, document: Long, allowed: () -> Boolean): WebReply = when (command) {
+          is WebCommand.Resize -> {
+            applied = command.size
+            onPerform?.invoke(command) ?: WebReply("ok")
+          }
+          else -> WebReply("ok")
+        }
+        override fun dispose() {}
+      }
+      override fun closeThread(ownerThread: String) {}
+    }
+    val host = TabHost(talk = { error("not needed") }, open = { false }, ui = { Dispatchers.Unconfined }, turn = { 200L })
+    val tab = createBrowserView(
+      fakeProject(), "t-race", "tab-race-1", "https://tern.example/coats",
+      agentCreated = false, engine = engine, segment = 0, segmentNow = { 0 }, offered = "https://tern.example", host = host,
+    )
+    try {
+      val gate = BrowserGate { _, _ -> true }
+      val phone = PageSize(390, 844, SizePreset.PHONE, SizeOwner.AGENT)
+      val userTablet = PageSize(768, 1024, SizePreset.TABLET, SizeOwner.USER)
+
+      // Finding 2a: Take over fires AFTER host changed size, BEFORE perform returns -> page is reset cleanly!
+      onPerform = {
+        tab.takeOver()
+        WebReply("revoked", error = true)
+      }
+      val r1 = tab.act("t-race", WebCommand.Resize(phone), gate) { true }
+      assertTrue(r1.error)
+      assertNull(tab.state.value.pageSize)
+      assertNull(applied)
+
+      // Finding 2b: perform fails without Take over -> provisional ownership rolls back previousSize (null)!
+      tab.resume()
+      onPerform = { WebReply("CDP error", error = true) }
+      val r2 = tab.act("t-race", WebCommand.Resize(phone), gate) { true }
+      assertTrue(r2.error)
+      assertNull(tab.state.value.pageSize)
+      assertNull(applied)
+
+      // Finding 3: user picks Tablet while agent's Phone resize is in flight -> user's Tablet is NOT overwritten!
+      onPerform = {
+        tab.setPageSize(userTablet)
+        WebReply("Page size set to 390 × 844.")
+      }
+      val r3 = tab.act("t-race", WebCommand.Resize(phone), gate) { true }
+      assertTrue(r3.error)
+      assertEquals(userTablet, tab.state.value.pageSize)
+      assertEquals(userTablet, applied)
+      // Turn end keeps userTablet!
+      browserTurnEnded("t-race", turnStartedAt = 200L)
+      assertEquals(userTablet, tab.state.value.pageSize)
     }
     finally {
       Disposer.dispose(tab)
@@ -221,7 +307,7 @@ class PageSizeUiTest {
       assertTrue(panel.sizeBar.widthField.invalid)
       assertEquals(844, state.value.pageSize!!.width)
 
-      // Agent size shows "Set by Claude Code".
+      // Agent size shows "Set by Claude Code", and committing unchanged width/height keeps SizeOwner.AGENT (#130 Finding 7).
       val desktopAgent = PageSize(1280, 800, SizePreset.DESKTOP, SizeOwner.AGENT)
       view.setPageSize(desktopAgent)
       state.value = state.value.copy(control = BrowserControl.AGENT)
@@ -230,6 +316,8 @@ class PageSizeUiTest {
       panel.doLayout()
       assertTrue(panel.sizeBar.setByLabel.isVisible)
       assertEquals("Set by Claude Code", panel.sizeBar.setByLabel.text)
+      panel.sizeBar.widthField.postActionEvent()
+      assertEquals(SizeOwner.AGENT, state.value.pageSize!!.owner)
 
       // Narrow tab collapses preset text to icon-only.
       panel.sizeBar.show(PageSize(768, 1024, SizePreset.TABLET, SizeOwner.USER), "Claude Code", tabWidth = 340, tabHeight = 240)

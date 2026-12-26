@@ -106,9 +106,16 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
   /** What is in sight of [picture], as the page shows it. */
   suspend fun picture(document: Long, picture: PictureNode): ByteArray? = forUser(document) { picture(picture) }
 
-  /** Applies or clears CDP mobile/touch emulation for phone and tablet presets without altering User-Agent (#130). */
+  /**
+   * Applies or clears all three CDP mobile/touch emulation settings without altering User-Agent (#130).
+   * If a document commit interrupts cleanup or setup, retries once against the current document while [size] is still desired.
+   */
   suspend fun applyEmulation(document: Long, size: PageSize?) {
-    forUser(document) { emulate(size); Unit }
+    val ok = forUser(document) { emulate(size); true }
+    if (ok == null && page.usable() && page.activePageSize == size) {
+      val currentDoc = page.document
+      if (currentDoc != document) forUser(currentDoc) { emulate(size); true }
+    }
   }
 
   private suspend fun <T> forUser(document: Long, action: suspend Operation.() -> T?): T? = lock.withLock {
@@ -133,17 +140,31 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
       action()
     }
 
-    private suspend fun send(name: String, params: JsonObject = JsonObject(emptyMap()), most: Int = MAX_REPLY): JsonObject {
+    private suspend fun send(
+      name: String,
+      params: JsonObject = JsonObject(emptyMap()),
+      most: Int = MAX_REPLY,
+      onTooLarge: ((Int) -> Nothing)? = null,
+    ): JsonObject {
       val result = guarded { checkNotNull(browser.devToolsClient).executeDevToolsMethod(name, params.toString()) }
       val data = result.get(3, TimeUnit.SECONDS)
       guarded { Unit }
-      check(data.length <= most)
+      if (data.length > most) {
+        if (onTooLarge != null) onTooLarge(data.length)
+        check(false)
+      }
       return Json.parseToJsonElement(data) as JsonObject
     }
 
     suspend fun shot(most: Int): ByteArray {
-      // In the reply three bytes are four letters.
-      val reply = send("Page.captureScreenshot", buildJsonObject { put("format", "png"); put("captureBeyondViewport", false) }, maxOf(MAX_REPLY, most / 3 * 4 + 1024))
+      // In the reply three bytes are four letters; map oversized responses to PictureTooLarge before generic checks (#130).
+      val limit = maxOf(MAX_REPLY, most / 3 * 4 + 1024)
+      val reply = send(
+        "Page.captureScreenshot",
+        buildJsonObject { put("format", "png"); put("captureBeyondViewport", false) },
+        limit,
+        onTooLarge = { len -> throw PictureTooLarge(len / 4 * 3) },
+      )
       val data = Base64.getDecoder().decode((reply["data"] as JsonPrimitive).content)
       if (data.size > most) throw PictureTooLarge(data.size)
       check(data.size >= 8 && data.take(8) == PNG)

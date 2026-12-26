@@ -31,6 +31,7 @@ import j3.browser.WebSpot
 import j3.browser.fitViewport
 import j3.browser.pageToTab
 import j3.browser.tabToPage
+import j3.browser.tabToPageClamped
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
@@ -254,7 +255,7 @@ internal class ChromiumPage(
     check(!isolated || cef.requestContext === context)
     installHandlers(this, session, cef)
     controls = PageControls(this, cef)
-    val host = ScaledPageHost(view.component, cef)
+    val host = ScaledPageHost(view.component, cef.uiComponent ?: view.component, cef)
     scaledHost = host
     activePageSize?.let { host.applyPageSize(it) }
     component.add(host, BorderLayout.CENTER)
@@ -342,7 +343,9 @@ internal class ChromiumPage(
   private fun view(session: JBCefClient, context: CefRequestContext?): JBCefBrowser {
     val factory = JBCefOSRHandlerFactory.getInstance()
     val panel = factory.createComponent(true)
-    val cef = CefBrowserOsrWithHandler(session.cefClient, "about:blank", context, factory.createCefRenderHandler(panel), panel, null, null)
+    val baseHandler = factory.createCefRenderHandler(panel)
+    val renderHandler = wrapRenderHandler(baseHandler) { scaledHost?.onCefFrame() }
+    val cef = CefBrowserOsrWithHandler(session.cefClient, "about:blank", context, renderHandler, panel, null, null)
     return JBCefBrowser.createBuilder().setClient(session).setOffScreenRendering(true).setCefBrowser(cef).build()
   }
 
@@ -396,9 +399,9 @@ internal class ChromiumPage(
     changed()
     if (committed) onEdt {
       keepZoom()
-      activePageSize?.takeIf { it.touch }?.let { ps ->
-        scope.launch { controls?.applyEmulation(document, ps) }
-      }
+      // Always reconcile all three CDP emulation settings on every committed document, including normal (null) state (#130).
+      val desired = activePageSize
+      scope.launch { controls?.applyEmulation(document, desired) }
     }
   }
 
@@ -489,6 +492,7 @@ internal class ChromiumPage(
     scope.cancel()
     remove(this)
     browser?.cefBrowser?.closeDevTools()
+    scaledHost?.dispose()
     scaledHost = null
     activePageSize = null
     controls = null
@@ -498,31 +502,73 @@ internal class ChromiumPage(
 }
 
 /**
+ * Wraps JCEF's render handler so every painted frame (local or remote shared-memory) also repaints [ScaledPageHost]
+ * when a centered scaled page is active, preventing stale frames when the drawn rectangle lies outside `(0, 0, pageW, pageH)`.
+ */
+private fun wrapRenderHandler(base: org.cef.handler.CefRenderHandler, onFrame: () -> Unit): org.cef.handler.CefRenderHandler =
+  if (base is org.cef.handler.CefNativeRenderHandler) {
+    object : org.cef.handler.CefNativeRenderHandler by base {
+      override fun onPaint(browser: CefBrowser, popup: Boolean, dirtyRects: Array<java.awt.Rectangle>, buffer: java.nio.ByteBuffer, width: Int, height: Int) {
+        base.onPaint(browser, popup, dirtyRects, buffer, width, height)
+        onFrame()
+      }
+
+      override fun onPaintWithSharedMem(browser: CefBrowser, popup: Boolean, dirtyRectsCount: Int, sharedMemName: String, sharedMemHandle: Long, width: Int, height: Int) {
+        base.onPaintWithSharedMem(browser, popup, dirtyRectsCount, sharedMemName, sharedMemHandle, width, height)
+        onFrame()
+      }
+    }
+  }
+  else {
+    object : org.cef.handler.CefRenderHandler by base {
+      override fun onPaint(browser: CefBrowser, popup: Boolean, dirtyRects: Array<java.awt.Rectangle>, buffer: java.nio.ByteBuffer, width: Int, height: Int) {
+        base.onPaint(browser, popup, dirtyRects, buffer, width, height)
+        onFrame()
+      }
+    }
+  }
+
+/**
  * Hosts the off-screen JCEF component at a fixed CSS page size (#130, Approach 1):
  * sizes [osrPanel] to the chosen page dimensions so `JBCefOsrHandler.getViewRect` and `Page.captureScreenshot`
  * render the full page at native DPR, paints it scaled to fit (never > 100%) centered on a sunken background,
- * and divides user pointer coordinates by the scale before forwarding to [osrPanel].
+ * forwards translated pointer/focus events directly to [inputTarget] (`cef.uiComponent`), clamps drags/releases
+ * that began inside the page when dragged into the margin, and mirrors [inputTarget]'s cursor onto the overlay.
  */
-private class ScaledPageHost(private val osrPanel: JComponent, private val cef: CefBrowser) : JPanel(null) {
+private class ScaledPageHost(
+  private val osrPanel: JComponent,
+  private val inputTarget: java.awt.Component,
+  private val cef: CefBrowser,
+) : JPanel(null) {
   @Volatile private var pageSize: PageSize? = null
   @Volatile private var lastFit: ViewportFit? = null
+  private var pressedInPage: Boolean = false
+  private var pointerInPage: Boolean = false
   private val ground = JBColor(0xF2F3F5, 0x1E1F22)
   private val edge = JBColor(0xD3D5DB, 0x393B40)
+
+  private val cursorSync = java.beans.PropertyChangeListener {
+    if (pointerInPage || pressedInPage) glass.cursor = inputTarget.cursor
+  }
 
   private val glass = object : JComponent() {
     init {
       isOpaque = false
       isVisible = false
       addMouseListener(object : MouseAdapter() {
-        override fun mousePressed(e: MouseEvent) { forwardMouse(e, focus = true) }
-        override fun mouseReleased(e: MouseEvent) { forwardMouse(e) }
-        override fun mouseClicked(e: MouseEvent) { forwardMouse(e) }
-        override fun mouseEntered(e: MouseEvent) { forwardMouse(e) }
-        override fun mouseExited(e: MouseEvent) { forwardMouse(e) }
+        override fun mousePressed(e: MouseEvent) { handlePressed(e) }
+        override fun mouseReleased(e: MouseEvent) { handleReleased(e) }
+        override fun mouseClicked(e: MouseEvent) { forwardInside(e) }
+        override fun mouseEntered(e: MouseEvent) { handleMoved(e) }
+        override fun mouseExited(e: MouseEvent) {
+          pointerInPage = false
+          if (!pressedInPage) cursor = java.awt.Cursor.getDefaultCursor()
+          forwardInside(e)
+        }
       })
       addMouseMotionListener(object : MouseMotionAdapter() {
-        override fun mouseMoved(e: MouseEvent) { forwardMouse(e) }
-        override fun mouseDragged(e: MouseEvent) { forwardMouse(e) }
+        override fun mouseMoved(e: MouseEvent) { handleMoved(e) }
+        override fun mouseDragged(e: MouseEvent) { handleDragged(e) }
       })
       addMouseWheelListener { e -> forwardWheel(e) }
     }
@@ -531,12 +577,29 @@ private class ScaledPageHost(private val osrPanel: JComponent, private val cef: 
   init {
     isOpaque = true
     background = ground
+    inputTarget.addPropertyChangeListener("cursor", cursorSync)
     add(glass)
     add(osrPanel)
   }
 
+  fun dispose() {
+    inputTarget.removePropertyChangeListener("cursor", cursorSync)
+  }
+
+  fun onCefFrame() {
+    if (pageSize == null) return
+    SwingUtilities.invokeLater {
+      if (pageSize != null && isShowing) repaint()
+    }
+  }
+
   fun applyPageSize(size: PageSize?) {
     pageSize = size
+    if (size == null) {
+      pressedInPage = false
+      pointerInPage = false
+      glass.cursor = java.awt.Cursor.getDefaultCursor()
+    }
     revalidate()
     doLayout()
     cef.wasResized(0, 0)
@@ -597,13 +660,66 @@ private class ScaledPageHost(private val osrPanel: JComponent, private val cef: 
     g.drawRect(fit.offsetX, fit.offsetY, (fit.drawnWidth - 1).coerceAtLeast(0), (fit.drawnHeight - 1).coerceAtLeast(0))
   }
 
-  private fun forwardMouse(e: MouseEvent, focus: Boolean = false) {
+  private fun handlePressed(e: MouseEvent) {
+    val ps = pageSize ?: return
+    val fit = lastFit ?: fitViewport(width, height, ps.width, ps.height)
+    val pt = tabToPage(e.x, e.y, fit, ps.width, ps.height)
+    if (pt == null) {
+      pressedInPage = false
+      return
+    }
+    pressedInPage = true
+    pointerInPage = true
+    glass.cursor = inputTarget.cursor
+    inputTarget.requestFocusInWindow()
+    dispatchMouse(e, pt)
+  }
+
+  private fun handleDragged(e: MouseEvent) {
+    val ps = pageSize ?: return
+    if (!pressedInPage) return
+    val fit = lastFit ?: fitViewport(width, height, ps.width, ps.height)
+    dispatchMouse(e, tabToPageClamped(e.x, e.y, fit, ps.width, ps.height))
+  }
+
+  private fun handleReleased(e: MouseEvent) {
+    val ps = pageSize ?: return
+    val fit = lastFit ?: fitViewport(width, height, ps.width, ps.height)
+    val wasPressed = pressedInPage
+    pressedInPage = false
+    val pt = if (wasPressed) tabToPageClamped(e.x, e.y, fit, ps.width, ps.height)
+             else tabToPage(e.x, e.y, fit, ps.width, ps.height) ?: return
+    dispatchMouse(e, pt)
+    if (tabToPage(e.x, e.y, fit, ps.width, ps.height) == null) {
+      pointerInPage = false
+      glass.cursor = java.awt.Cursor.getDefaultCursor()
+    }
+  }
+
+  private fun handleMoved(e: MouseEvent) {
+    val ps = pageSize ?: return
+    val fit = lastFit ?: fitViewport(width, height, ps.width, ps.height)
+    val pt = tabToPage(e.x, e.y, fit, ps.width, ps.height)
+    if (pt == null) {
+      pointerInPage = false
+      if (!pressedInPage) glass.cursor = java.awt.Cursor.getDefaultCursor()
+      return
+    }
+    pointerInPage = true
+    glass.cursor = inputTarget.cursor
+    dispatchMouse(e, pt)
+  }
+
+  private fun forwardInside(e: MouseEvent) {
     val ps = pageSize ?: return
     val fit = lastFit ?: fitViewport(width, height, ps.width, ps.height)
     val pt = tabToPage(e.x, e.y, fit, ps.width, ps.height) ?: return
-    if (focus) osrPanel.requestFocusInWindow()
-    osrPanel.dispatchEvent(
-      MouseEvent(osrPanel, e.id, e.`when`, e.modifiersEx, pt.x, pt.y, e.xOnScreen, e.yOnScreen, e.clickCount, e.isPopupTrigger, e.button)
+    dispatchMouse(e, pt)
+  }
+
+  private fun dispatchMouse(e: MouseEvent, pt: PagePoint) {
+    inputTarget.dispatchEvent(
+      MouseEvent(inputTarget, e.id, e.`when`, e.modifiersEx, pt.x, pt.y, e.xOnScreen, e.yOnScreen, e.clickCount, e.isPopupTrigger, e.button)
     )
   }
 
@@ -611,9 +727,9 @@ private class ScaledPageHost(private val osrPanel: JComponent, private val cef: 
     val ps = pageSize ?: return
     val fit = lastFit ?: fitViewport(width, height, ps.width, ps.height)
     val pt = tabToPage(e.x, e.y, fit, ps.width, ps.height) ?: return
-    osrPanel.dispatchEvent(
+    inputTarget.dispatchEvent(
       MouseWheelEvent(
-        osrPanel, e.id, e.`when`, e.modifiersEx, pt.x, pt.y, e.xOnScreen, e.yOnScreen, e.clickCount,
+        inputTarget, e.id, e.`when`, e.modifiersEx, pt.x, pt.y, e.xOnScreen, e.yOnScreen, e.clickCount,
         e.isPopupTrigger, e.scrollType, e.scrollAmount, e.wheelRotation, e.preciseWheelRotation,
       )
     )

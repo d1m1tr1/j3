@@ -228,7 +228,7 @@ internal class PageSizeBar(
     heightField.repaint()
     if (!okW || !okH || w == null || h == null || !validPageSize(w, h)) return
     val ps = current
-    if (ps != null && ps.width == w && ps.height == h && ps.owner == SizeOwner.USER) return
+    if (ps != null && ps.width == w && ps.height == h) return
     val matchedPreset = SizePreset.entries.firstOrNull { (it.width == w && it.height == h) || (it.height == w && it.width == h) }
     onPick(PageSize(w, h, matchedPreset, SizeOwner.USER))
   }

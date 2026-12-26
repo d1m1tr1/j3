@@ -74,6 +74,11 @@ fun fitViewport(tabWidth: Int, tabHeight: Int, pageWidth: Int, pageHeight: Int, 
 fun tabToPage(tabX: Int, tabY: Int, fit: ViewportFit, pageWidth: Int, pageHeight: Int): PagePoint? {
   if (tabX < fit.offsetX || tabX >= fit.offsetX + fit.drawnWidth ||
       tabY < fit.offsetY || tabY >= fit.offsetY + fit.drawnHeight) return null
+  return tabToPageClamped(tabX, tabY, fit, pageWidth, pageHeight)
+}
+
+/** Converts a pointer position in the tab into page CSS pixels, clamping margin positions to the page boundary (for drags/releases that started inside the page). */
+fun tabToPageClamped(tabX: Int, tabY: Int, fit: ViewportFit, pageWidth: Int, pageHeight: Int): PagePoint {
   val px = ((tabX - fit.offsetX) / fit.scale).roundToInt().coerceIn(0, (pageWidth - 1).coerceAtLeast(0))
   val py = ((tabY - fit.offsetY) / fit.scale).roundToInt().coerceIn(0, (pageHeight - 1).coerceAtLeast(0))
   return PagePoint(px, py)
