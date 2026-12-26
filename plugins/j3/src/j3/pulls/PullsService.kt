@@ -92,8 +92,7 @@ class PullsService(@Suppress("unused") private val project: Project, private val
       reading.withLock {
         fun current() = wanted === ask && visible
         if (!current() || !pullsDue(devReads[folder], now())) return@withLock
-        val repos = j3.repos.RepoService.getInstance().repos.value[folder]?.repos
-                    ?: if (devHome) j3.repos.scanProject(folder).repos else return@withLock
+        val repos = pullRepositories(folder, j3.repos.RepoService.getInstance().repos.value[folder]?.repos)
         val view = reader.read(
           ask, repos, expanded, branch, now, ::current,
           slugOf = { if (it.root == folder) slugOf(folder) else j3.git.originSlug(it.root) },

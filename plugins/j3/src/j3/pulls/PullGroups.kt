@@ -4,6 +4,9 @@ import j3.changes.REPOS_READ_MAX
 import j3.repos.Repo
 import j3.repos.RepoKind
 import j3.repos.repoLabel
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
 import java.text.MessageFormat
 import java.util.ResourceBundle
 
@@ -15,7 +18,7 @@ data class CompareChoice(val name: String, val slug: String, val url: String)
 
 data class PullGroup(
   val root: String, val name: String, val slug: String?, val rows: List<PullRow> = emptyList(), val error: String? = null,
-  val loading: Boolean = false, val deferred: Boolean = false, val submodule: Boolean = false,
+  val loading: Boolean = false, val deferred: Boolean = false, val submodule: Boolean = false, val uninitialised: Boolean = false,
 )
 
 internal fun PullsView.ownRead(): PullsView.Shown? = when (this) {
@@ -24,6 +27,16 @@ internal fun PullsView.ownRead(): PullsView.Shown? = when (this) {
     if (group.slug == null || readAt == null) null else PullsView.Shown(group.slug, group.rows, readAt, mine)
   }
   is PullsView.Failed, PullsView.Waiting -> null
+}
+
+/** A folder can become a repository after the last scan. Check only its own Git entry. */
+internal fun pullRepositories(folder: String, scan: List<Repo>?): List<Repo> {
+  val repos = scan.orEmpty()
+  val self = repos.firstOrNull { it.root == folder }
+  if (self != null) return if (repos.first() == self) repos else listOf(self) + (repos - self)
+  val git = Path.of(folder, ".git")
+  if (!Files.exists(git, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(git)) return repos
+  return listOf(Repo(folder, folder, j3.repos.folderName(folder), RepoKind.SELF)) + repos
 }
 
 /** Serial reads share a clock across Open and Mine. Each choice keeps its own result. */
@@ -54,11 +67,11 @@ internal class PullReader {
       val sub = repo.kind == RepoKind.SUBMODULE
       val deferred = slug != null && (sub || automatic++ >= REPOS_READ_MAX) && repo.root !in expanded
       groups += PullGroup(repo.root, shown(repoLabel(repo, repos), 200), slug, loading = slug != null && !deferred,
-                          deferred = deferred, submodule = sub)
+                          deferred = deferred, submodule = sub, uninitialised = !repo.initialised)
       sources[repo.root] = repo
     }
     val multiple = repos.size > 1
-    if (groups.none { it.slug != null }) {
+    if (groups.none { it.slug != null || it.uninitialised }) {
       if (!multiple) return pullsView(null, null, ask.mine, emptyMap(), now())
       return PullsView.Failed(pullWords("none.sentence", repos.size.toString()), GhProblem.NotThisRepository, multiple = true)
     }

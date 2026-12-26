@@ -29,6 +29,27 @@ class PullGroupsTest {
                     { pulls, _ -> chips.addAll(pulls.map { it.url }) }
                   }, {})
 
+  @Test fun `a missing or stale scan checks the project without adding a non-repository`(
+    @org.junit.jupiter.api.io.TempDir folder: java.nio.file.Path,
+  ) {
+    val root = folder.toString()
+    val child = Repo("$root/api", root, "api", RepoKind.SIBLING)
+    assertEquals(emptyList<Repo>(), pullRepositories(root, null))
+    assertEquals(listOf(child), pullRepositories(root, listOf(child)))
+    java.nio.file.Files.createDirectory(folder.resolve(".git"))
+    val self = Repo(root, root, folder.fileName.toString(), RepoKind.SELF)
+    assertEquals(listOf(self), pullRepositories(root, null))
+    assertEquals(listOf(self, child), pullRepositories(root, listOf(child)))
+  }
+
+  @Test fun `the project wins a duplicate address and keeps its thread link`() {
+    val repos = pullRepositories(shop.root, listOf(api, shop))
+    val view = read(repos, slug = { "acme/shop" }) as PullsView.Grouped
+    assertEquals(shop.root, view.groups.single().root)
+    assertEquals("thread", view.ownRead()!!.rows.single().threadId)
+    assertEquals(listOf(shop.root), calls)
+  }
+
   @Test fun `empty scan and local repositories never call gh`() {
     assertTrue(read(emptyList()) is PullsView.Failed)
     val view = read(listOf(shop, api), slug = { null })
@@ -94,6 +115,21 @@ class PullGroupsTest {
     assertTrue(view.multiple)
     assertTrue(view.choices.isEmpty())
     assertEquals(1, calls.size)
+  }
+
+  @Test fun `an uninitialised submodule has no known origin and cannot open`() {
+    val sub = child("lib").copy(kind = RepoKind.SUBMODULE, parent = shop.root, initialised = false)
+    val view = read(listOf(shop, sub), expanded = setOf(sub.root), slug = {
+      check(it.initialised)
+      null
+    }) as PullsView.Grouped
+    val group = view.groups.last()
+    assertNull(group.slug)
+    assertTrue(group.submodule)
+    assertTrue(!group.deferred && group.rows.isEmpty())
+    val local = read(listOf(shop, sub.copy(initialised = true)), slug = { null })
+    assertEquals("No pull requests here", pullsMessage(local, true)?.heading)
+    assertTrue(calls.isEmpty())
   }
 
   @Test fun `the sheet names the destination and only changed siblings`() {

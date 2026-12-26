@@ -331,7 +331,7 @@ private fun GroupHead(entry: Entry, open: Boolean, shown: RowShown, toggle: () -
   val dim = Kit.type.secondary.copy(color = colors.inkMuted)
   val status = when {
     group.loading -> pullWords("reading")
-    group.deferred && group.submodule -> pullWords("submodule")
+    group.uninitialised || (group.submodule && group.deferred) -> pullWords("submodule")
     group.deferred || group.error != null || group.slug == null -> ""
     else -> group.rows.size.toString()
   }
@@ -347,7 +347,7 @@ private fun GroupHead(entry: Entry, open: Boolean, shown: RowShown, toggle: () -
       Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s1_5)) {
         BasicText(group.name, style = Kit.type.bodyStrong.copy(color = colors.ink),
                   maxLines = 1, overflow = TextOverflow.Ellipsis)
-        BasicText(group.slug ?: pullWords("local"), Modifier.weight(1f), style = dim,
+        BasicText(group.slug ?: if (group.uninitialised) "" else pullWords("local"), Modifier.weight(1f), style = dim,
                   maxLines = 1, overflow = TextOverflow.Ellipsis)
       }
       BasicText(status, style = dim, maxLines = 1)
@@ -386,7 +386,7 @@ private fun Message(message: PullsMessage, failure: PullsView.Failed?, actions: 
     if (button != null && choices.isNotEmpty()) {
       var picking by remember(failure) { mutableStateOf(false) }
       Box {
-        KitButton("$button  ⌄", said = button, onClick = { picking = true })
+        KitButton(button, onClick = { picking = true }, chevron = true)
         if (picking) Popup(
           alignment = Alignment.TopCenter, offset = IntOffset(0, with(androidx.compose.ui.platform.LocalDensity.current) {
             Kit.size.controlH.dp.roundToPx() + S.s1.roundToPx()
