@@ -335,6 +335,47 @@ class AcpCodexBackgroundTest {
     }
   }
 
+  private fun chunk(data: String, exit: Int? = null, ended: Boolean = false) = buildJsonObject {
+    put("terminal_output_delta", buildJsonObject { put("data", data); put("terminal_id", "cmd") })
+    if (ended) put("terminal_exit", buildJsonObject { put("exit_code", exit); put("signal", null as String?); put("terminal_id", "cmd") })
+  }
+
+  /** What the adapter 2.17.0 sends a client that names no terminal capability: pieces of output, and the exit apart from them. */
+  @Test
+  fun outputInPiecesAndTheExitOfATerminalReachTheEnd() = agentTest {
+    val events = CodexEvents()
+    val id = ToolCallId("cmd")
+    events.note(SessionUpdate.ToolCall(id, "run", ToolKind.EXECUTE, ToolCallStatus.IN_PROGRESS), true)
+    events.note(SessionUpdate.ToolCallUpdate(id, _meta = chunk("in the ")), true)
+    events.note(SessionUpdate.ToolCallUpdate(id, _meta = chunk("turn\n")), true)
+    events.result(endOfPrompt)
+    events.takeStarts()
+    events.installed()
+    events.note(SessionUpdate.ToolCallUpdate(id, _meta = chunk("after it\n")), false)
+    events.note(SessionUpdate.ToolCallUpdate(id, status = ToolCallStatus.FAILED, _meta = chunk("last", exit = 3, ended = true)), false)
+    events.close()
+    val end = events.updates.toList().single { it.ends.isNotEmpty() }
+    assertEquals(3, end.exitCode)
+    assertEquals("in the turn\nafter it\nlast", end.output)
+  }
+
+  @Test
+  fun aLongOutputInPiecesKeepsItsEndAndAnUnknownExitStaysUnknown() = agentTest {
+    val events = CodexEvents()
+    val id = ToolCallId("cmd")
+    events.note(SessionUpdate.ToolCall(id, "run", ToolKind.EXECUTE, ToolCallStatus.IN_PROGRESS), true)
+    events.result(endOfPrompt)
+    events.takeStarts()
+    events.installed()
+    repeat(20_000) { events.note(SessionUpdate.ToolCallUpdate(id, _meta = chunk("line $it\n")), false) }
+    events.note(SessionUpdate.ToolCallUpdate(id, status = ToolCallStatus.COMPLETED, _meta = chunk("", ended = true)), false)
+    events.close()
+    val end = events.updates.toList().single { it.ends.isNotEmpty() }
+    assertNull(end.exitCode)
+    assertEquals("line 19999", end.output!!.lines().last())
+    assertEquals(j3.sessions.TAIL_MAX_LINES, end.output!!.lines().size)
+  }
+
   @Test
   fun rawCommandFieldsFillMissingContentWithoutExposingMetadata() = agentTest {
     val events = CodexEvents()

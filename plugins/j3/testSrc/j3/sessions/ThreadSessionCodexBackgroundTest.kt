@@ -62,8 +62,10 @@ class ThreadSessionCodexBackgroundTest {
     var afterInstall: () -> Unit = {}
     var beforeResult: suspend () -> Unit = {}
     override fun enableCodexBackground() { enabled = true }
+    var holdWake: () -> Unit = {}
     override fun codexStartsInstalled() {
       installed++
+      holdWake()
       afterInstall()
     }
     fun update(value: CodexUpdate) { check(updates.trySend(value).isSuccess) }
@@ -105,6 +107,8 @@ class ThreadSessionCodexBackgroundTest {
       }
       val store = ThreadStore()
       val id = store.create(root.toString(), agentId, null, "New thread").id
+      // These tests look at the end itself. The turn that it starts is [CodexWakeTest]'s: here it waits for Continue.
+      fake.holdWake = { store.update(id) { it.copy(autoContinueCount = j3.threads.AUTO_CONTINUE_LIMIT) } }
       val reads = AtomicInteger()
       val session = ThreadSession(id, store, agent, scope, claudeConfig = { reads.incrementAndGet(); root.resolve("none") })
       try {

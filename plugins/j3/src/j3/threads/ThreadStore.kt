@@ -145,7 +145,9 @@ open class ThreadStore(
         // Interrupted GitHub issue changes: close open cards and mark SENDING as NOT_KNOWN without bumping updatedAt.
         val recoveredIssues = j3.talk.closePendingIssueCardsOnRestart(noLiveChildren.issueChanges)
         val withIssues = if (recoveredIssues != noLiveChildren.issueChanges) noLiveChildren.copy(issueChanges = recoveredIssues) else noLiveChildren
-        val loaded = withIssues.visitAfterStart()
+        // The user stopped the turn, and j3 ended before the turn did: what waits is held for Continue, as the end of the turn would have done.
+        val held = if (interrupted && withIssues.userStopped) holdDurableAfterStop(withIssues) else withIssues
+        val loaded = held.visitAfterStart()
         if (loaded !== thread) {
           // The thread is shown as settled whatever the disk does: one folder that cannot be written must not stop the store.
           try {

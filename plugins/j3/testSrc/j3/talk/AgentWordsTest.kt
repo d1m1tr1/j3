@@ -35,7 +35,7 @@ class AgentWordsTest {
       // Without a tool its name is not said.
       for (name in named) assertFalse(name in toolInstructions(every - name, review, agent, awake = true), name)
     }
-    val none = toolInstructions(emptySet(), isReview = false, agentId = "codex", awake = false)
+    val none = toolInstructions(emptySet(), isReview = false, agentId = "antigravity", awake = false)
     assertEquals("Tools of j3, the app that this thread runs in.", none)
   }
 
@@ -51,9 +51,10 @@ class AgentWordsTest {
     fun of(agent: String) = toolInstructions(every, isReview = false, agentId = agent, awake = false)
     assertTrue("in the background" in of("claude"))
     assertTrue("in parts" in of("my-agent"))
-    // Antigravity does it by itself. Codex is not woken at the end of its command yet, so it is not told to leave one.
+    // Codex is woken as Claude is (#126), and is told the same. Antigravity does it by itself.
+    assertEquals(longCommandWords("claude"), longCommandWords("codex"))
+    assertTrue("it wakes you when it ends" in of("codex"))
     assertFalse("command" in of("antigravity"))
-    assertFalse("command" in of("codex"))
   }
 
   @Test
@@ -152,7 +153,7 @@ class AgentWordsTest {
     assertNull(commandReminder("claude", held + user(2) + call("b", 30, 31)))
     assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 15))))
     assertNull(commandReminder("claude", emptyList()))
-    assertNull(commandReminder("codex", held))
+    assertEquals(commandReminder("claude", held), commandReminder("codex", held))
     assertNull(commandReminder("antigravity", held))
   }
 
@@ -176,6 +177,10 @@ class AgentWordsTest {
     assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 22, "fetch"))))
     assertNull(commandReminder("claude", listOf(user(1), call("a", 10, null))))
     assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 22, parent = "task"))))
+    // One that went on in the background after its turn: its end is later than the turn's.
+    val behind = TranscriptItem.Background("bg", "a", toolKey = "a", command = "run", outputPath = "", startedAt = 10 * minute)
+    assertNull(commandReminder("codex", listOf(user(1), call("a", 10, 22), behind)))
+    assertTrue(commandReminder("codex", listOf(user(1), call("a", 10, 22), behind.copy(toolKey = "b"))) != null)
     // The time holds the user's answer.
     val asked = TranscriptItem.Permission("p", "a", "run", emptyList(), resolved = true)
     assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 22), asked)))

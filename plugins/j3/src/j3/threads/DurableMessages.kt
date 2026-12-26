@@ -17,7 +17,7 @@ enum class DurableKind {
   /** User pressed a button (sent answers, card main button, Continue). Always starts a turn. */
   USER_PRESSED,
 
-  /** End of a wait or second opinion. The turn that it starts counts toward [AUTO_CONTINUE_LIMIT]. */
+  /** End of a wait, a second opinion or a background command. The turn that it starts counts toward [AUTO_CONTINUE_LIMIT]. */
   AUTO_CONTINUATION,
 
   /** Cancel, Dismiss, or Stop waiting. Never starts a turn; goes with the next message. */
@@ -60,7 +60,7 @@ fun formatDurableText(message: DurableMessage): String {
   val repeated = if (message.deliveredCount > 0 || message.tries > 0) " (delivered again; ignore if already handled)" else ""
   val origin = when (message.kind) {
     DurableKind.USER_PRESSED -> "j3 message from user action"
-    DurableKind.AUTO_CONTINUATION -> "j3 message about a finished wait or review"
+    DurableKind.AUTO_CONTINUATION -> "j3 message about a finished wait, review or command"
     DurableKind.PASSIVE_NOTE -> "j3 note"
   }
   return "[j3: $origin · id ${message.id}$repeated]\n${message.text}"
@@ -128,8 +128,8 @@ fun scheduleDurableMessage(thread: J3Thread, message: DurableMessage): DurableEn
   }
 }
 
-/** The last turn ended with a Stop of the user's, and nothing began since. */
-private fun J3Thread.stoppedByUser(): Boolean = outcome == TurnOutcome.STOPPED && state != ThreadState.WORKING && state != ThreadState.WAITING
+/** The last turn ended with a Stop of the user's, and nothing began since. Also one that failed with the Stop on its way: j3 ended before it. */
+private fun J3Thread.stoppedByUser(): Boolean = (outcome == TurnOutcome.STOPPED || (outcome == TurnOutcome.FAILED && userStopped)) && state != ThreadState.WORKING && state != ThreadState.WAITING
 
 /**
  * Notes that the message [id] is about to be written: what it tells is saved in the conversation next. When j3 ends in between,
@@ -203,6 +203,27 @@ fun markDurableHandedOver(thread: J3Thread, ids: Set<String>): J3Thread {
     continueWaiting = (thread.continueWaiting && stillHeld) || (thread.autoContinueCount >= AUTO_CONTINUE_LIMIT && hasWaitingAuto),
     stopHeld = thread.stopHeld && stillHeld,
   )
+}
+
+/** What begins the id of a message that tells the end of a background command. */
+internal const val COMMAND_END_ID: String = "end-"
+
+/** The end that [message] tells is known better now: a message with its id that still waits, and is not on its way, says the new words. */
+fun retellWaiting(thread: J3Thread, message: DurableMessage): J3Thread {
+  fun old(it: DurableMessage) = it.id == message.id && it.state == DurableState.WAITING && it.tries == 0 && it.text != message.text
+  return if (thread.durableMessages.none(::old)) thread
+         else thread.copy(durableMessages = thread.durableMessages.map { if (old(it)) it.copy(text = message.text) else it })
+}
+
+/**
+ * Lets the text of the ends of commands go that the agent has: it can be long, and the conversation has it by then. The id stays, so that
+ * none is told twice. Of all, or of those in [ids]. Not of one that never starts a turn: the conversation does not show it.
+ */
+fun letCommandTextGo(thread: J3Thread, ids: Set<String>? = null): J3Thread {
+  fun told(it: DurableMessage) = it.state == DurableState.HANDED_OVER && it.kind == DurableKind.AUTO_CONTINUATION && it.text.isNotEmpty() &&
+                                 it.id.startsWith(COMMAND_END_ID) && (ids == null || it.id in ids)
+  return if (thread.durableMessages.none(::told)) thread
+         else thread.copy(durableMessages = thread.durableMessages.map { if (told(it)) it.copy(text = "") else it })
 }
 
 /** Reset the count of turns without the user after a user action (message, steering, answers, card main button, Continue). */

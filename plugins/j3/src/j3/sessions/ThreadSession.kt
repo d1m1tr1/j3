@@ -2460,7 +2460,7 @@ class ThreadSession(
     // Not written under the lock: a press waits for it.
     val now = synchronized(takenOut) { takenOut.toSet() }
     if (now.isEmpty()) return
-    if (store.get(threadId) != null) store.note(threadId) { j3.threads.markDurableHandedOver(it, now) }
+    if (store.get(threadId) != null) store.note(threadId) { j3.threads.letCommandTextGo(j3.threads.markDurableHandedOver(it, now), now) }
     drainingDurable.removeAll(now)
     synchronized(takenOut) { takenOut.removeAll(now) }
   }
@@ -2636,6 +2636,7 @@ class ThreadSession(
       if (outcome == SteerOutcome.UNKNOWN) store.append(threadId, TranscriptItem.Notice("$key-n", chatWord("steer.unknown.thread"), isError = true))
       steered = true
     }
+    if (message.durable) store.note(threadId) { j3.threads.letCommandTextGo(it, message.durableIds) }
     store.flush(threadId)
   }
 
@@ -4410,7 +4411,7 @@ class ThreadSession(
 
   /** What j3 stored for the agent and an earlier run of j3 did not deliver goes out now: each once, in the order in which it was stored. */
   internal fun deliverStored() {
-    store.note(threadId) { j3.threads.dropDurableOfSettled(it) }
+    store.note(threadId) { j3.threads.letCommandTextGo(j3.threads.dropDurableOfSettled(it)) }
     j3.talk.recoverPendingQuestionReplies(store, threadId)
     drainDurableMessages()
   }
@@ -4595,6 +4596,9 @@ class ThreadSession(
       store.flush(threadId)
     }
     else if (!run.noTurn && !run.settled && !run.notStarted) finishTurn(turn, endedNormally && !stopRequested, run.broken, run.taken?.limits?.values.orEmpty().filter { it.status == REJECTED }, run.snapshots, handed = run.handed, reason = run.taken?.reason, byUser = origin == MessageOrigin.USER, beforeCheckpoint = run.beforeCheckpoint, turnStartMs = run.turnStartMs)
+    // Only now: until the turn is over its message could still go back, and it needs its text then.
+    val told = run.parts.flatMapTo(HashSet()) { it.message.durableIds }
+    if (told.isNotEmpty() && store.get(threadId) != null) store.note(threadId) { j3.threads.letCommandTextGo(it, told) }
     // A turn that ended by itself answered what other threads asked with it: each is offered that answer, once.
     if (!run.noTurn && !run.settled && !run.notStarted && endedNormally && !stopRequested) offerAnswers(turn)
   }
@@ -8668,7 +8672,10 @@ class ThreadSession(
       val secrets = talkTools?.secrets?.invoke().orEmpty()
       for (start in starts) {
         if (start.task.kind == BackgroundKind.COMMAND && (stopRequested || reason != "end_turn")) continue
-        val item = start.codexItem(reducer.keyOf(start.callId), sessionId, System.currentTimeMillis(), secrets)
+        val toolKey = reducer.keyOf(start.callId)
+        // A command ran since its call, and not since the turn that left it behind.
+        val began = if (start.task.kind == BackgroundKind.COMMAND) (store.transcript(threadId).firstOrNull { it.key == toolKey } as? TranscriptItem.ToolCall)?.startedAt else null
+        val item = start.codexItem(toolKey, sessionId, began ?: System.currentTimeMillis(), secrets)
         if (item.taskId in followedTasks) continue
         startedHere += startedKey(item.key)
         followedTasks = followedTasks + item.taskId
@@ -8731,6 +8738,7 @@ class ThreadSession(
           }
         }
         codexTails.update(tracked.key, tail)
+        if (id !in followedTasks && (update.exitCode != null || tail != null)) retellCommandEnd(tracked.key)
         if (tail is TailRead.Text && id !in followedTasks) {
           val call = store.transcript(threadId).firstOrNull { it.key == tracked.toolKey } as? TranscriptItem.ToolCall
           if (call != null) {
@@ -8754,13 +8762,14 @@ class ThreadSession(
         codexCommands[id]?.exit
       } else null
       val answer = if (end.kind == BackgroundKind.SUBAGENT) j3.threads.codexAnswer(end.answer, secrets) else null
-      endCodex(owner, id, end.state, exit, answer)
+      // Gone, from the connection itself: what it took for a command was none, or its id has a new call. Nothing to tell.
+      endCodex(owner, id, end.state, exit, answer, told = end.state != BackgroundState.GONE)
     }
   }
 
-  private fun endCodex(owner: AgentConnection, id: String, state: BackgroundState, exit: Int? = null, answer: String? = null) {
+  private fun endCodex(owner: AgentConnection, id: String, state: BackgroundState, exit: Int? = null, answer: String? = null, told: Boolean = true) {
     try {
-      backgroundEnded(id, state, exit, System.currentTimeMillis(), owner = owner, answer = answer, by = EndedBy.CODEX, from = owner)
+      backgroundEnded(id, state, exit, System.currentTimeMillis(), owner = owner, answer = answer, by = EndedBy.CODEX, from = owner, told = told)
     }
     catch (e: java.io.IOException) {
       LOG.warn("j3: a background task end was not written (${e.javaClass.simpleName})")
@@ -8790,6 +8799,18 @@ class ThreadSession(
     finally {
       // The live work follows what the transcript holds now, also after a write that failed half way.
       if (inModel && (store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.Background)?.exit == exit) live(signal)
+    }
+  }
+
+  /** An exit code or output that came after the end of the command [key]: its message says it, when the agent does not have it yet. */
+  private fun retellCommandEnd(key: String) {
+    val item = store.transcript(threadId).firstOrNull { it.key == key } as? TranscriptItem.Background ?: return
+    val message = j3.talk.commandEndMessage(item, j3.threads.backgroundState(item.state), item.exit, item.endedAt, codexTails.available.value[key]?.text) ?: return
+    try {
+      store.note(threadId) { j3.threads.retellWaiting(it, message) }
+    }
+    catch (e: java.io.IOException) {
+      LOG.warn("j3: the message of a command's end was not written anew (${e.javaClass.simpleName})")
     }
   }
 
@@ -9054,16 +9075,19 @@ class ThreadSession(
    * [sweptKey] is for the sweep: the key of the item that the sweep chose. Only that item gets the end, and only
    * when no session started it in this run of the app. The tasks that this session follows stay as they are: a live
    * task can have the same task id as the item.
+   *
+   * With [told] false the agent is not told of the end, also where nothing else wakes it ([tellCommandEnd]).
    */
   internal fun backgroundEnded(taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String? = null,
                                owner: AgentConnection? = null, answer: String? = null, by: EndedBy = EndedBy.RECORD, from: AgentConnection? = null,
-                               check: LiveSignal.ProcessGone? = null) {
+                               check: LiveSignal.ProcessGone? = null, told: Boolean = true) {
     // How the count of the thread is told after this end. Null when the end changes no count.
     var agents: j3.threads.BackgroundState? = null
     var call: String? = null
+    var wakes = false
     try {
       // After a step of Stop has recorded its signals: a record end that its SIGTERM caused reads Stopped.
-      synchronized(stopSteps) { backgroundEndedOf(taskId, state, exit, at, sweptKey, owner, answer, by, from, check, { call = it }) { agents = it } }
+      synchronized(stopSteps) { backgroundEndedOf(taskId, state, exit, at, sweptKey, owner, answer, by, from, check, { call = it }, told, { wakes = true }) { agents = it } }
     }
     finally {
       // After the task is not followed any more, and not under [transcriptOrder]. Also after a write that failed:
@@ -9076,9 +9100,30 @@ class ThreadSession(
         }
       }
       finally {
-        if (agents != null) agentsChanged()
+        try {
+          if (agents != null) agentsChanged()
+        }
+        finally {
+          // Under no lock: it goes into the running turn, or starts one.
+          if (wakes) drainDurableMessages()
+        }
       }
     }
+  }
+
+  /**
+   * Stores what the agent is told of the end of its background command [item]: Codex, whose program does not wake it. True when it may
+   * start a turn.
+   */
+  private fun tellCommandEnd(item: TranscriptItem.Background, state: BackgroundState, exit: Int?, at: Long?): Boolean {
+    if (!item.codex || item.kind != BackgroundKind.COMMAND.word) return false
+    val message = j3.talk.commandEndMessage(item, state, exit, at, codexTails.available.value[item.key]?.text) ?: return false
+    if (store.get(threadId) == null) return false
+    // A rewind hid it while it ran: the agent does not know the command any more.
+    if (visibleItems(store.transcript(threadId)).none { it.key == item.key }) return false
+    var goes = false
+    store.note(threadId) { now -> j3.threads.scheduleDurableMessage(now, message).also { goes = it.shouldDeliverNow }.thread }
+    return goes
   }
 
   /**
@@ -9220,7 +9265,7 @@ class ThreadSession(
    */
   private fun backgroundEndedOf(
     taskId: String, state: j3.threads.BackgroundState, exit: Int?, at: Long?, sweptKey: String?, owner: AgentConnection?, answer: String?,
-    by: EndedBy, from: AgentConnection?, check: LiveSignal.ProcessGone?, ofCall: (String) -> Unit,
+    by: EndedBy, from: AgentConnection?, check: LiveSignal.ProcessGone?, ofCall: (String) -> Unit, told: Boolean, wakes: () -> Unit,
     counted: (j3.threads.BackgroundState) -> Unit,
   ) {
     synchronized(transcriptOrder) {
@@ -9292,6 +9337,10 @@ class ThreadSession(
         }
       }
       try {
+        // Stored before the command reads as ended: when j3 ends in between, the next start finds the end told, or tells it.
+        // Not one that j3 asked to stop, unless it says that it finished: Codex calls a stopped command failed, and gives its exit code later or never.
+        val stopped = entry?.stop != null && endState == BackgroundState.FAILED
+        if (told && !stopped && tellCommandEnd(item, endState, endExit, at)) wakes()
         // The notice first, and on the disk before the item has its end: an ended item never stands with no notice,
         // in memory or in the file. A notice with a running item is put right by the next end of that item.
         if (!store.appendFlushed(threadId, notice)) throw java.io.IOException("the notice of an end was not written")
