@@ -95,11 +95,24 @@ internal class BrowserPermission(private val scope: CoroutineScope) {
     }
   }
 
+  /** The question for the restart is on its way or open. On the UI thread. */
+  private var restartAsked = false
+
+  /** On the UI thread. */
   fun restart(project: Project?) {
+    if (restartAsked) return
+    restartAsked = true
     val live = project?.takeIf { !it.isDisposed }
     scope.launch(Dispatchers.EDT + ModalityState.current().asContextElement()) {
-      val working = withContext(Dispatchers.IO) { j3.update.workingThreads() }
-      if (RestartForBrowserDialog(live?.takeIf { !it.isDisposed }, working).showAndGet()) ApplicationManagerEx.getApplicationEx().restart(true)
+      try {
+        val working = withContext(Dispatchers.IO) { j3.update.workingThreads() }
+        if (!RestartForBrowserDialog(live?.takeIf { !it.isDisposed }, working).showAndGet()) return@launch
+        // What was changed in open settings is stored first; when it cannot be, the settings say why and j3 goes on.
+        if (j3.settings.J3SettingsDialog.storeOpen()) ApplicationManagerEx.getApplicationEx().restart(true)
+      }
+      finally {
+        restartAsked = false
+      }
     }
   }
 

@@ -16,7 +16,7 @@ class LinuxRuleTest {
   @Test
   fun `the rule names the program of this j3 and nothing else`() {
     val rule = linuxRule("/home/x/my apps/j3/bin/j3")!!
-    assertTrue("profile j3 \"/home/x/my apps/j3/bin/j3\" flags=(unconfined) {\n  userns,\n}" in rule, rule)
+    assertTrue("profile j3-browser \"/home/x/my apps/j3/bin/j3\" flags=(unconfined) {\n  userns,\n}" in rule, rule)
     assertTrue(rule.startsWith(RULE_MARK), rule)
   }
 
@@ -32,6 +32,12 @@ class LinuxRuleTest {
     Files.setPosixFilePermissions(program, PosixFilePermissions.fromString("rwxr-xr-x"))
     val command = ruleCommand(rule, root.resolve("rules").toString(), program.toString())
     return ProcessBuilder(command).redirectErrorStream(true).start().run { inputStream.readAllBytes(); waitFor() }
+  }
+
+  @Test
+  fun `the question of Linux begins with what it is for`() {
+    val shown = ruleCommand("rule", "/etc/apparmor.d", "/usr/sbin/apparmor_parser").joinToString(" ")
+    assertTrue(shown.startsWith("/bin/sh -c # Allows the browser of j3 (/etc/apparmor.d/j3)\n"), shown)
   }
 
   private fun files(root: Path) = Files.list(root.resolve("rules")).use { all -> all.map { it.fileName.toString() }.sorted().toList() }
@@ -66,6 +72,11 @@ class LinuxRuleTest {
     assertTrue(run(root, "touch '$root/loaded'") != 0)
     assertEquals("profile j3 /usr/bin/other {}\n", Files.readString(other))
     assertTrue(Files.notExists(root.resolve("loaded")))
+    Files.delete(other)
+    // Something that is no file is not read: a pipe would hold the question open for ever.
+    Files.createDirectory(other)
+    assertTrue(run(root, "touch '$root/loaded'") != 0)
+    assertTrue(Files.isDirectory(other) && Files.notExists(root.resolve("loaded")))
     Files.delete(other)
     Files.createSymbolicLink(other, root.resolve("elsewhere"))
     assertTrue(run(root, "exit 0") != 0)

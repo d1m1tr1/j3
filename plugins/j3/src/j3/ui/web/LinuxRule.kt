@@ -20,17 +20,19 @@ internal fun linuxRule(path: String): String? {
     |abi <abi/4.0>,
     |include <tunables/global>
     |
-    |profile j3 "$path" flags=(unconfined) {
+    |profile j3-browser "$path" flags=(unconfined) {
     |  userns,
     |}
     |""".trimMargin()
 }
 
-/** Loads the rule and keeps it for the next start of the computer. What Linux does not take is not kept, and a file of another stays. */
+/** Linux shows the first words of it in its question. Loads the rule and keeps it for the next start of the computer. What Linux does not take is not kept, and a file of another stays. */
 private val SCRIPT = """
+  # Allows the browser of j3 (/etc/apparmor.d/j3)
   set -eu
   to="$2/j3"
   if [ -L "${'$'}to" ]; then exit 3; fi
+  if [ -e "${'$'}to" ] && [ ! -f "${'$'}to" ]; then exit 3; fi
   if [ -e "${'$'}to" ] && ! grep -qxF "$4" "${'$'}to"; then exit 3; fi
   new=${'$'}(mktemp "$2/.j3.XXXXXX")
   trap 'rm -f "${'$'}new"' EXIT
@@ -53,7 +55,7 @@ internal suspend fun allowBrowserPages(): RuleResult {
   return runInterruptible(Dispatchers.IO) {
     try {
       val command = ruleCommand(rule, RULE_FILE.substringBeforeLast('/'), "/usr/sbin/apparmor_parser")
-      val process = ProcessBuilder(listOf("pkexec") + command).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+      val process = ProcessBuilder(listOf("pkexec", "--disable-internal-agent") + command).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
       process.outputStream.close()
       when (process.waitFor()) {
         0 -> RuleResult.ADDED

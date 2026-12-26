@@ -116,6 +116,15 @@ internal class J3SettingsDialog(private val project: Project?, private val first
       }
     }
     watch.start()
+    open = this
+  }
+
+  companion object {
+    /** The settings window that is open; the user can open one at a time. On the UI thread. */
+    private var open: J3SettingsDialog? = null
+
+    /** Stores what the user changed in the open settings and did not apply. False when it could not be stored: the settings say why. */
+    fun storeOpen(): Boolean = open?.applyAll() ?: true
   }
 
   /** The sections that are there, in the list's order: a platform page that is not there is left out. */
@@ -296,6 +305,7 @@ internal class J3SettingsDialog(private val project: Project?, private val first
   }
 
   override fun dispose() {
+    if (open === this) open = null
     watch.stop()
     for (page in opened.keys) pages[page]?.disposeUIResources()
     super.dispose()
