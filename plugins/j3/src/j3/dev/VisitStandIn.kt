@@ -175,7 +175,8 @@ function enter() {
   if (menus.length) { const m = menus.shift(); if (m.at !== m.good) end(1); return }
   const text = box; box = ''
   if (!text) return
-  if (text === '/exit') end(0)
+  // The real adapter can give this word as a message: one way of the rehearsal does.
+  if (text === '/exit') { if (way === 'leaves') keep(true, text); end(0) }
   keep(true, text); busy = true; hooks = 0
   if (way !== 'silent') setTimeout(() => { hooks = process.stdout.rows || 24; draw() }, 600)
   fs.appendFileSync(file('got-terminal'), 'one\n')

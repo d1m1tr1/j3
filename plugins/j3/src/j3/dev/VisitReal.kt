@@ -241,7 +241,7 @@ private class VisitRun(
 
     step("6 (the last message)")
     val last = lastMessage(conversation)
-    return "$runs words=[${screenForLog(last)}] sameSession=true files=${line.files} readBack=${line.messages.size} stay=${(line.endedAt - line.startedAt) / 1000}s"
+    return "$runs words=[${screenForLog(last)}] sameSession=true files=${line.files} readBack=${line.messages.size} leaveReadBack=${visitSaid(line.messages, leave).second} stay=${(line.endedAt - line.startedAt) / 1000}s"
   }
 
   private suspend fun rest(): String {
@@ -267,7 +267,8 @@ private class VisitRun(
     intoTerminal()
     leaveTerminal()
     val second = backAgain(2)
-    if (second.messages.isNotEmpty()) stop("read back: ${readBack(second)}")
+    val (there, leaveRead) = visitSaid(second.messages, leave)
+    if (there.isNotEmpty()) stop("read back: ${readBack(second)}")
     if (second.endedAt == null || second.files != 0) stop("the line says ended=${second.endedAt} files=${second.files}")
     if (thread?.sessionId != conversation) stop("it is another conversation")
     waitFor("the box is open", 10_000) { boxLocked() == false }
@@ -279,7 +280,7 @@ private class VisitRun(
     if (withContext(Dispatchers.IO) { marksIn(mark) } != listOf(visitMark(who, 1), visitMark(who, 2))) stop("the home says something else by now")
     val last = lastMessage(conversation)
     return "model=${thread?.modelId} effort=${thread?.effortId} back=$by words=[${screenForLog(last)}] sameSession=true readBack=${first.messages.size} " +
-           "firstEnd=${if (first.endedAt == null) "unknown" else "known"} secondLine=[${j3.ui.chat.visitLine(second)}] stays=${store.transcript(id).count { it is TranscriptItem.Visit }}"
+           "firstEnd=${if (first.endedAt == null) "unknown" else "known"} secondLine=[${j3.ui.chat.visitLine(second)}] leaveReadBack=$leaveRead stays=${store.transcript(id).count { it is TranscriptItem.Visit }}"
   }
 
   /** The user's messages of the thread, without those in the terminal. */
@@ -311,9 +312,10 @@ private class VisitRun(
     FileEditorManager.getInstance(project).getEditors(project.service<ThreadFiles>().file(id)).filterIsInstance<ThreadEditor>().firstOrNull()?.stateForDev?.let { it.visit?.locked == true }
   }
 
+  private val leave = if (agentId == "codex") "/quit" else "/exit"
+
   /** Ends the program with its own word. */
   private suspend fun leaveTerminal() {
-    val leave = if (agentId == "codex") "/quit" else "/exit"
     type(leave)
     write("\r")
     // A list of commands can take the first Enter for the word alone.
@@ -335,7 +337,7 @@ private class VisitRun(
   /** The line has the message of the terminal and its answer, and no file. */
   private fun saidThere(line: TranscriptItem.Visit) {
     if (line.files != 0) stop("the line says files=${line.files}")
-    val read = line.messages
+    val read = visitSaid(line.messages, leave).first
     if (read.size != 2 || !read[0].user || read[0].text.trim() != SECOND || read[1].user || !isOk(read[1].text)) stop("read back: ${readBack(line)}")
   }
 

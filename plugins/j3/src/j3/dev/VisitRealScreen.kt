@@ -1,6 +1,7 @@
 package j3.dev
 
 import j3.agents.ModelChoice
+import j3.threads.VisitMessage
 
 /** What the screen of an agent's own program waits for, as `visit-real` reads it. */
 internal sealed interface VisitScreen {
@@ -161,3 +162,10 @@ internal fun visitFinishProblem(words: List<String>, real: List<String>?, rehear
     else -> null
   }
 }
+
+/**
+ * The [messages] of a stay without the word [leave] that ended the program, and whether that one was read back, too:
+ * the adapter of Claude Code gives a command that it does not know as its own as a message of the user.
+ */
+internal fun visitSaid(messages: List<VisitMessage>, leave: String): Pair<List<VisitMessage>, Boolean> =
+  if (messages.lastOrNull()?.let { it.user && it.text.trim() == leave } == true) messages.dropLast(1) to true else messages to false

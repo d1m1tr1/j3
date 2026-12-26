@@ -1,6 +1,7 @@
 package j3.dev
 
 import j3.agents.ModelChoice
+import j3.threads.VisitMessage
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -215,5 +216,16 @@ class VisitRealTest {
     for (way in listOf("stops", "leaves")) assertNull(visitRealProblem(listOf("stand-in", way), realMade = false, standInLeft = false), way)
     assertTrue("visit-real-finish" in DEV_HOME_ONLY)
     assertTrue(devLimitMs("visit-real-finish claude") >= 900_000)
+  }
+
+  @Test
+  fun `the word that ended the program is no message of the stay, and is named`() {
+    fun said(vararg messages: Pair<Boolean, String>) = visitSaid(messages.map { VisitMessage(it.first, it.second) }, "/exit")
+    assertEquals(emptyList<VisitMessage>() to false, said())
+    assertEquals(emptyList<VisitMessage>() to true, said(true to "/exit"))
+    assertEquals(listOf(VisitMessage(true, message), VisitMessage(false, "ok")) to true, said(true to message, false to "ok", true to " /exit\n"))
+    // Only the last one, and only of the user.
+    assertEquals(2 to false, said(true to "/exit", false to "ok").let { it.first.size to it.second })
+    assertEquals(1 to false, said(false to "/exit").let { it.first.size to it.second })
   }
 }
