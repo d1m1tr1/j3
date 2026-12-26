@@ -106,12 +106,12 @@ class ThreadSessionHeldTurnTest {
   private val events = CopyOnWriteArrayList<String>()
 
   /** A session whose turn `first` runs and has read [opening]. */
-  private suspend fun held(background: CoroutineScope, opening: List<AgentEvent> = OPEN_SUBAGENT, canSteer: Boolean = true): Fixture {
+  private suspend fun held(background: CoroutineScope, opening: List<AgentEvent> = OPEN_SUBAGENT, canSteer: Boolean = true, talk: j3.talk.TalkLink = j3.talk.TalkLink.NONE): Fixture {
     val store = ThreadStore()
     val id = store.create("/tmp", "held", null, "New thread").id
     val made = CopyOnWriteArrayList<HeldAgent>()
     val definition = AgentDefinition("held", "Held") { HeldAgent(canSteer, opening + AgentEvent.MessageChunk("I wait")).also { made += it } }
-    val session = ThreadSession(id, store, definition, background, claudeConfig = { Path.of("/nonexistent-j3-test-config") })
+    val session = ThreadSession(id, store, definition, background, talk = talk, claudeConfig = { Path.of("/nonexistent-j3-test-config") })
     val f = Fixture(store, id, session, made)
     session.submit("first")
     f.await("the turn runs") { store.transcript(id).any { it is TranscriptItem.AgentMessage } }
@@ -833,6 +833,150 @@ class ThreadSessionHeldTurnTest {
         f.awaitIdle()
         assertEquals(1, f.agent.cancels.get())
       }
+    }
+  }
+
+  @Test
+  fun `a Stop that the user confirmed holds the messages of other threads, and one for a turn that is over does not`() = withTempHome {
+    agentTest { background ->
+      fun Fixture.fromOther() = session.receiveFromThread(j3.talk.ThreadFacts("a", "Thread a", "Fake", "", ThreadState.IDLE, null, false), "words of a", onDropped = {})!!.id!!
+      val f = held(background)
+      f.session.stopAsUser { true }
+      f.awaitIdle()
+      val id = f.fromOther()
+      delay(200)
+      assertEquals(1, f.agent.prompts.size)
+      assertEquals(j3.talk.Standing.Held(true), f.session.standing(id))
+
+      val g = held(background)
+      g.session.stopAsUser {
+        g.agent.end()
+        g.awaitIdle()
+        true
+      }
+      assertEquals(false, g.store.get(g.id)?.userStopped)
+      g.fromOther()
+      g.await("it goes") { g.agent.prompts.size == 2 }
+    }
+  }
+
+  private fun Fixture.received(text: String) =
+    session.receiveFromThread(j3.talk.ThreadFacts("a", "Thread a", "Fake", "", ThreadState.IDLE, null, false), text, onDropped = {})!!.id!!
+
+  @Test
+  fun `the answer to a steer from before the Stop does not end the Stop, and a word after it does`() = withTempHome {
+    agentTest { background ->
+      for (outcome in listOf(SteerOutcome.INJECTED, SteerOutcome.UNKNOWN)) {
+        val f = held(background)
+        val answer = kotlinx.coroutines.CompletableDeferred<Unit>()
+        f.agent.onSteer = { answer.await(); outcome }
+        val steer = f.session.steer(Message("older"))
+        f.await("the agent has it") { f.agent.steered.isNotEmpty() }
+        f.session.stopAsUser { true }
+        answer.complete(Unit)
+        steer.join()
+        f.awaitIdle()
+        assertEquals(true, f.store.get(f.id)?.userStopped, "$outcome")
+        val id = f.received("words of a")
+        delay(200)
+        assertEquals(1, f.agent.prompts.size, "$outcome")
+        assertEquals(j3.talk.Standing.Held(true), f.session.standing(id))
+        f.session.submit("younger")
+        f.await("both go") { f.agent.prompts.any { "words of a" in it } }
+        assertEquals(false, f.store.get(f.id)?.userStopped)
+        f.awaitIdle()
+      }
+    }
+  }
+
+  @Test
+  fun `a Stop that is taken back, as its turn ended, holds nothing - not in the queue, not on disk`() = withTempHome {
+    agentTest { background ->
+      var atStop: () -> Unit = {}
+      val f = held(background, canSteer = false, talk = object : j3.talk.TalkLink { override fun stopped(threadId: String) = atStop() })
+      f.received("words of a")
+      fun onDisk() = j3.threads.ThreadWaitingMessages.read(f.store, f.id).map { it.held }
+      // Between the note and the mark of the Stop the turn ends by itself, and the message is kept as held.
+      atStop = {
+        f.agent.end()
+        val until = System.nanoTime() + 10_000_000_000
+        while ((f.session.busy || onDisk() != listOf(true)) && System.nanoTime() < until) Thread.sleep(5)
+        assertEquals(listOf(true), onDisk())
+      }
+      f.session.stopAsUser { true }
+      f.await("it goes") { f.agent.prompts.any { "words of a" in it } }
+      f.awaitIdle()
+      assertEquals(false, f.store.get(f.id)?.userStopped)
+      f.await("nothing is kept") { onDisk().isEmpty() }
+    }
+  }
+
+  /** The disk takes no change of the thread's record while [body] runs, or until what it gets is called. */
+  private suspend fun Fixture.diskRefuses(body: suspend (Fixture.() -> Unit) -> Unit) {
+    val folder = store.notesFile(id).parent
+    val rights = java.nio.file.Files.getPosixFilePermissions(folder)
+    fun takesAgain() { java.nio.file.Files.setPosixFilePermissions(folder, rights) }
+    java.nio.file.Files.setPosixFilePermissions(folder, java.nio.file.attribute.PosixFilePermissions.fromString("r-x------"))
+    try { body { takesAgain() } } finally { takesAgain() }
+  }
+
+  @Test
+  fun `a Stop that the disk does not note stops the turn all the same, and a word of the user after it lets all go`() = withTempHome {
+    agentTest { background ->
+      var atStop: () -> Unit = {}
+      val f = held(background, canSteer = false, talk = object : j3.talk.TalkLink { override fun stopped(threadId: String) = atStop() })
+      f.diskRefuses { takesAgain ->
+        atStop = { f.takesAgain() }
+        f.session.stopAsUser { true }
+      }
+      f.awaitIdle()
+      assertEquals(1, f.agent.cancels.get())
+      assertEquals(true, f.store.get(f.id)?.userStopped)
+      f.received("words of a")
+      delay(200)
+      assertEquals(1, f.agent.prompts.size)
+      f.session.submit("younger")
+      f.await("both go") { f.agent.prompts.any { "words of a" in it } }
+      assertEquals(false, f.store.get(f.id)?.userStopped)
+      f.awaitIdle()
+    }
+  }
+
+  @Test
+  fun `a Stop is taken back also when the disk does not note that`() = withTempHome {
+    agentTest { background ->
+      var atStop: () -> Unit = {}
+      val f = held(background, canSteer = false, talk = object : j3.talk.TalkLink { override fun stopped(threadId: String) = atStop() })
+      val folder = f.store.notesFile(f.id).parent
+      val rights = java.nio.file.Files.getPosixFilePermissions(folder)
+      atStop = {
+        f.agent.end()
+        val until = System.nanoTime() + 10_000_000_000
+        while (f.session.busy && System.nanoTime() < until) Thread.sleep(5)
+        java.nio.file.Files.setPosixFilePermissions(folder, java.nio.file.attribute.PosixFilePermissions.fromString("r-x------"))
+      }
+      try { f.session.stopAsUser { true } }
+      finally { java.nio.file.Files.setPosixFilePermissions(folder, rights) }
+      assertEquals(0, f.agent.cancels.get())
+      assertEquals(false, f.store.get(f.id)?.userStopped)
+      f.received("words of a")
+      f.await("it goes") { f.agent.prompts.any { "words of a" in it } }
+      f.awaitIdle()
+    }
+  }
+
+  @Test
+  fun `a word of the user counts also when the disk does not note it`() = withTempHome {
+    agentTest { background ->
+      val f = held(background)
+      f.store.note(f.id) { it.copy(autoContinueCount = 1) }
+      f.diskRefuses {
+        f.session.steer(Message("mine")).join()
+        assertEquals(listOf("mine"), f.agent.steered.toList())
+        f.await("it counts") { f.store.get(f.id)?.autoContinueCount == 0 }
+      }
+      f.agent.end()
+      f.awaitIdle()
     }
   }
 

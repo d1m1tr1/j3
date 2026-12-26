@@ -370,6 +370,11 @@ class ProcessAgentConnection(
     get() = delegate!!.secondPromptMs
     set(value) { delegate!!.secondPromptMs = value }
 
+  /** For tests: [AcpAgentConnection.answerRead]. */
+  internal var answerRead: (() -> Unit)?
+    get() = delegate!!.answerRead
+    set(value) { delegate!!.answerRead = value }
+
   override val asksSuggestions: Boolean get() = delegate?.asksSuggestions == true
 
   /** Of the started agent. Empty for a connection that was not started when this is collected. */

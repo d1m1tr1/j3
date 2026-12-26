@@ -157,6 +157,36 @@ class MessageAfterStopTest {
     assertEquals(emptyList<String>(), session.queued.value.map { it.text })
   }
 
+  private fun Fixture.held(): Map<String, Boolean> = j3.threads.ThreadWaitingMessages.read(store, id).associate { it.text to it.held }
+
+  @Test
+  fun `the starter's message after its own Stop is not kept as held, and goes after a restart`() = run(ends = false) {
+    running()
+    assertTrue(session.stopRunningTurn())
+    from("starter", "go on like this")
+    until("it is kept") { held().isNotEmpty() }
+    assertEquals(mapOf("go on like this" to false), held())
+    session.close()
+    until("the worker ended") { !session.busy }
+    store.flushAll()
+    agentTest { background ->
+      val agent = Agent()
+      val again = ThreadStore()
+      val after = Fixture(agent, again, id, ThreadSession(id, again, AgentDefinition("fake", "Fake") { agent }, background))
+      after.session.takeUpWaiting({}) { null }
+      after.until("it goes") { agent.prompts.any { "go on like this" in it } }
+    }
+  }
+
+  @Test
+  fun `a Stop of the user keeps the starter's message as held`() = run(ends = false) {
+    running()
+    assertTrue(session.stopRunningTurn())
+    from("starter", "go on like this")
+    session.stop()
+    until("it is kept as held") { held() == mapOf("go on like this" to true) }
+  }
+
   @Test
   fun `a Stop of the user after that of the starter counts as the user's`() = run(ends = false) {
     running()

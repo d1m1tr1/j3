@@ -255,6 +255,8 @@ jvm_library(
         "//platform/jewel/markdown/core:core_test_lib",
         "//platform/jewel/foundation",
         "//platform/jewel/foundation:foundation_test_lib",
+        "//platform/jewel/int-ui/int-ui-standalone:jewel-intUi-standalone",
+        "//platform/jewel/int-ui/int-ui-standalone:jewel-intUi-standalone_test_lib",
         "//platform/core-nio-fs",
         "//platform/core-nio-fs:core-nio-fs_test_lib",
         "//plugins/textmate/core",

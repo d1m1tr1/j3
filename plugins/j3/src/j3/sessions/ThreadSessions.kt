@@ -240,7 +240,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
       if (store.list().any { it.asked != null }) opinions.resume()
     }
-    // The user's messages that waited when j3 was closed or was cut off go back into the message box.
+    // The user's messages that waited when j3 was closed or was cut off go back into the message box. No session writes over them before.
+    HeldSteers.shared.expect(store.list().map { it.id })
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
       val drafts = j3.ui.chat.Drafts()
       for (thread in store.list()) {

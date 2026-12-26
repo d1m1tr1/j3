@@ -88,7 +88,7 @@ fun Modifier.partFrame(look: PartLook, shape: androidx.compose.ui.graphics.Shape
 fun KitButton(
   label: String, onClick: () -> Unit, modifier: Modifier = Modifier, kind: ButtonKind = ButtonKind.Default, run: Boolean = false,
   enabled: Boolean = true, default: Boolean = false, state: RowShownState = rememberRowShown(), said: String = label,
-  wrapLabel: Boolean = false,
+  wrapLabel: Boolean = false, chevron: Boolean = false,
 ) {
   // The default button of a dialog: Enter in the dialog presses it ([kitDialogEnter]).
   val dialog = LocalKitDialog.current
@@ -116,6 +116,7 @@ fun KitButton(
     // Approval choices can differ only in their last words.
     if (wrapLabel) BasicText(label, Modifier.padding(vertical = KitSpace.dp.s1), style = style)
     else BasicText(label, style = style, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    if (chevron) FoldChevron(open = true, color = colors.inkMuted)
   }
 }
 

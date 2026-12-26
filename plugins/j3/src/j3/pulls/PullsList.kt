@@ -6,7 +6,7 @@ package j3.pulls
  * text: each is shown on one line and cut.
  */
 
-/** `gh` is asked for a project and a choice (`Open` or `Mine`) at most this often, whatever asks: the window shown, Refresh, a press. */
+/** `gh` is asked for a repository across both choices at most this often, whatever asks: the window shown, Refresh, a press. */
 const val PULLS_EVERY_MS: Long = 60_000
 
 /** Whether `gh` may be asked again, last asked at [lastAsked] (null: never), at [now]. A clock that went back asks. */
@@ -23,20 +23,23 @@ sealed interface PullsView {
   /** Nothing was read yet, or there is no project to read for. */
   data object Waiting : PullsView
 
-  data class Shown(val slug: String, val rows: List<PullRow>, val readAt: Long, val mine: Boolean) : PullsView
+  data class Shown(val slug: String, val rows: List<PullRow>, val readAt: Long, val mine: Boolean, val own: Boolean = true) : PullsView
+
+  data class Grouped(val folder: String, val groups: List<PullGroup>, val readAt: Long?, val mine: Boolean) : PullsView
 
   /**
    * `gh` could not answer, or the project is no repository on github.com: one sentence, and what kind of problem.
    * [compare] is the compare page offered instead when `gh` is not installed.
    */
-  data class Failed(val sentence: String, val problem: GhProblem, val compare: String? = null) : PullsView
+  data class Failed(val sentence: String, val problem: GhProblem, val compare: String? = null,
+                    val multiple: Boolean = false, val choices: List<CompareChoice> = emptyList()) : PullsView
 }
 
 const val PULLS_NO_PROJECT: String = "Open a thread or pick a project to see its pull requests."
 
 private val BIDI = Regex("[‪-‮⁦-⁩‎‏]")
 
-private fun shown(text: String, max: Int): String = oneLine(text.replace(BIDI, "").take(4 * max), max)
+internal fun shown(text: String, max: Int): String = oneLine(text.replace(BIDI, "").take(4 * max), max)
 
 /** How long ago, as a row says it: `now`, `5m`, `2h`, `3d`. */
 private fun age(ms: Long): String {
@@ -104,6 +107,7 @@ fun pullsFailureHeading(problem: GhProblem): String = when (problem) {
 fun pullsMessage(view: PullsView, hasProject: Boolean): PullsMessage? = when {
   !hasProject -> PullsMessage("No project in front", PULLS_NO_PROJECT)
   view is PullsView.Waiting -> PullsMessage("Reading the pull requests\u2026", null)
+  view is PullsView.Failed && view.multiple && view.problem == GhProblem.NotThisRepository -> PullsMessage(pullWords("none"), view.sentence)
   view is PullsView.Failed -> PullsMessage(pullsFailureHeading(view.problem), view.sentence)
   view is PullsView.Shown && view.rows.isEmpty() -> PullsMessage("No pull requests", pullsEmpty(view.slug, view.mine))
   else -> null

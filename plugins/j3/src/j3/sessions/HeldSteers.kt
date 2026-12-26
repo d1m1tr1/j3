@@ -1,6 +1,5 @@
 package j3.sessions
 
-import com.intellij.diagnostic.rethrowControlFlowException
 import j3.agents.Attachment
 import j3.review.ReviewComment
 import j3.review.ReviewComments
@@ -67,18 +66,41 @@ internal class HeldSteers {
 
   private fun file(store: ThreadStore, threadId: String): Path = store.notesFile(threadId).parent.resolve(FILE_NAME)
 
+  /** The threads whose messages of an earlier run of j3 are not back in the box yet. */
+  private val expected: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+  /** The ids of those messages, as the file held them at the first look at it in this run. Read and written with the thread's [lock] held. */
+  private val earlier = ConcurrentHashMap<String, Set<String>>()
+
+  /** j3 starts: until [restore] is done for one of [threadIds], no write takes the messages of the run before out of its file. */
+  fun expect(threadIds: Collection<String>) { expected += threadIds }
+
+  /** The ids of the messages in the file that wait for [restore]; null when nothing is waited for. An [IOException] when the file cannot be read now: it is not empty then. */
+  private fun earlierLocked(store: ThreadStore, threadId: String): Set<String>? =
+    if (threadId !in expected) null else earlier.getOrPut(threadId) { readLocked(store, threadId).mapTo(HashSet()) { it.id } }
+
+  private fun restoredLocked(threadId: String) {
+    expected -= threadId
+    earlier -= threadId
+  }
+
   /**
    * Takes a fresh [snapshot] under this thread's lock and writes it atomically to disk.
    * Does nothing if the thread no longer exists, so a deleted thread's folder is never recreated.
+   * False when the disk refused: the file is as it was, and a later write has to bring what this one had.
    */
-  fun sync(store: ThreadStore, threadId: String, snapshot: () -> List<HeldSteer>?) {
+  fun sync(store: ThreadStore, threadId: String, snapshot: () -> List<HeldSteer>?): Boolean = try {
     synchronized(lock(threadId)) {
-      val messages = snapshot() ?: return
-      writeLocked(store, threadId, messages)
+      val messages = snapshot() ?: return true
+      val before = earlierLocked(store, threadId)?.takeIf { it.isNotEmpty() }?.let { ids -> readLocked(store, threadId).filter { it.id in ids } }.orEmpty()
+      writeLocked(store, threadId, before + messages)
     }
   }
+  catch (_: IOException) {
+    false
+  }
 
-  private fun writeLocked(store: ThreadStore, threadId: String, messages: List<HeldSteer>) {
+  private fun writeLocked(store: ThreadStore, threadId: String, messages: List<HeldSteer>): Boolean {
     try {
       store.ifExists(threadId) {
         val target = file(store, threadId)
@@ -94,18 +116,24 @@ internal class HeldSteers {
       }
     }
     catch (_: IOException) {
+      return false
     }
     catch (_: IllegalArgumentException) {
     }
+    return true
   }
 
-  private fun readLocked(store: ThreadStore, threadId: String): List<HeldSteer> = try {
-    val target = file(store, threadId)
-    if (Files.isRegularFile(target)) json.decodeFromString(serializer, Files.readString(target)) else emptyList()
-  }
-  catch (e: Exception) {
-    rethrowControlFlowException(e)
-    emptyList()
+  /** The messages in the file. One that has no list of them in it is put aside. An [IOException] when it cannot be read now. */
+  private fun readLocked(store: ThreadStore, threadId: String): List<HeldSteer> {
+    val target = try { file(store, threadId) } catch (_: IllegalArgumentException) { return emptyList() }
+    if (Files.notExists(target)) return emptyList()
+    val list = try { json.decodeFromString(serializer, Files.readString(target)) }
+    // No list, or no text at all: that does not change by a wait.
+    catch (_: IllegalArgumentException) { null }
+    catch (_: java.nio.charset.CharacterCodingException) { null }
+    if (list != null) return list
+    Files.move(target, target.resolveSibling("$FILE_NAME.unread"), StandardCopyOption.REPLACE_EXISTING)
+    return emptyList()
   }
 
   /**
@@ -120,10 +148,21 @@ internal class HeldSteers {
     quotes: ThreadQuotes,
     keepIds: Set<String> = emptySet(),
   ): Boolean = synchronized(lock(threadId)) {
-    val stored = readLocked(store, threadId)
-    if (stored.isEmpty()) return false
-    val (keeping, restoring) = stored.partition { it.id in keepIds }
-    if (restoring.isEmpty()) return false
+    val before: Set<String>?
+    val stored: List<HeldSteer>
+    try {
+      before = earlierLocked(store, threadId)
+      stored = readLocked(store, threadId)
+    }
+    // Tried again when the thread is opened, or at the next start.
+    catch (_: IOException) {
+      return false
+    }
+    val (keeping, restoring) = stored.partition { it.id in keepIds || (before != null && it.id !in before) }
+    if (restoring.isEmpty()) {
+      restoredLocked(threadId)
+      return false
+    }
     val thread = store.get(threadId) ?: return false
 
     val combinedText = restoring.map { it.text }.filter { it.isNotBlank() }.joinToString("\n\n")
@@ -154,6 +193,7 @@ internal class HeldSteers {
     }
 
     writeLocked(store, threadId, keeping)
+    restoredLocked(threadId)
     true
   }
 

@@ -13,7 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The Pull requests window's reading of `gh` for the project in front: off the UI thread, in the project's folder,
- * at most once a minute for a project and a choice ([pullsDue]), whatever asks. What was read last is kept and shown
+ * at most once a minute for each repository ([pullsDue]), whatever asks. What was read last is kept and shown
  * meanwhile. Nothing here writes to GitHub: `gh pr list` only.
  */
 @Service(Service.Level.PROJECT)
@@ -37,8 +37,9 @@ class PullsService(@Suppress("unused") private val project: Project, private val
   @Volatile
   var visible: Boolean = false
 
-  /** When `gh` was last asked for a project, whatever the choice: once a minute for a project. */
-  private val asked = ConcurrentHashMap<String, Long>()
+  @Volatile
+  private var reader = PullReader()
+  private val devReads = ConcurrentHashMap<String, Long>()
   private val read = ConcurrentHashMap<PullsAsk, PullsView>()
   private val reading = Mutex()
 
@@ -69,11 +70,12 @@ class PullsService(@Suppress("unused") private val project: Project, private val
 
   /**
    * Shows the pull requests of the project [folder] (null: no project in front) for the choice [mine] at this
-   * moment. `gh` is asked only when a minute has passed since it was asked for the project, and only while the
+   * moment. `gh` is asked only when a minute has passed since it was asked for each repository, and only while the
    * window is on that project and choice and shown when the read would start. Meanwhile the window shows what was
    * read for that very project and choice, and nothing of another's. [branchThreads] gives the thread of a branch.
    */
-  fun show(folder: String?, branchThreads: () -> Map<String, String>, branch: String? = null, now: () -> Long = System::currentTimeMillis) {
+  fun show(folder: String?, branchThreads: () -> Map<String, String>, branch: String? = null, now: () -> Long = System::currentTimeMillis,
+           expanded: Set<String> = emptySet()) {
     if (folder == null) {
       synchronized(shownLock) {
         wanted = null
@@ -84,33 +86,44 @@ class PullsService(@Suppress("unused") private val project: Project, private val
     val ask = PullsAsk(folder, mine.value)
     synchronized(shownLock) {
       wanted = ask
-      put(pullsMeanwhile(read[ask], askedLately = !pullsDue(asked[folder], now()) && read[ask] == null))
+      put(read[ask] ?: PullsView.Waiting)
     }
     scope.launch(Dispatchers.IO) {
       reading.withLock {
-        val at = now()
-        val claim = pullsClaim(asked, folder, at, { pullsStillWanted(ask, wanted, visible) }) { slugOf(folder) } ?: return@withLock
-        val slug = claim.slug
-        // Where each branch thread's pull request stands before gh is asked: one written since is newer than this list.
-        val generations = if (ask.mine) emptyMap() else branchThreads().values.associateWith { j3.sessions.ThreadSessions.getInstance().store.pullGeneration(it) }
-        val result = slug?.let { runner.list(folder, it, ask.mine) }
-        val view = pullsView(slug, result, ask.mine, branchThreads(), now(), branch)
-        read[ask] = view
-        // The threads on the branches of the open pull requests carry their chips. Of the whole list only, not of `Mine`.
-        if (view is PullsView.Shown && !ask.mine && result is GhResult.Done) {
-          val store = j3.sessions.ThreadSessions.getInstance().store
-          val pulls = parsePulls(result.output, view.slug).orEmpty()
-          val branches = branchThreads()
-          val stored = branches.values.associateWith { store.get(it)?.pull }
-          // Each written only while no write came since gh was asked: one a run stored meanwhile is newer than this list and stays.
-          for ((id, ref) in threadPullsAfter(branches, stored, pulls, at, whole = pulls.size < LIST_LIMIT)) {
-            // A thread that was not on a branch when gh was asked has no noted place: left for the next refresh.
-            val noted = generations[id] ?: continue
-            try { store.setPullIf(id, noted, pull = ref) } catch (_: Exception) {}
-          }
+        fun current() = wanted === ask && visible
+        if (!current() || !pullsDue(devReads[folder], now())) return@withLock
+        val projectSlug by lazy { slugOf(folder) }
+        val repos = pullRepositories(folder, j3.repos.RepoService.getInstance().repos.value[folder]?.repos) { projectSlug }
+        val view = reader.read(
+          ask, repos, expanded, branch, now, ::current,
+          slugOf = { if (it.root == folder) projectSlug else j3.git.originSlug(it.root) },
+          list = { repo, slug -> runner.list(repo.root, slug, ask.mine) },
+          threads = branchThreads,
+          prepareChips = { prepareChips(branchThreads) },
+          progress = { synchronized(shownLock) { if (current()) _view.value = it } },
+        )
+        if (view != PullsView.Waiting) {
+          read[ask] = view
+          synchronized(shownLock) { if (current()) put(view) }
         }
-        // Still what the window is on: an answer for a project or a choice that was left is kept, not shown.
-        synchronized(shownLock) { if (wanted == ask) put(view) }
+      }
+    }
+  }
+
+  private fun prepareChips(branchThreads: () -> Map<String, String>): (List<Pull>, Long) -> Unit {
+    val store = j3.sessions.ThreadSessions.getInstance().store
+    val generations = branchThreads().values.associateWith { store.pullGeneration(it) }
+    return { pulls, at ->
+      val branches = branchThreads()
+      val stored = branches.values.associateWith { store.get(it)?.pull }
+      for ((id, ref) in threadPullsAfter(branches, stored, pulls, at, whole = pulls.size < LIST_LIMIT)) {
+        val noted = generations[id] ?: continue
+        try {
+          store.setPullIf(id, noted, pull = ref)
+        }
+        catch (e: Exception) {
+          com.intellij.diagnostic.rethrowControlFlowException(e)
+        }
       }
     }
   }
@@ -121,7 +134,7 @@ class PullsService(@Suppress("unused") private val project: Project, private val
    */
   internal fun readForDev(folder: String, view: PullsView, now: Long = System.currentTimeMillis()) {
     read[PullsAsk(folder, false)] = view
-    asked[folder] = now
+    devReads[folder] = now
   }
 
   private fun put(view: PullsView) {
@@ -130,10 +143,10 @@ class PullsService(@Suppress("unused") private val project: Project, private val
   }
 
   /** The open pull requests of the project [folder] as they were read last for the window; empty when none were. */
-  fun openRows(folder: String): List<PullRow> = (read[PullsAsk(folder, false)] as? PullsView.Shown)?.rows.orEmpty()
+  fun openRows(folder: String): List<PullRow> = read[PullsAsk(folder, false)]?.ownRead()?.rows.orEmpty()
 
   /** The repository and the open pull requests read for it, from one reading of the project [folder]; null when none was. */
-  fun openRead(folder: String): Pair<String, List<PullRow>>? = (read[PullsAsk(folder, false)] as? PullsView.Shown)?.let { it.slug to it.rows }
+  fun openRead(folder: String): Pair<String, List<PullRow>>? = read[PullsAsk(folder, false)]?.ownRead()?.let { it.slug to it.rows }
 
   /** The `gh` j3 runs now: the user's own, or in a dev home this run's stand-in or none ([pullsGhPath]). */
   internal val gh: GhRunner get() = runner
@@ -159,7 +172,8 @@ class PullsService(@Suppress("unused") private val project: Project, private val
     if (!gh.startsWith(j3.J3Paths.home())) return false
     devGh = gh
     runner = runnerFor(gh)
-    asked.clear()
+    reader = PullReader()
+    devReads.clear()
     read.clear()
     return true
   }

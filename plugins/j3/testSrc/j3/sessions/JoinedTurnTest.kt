@@ -182,6 +182,19 @@ class JoinedTurnTest {
   }
 
   @Test
+  fun `of two messages the good one goes when the other is out of date`() = withTempHome {
+    agentTest { background ->
+      val f = running(background)
+      f.store.update(f.id) { scheduleDurableMessage(it, DurableMessage("d", "It is over.", DurableKind.AUTO_CONTINUATION)).thread }
+      assertTrue(f.session.drainDurableMessages())
+      f.fromUser("mine")
+      f.session.betweenTurns = { f.store.update(f.id) { it.copy(durableMessages = emptyList()) } }
+      f.finish()
+      assertEquals(listOf("mine"), f.prompts())
+    }
+  }
+
+  @Test
   fun `ten messages go at most, and the rest with the next turn`() = withTempHome {
     agentTest { background ->
       val f = running(background)

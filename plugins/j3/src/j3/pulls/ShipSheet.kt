@@ -58,6 +58,7 @@ fun pullBlock(pull: PullRef?, asked: Boolean, base: String?, now: Long): PullBlo
 /** What the sheet shows before anything runs. A line is null for a step that is not taken. */
 data class ShipSheet(
   val heading: String, val commitLine: String?, val pushLine: String?, val pullLine: String?, val title: String, val body: String, val button: String, val refusal: String?,
+  val repositories: ShipRepositories? = null,
 )
 
 /** Where a push goes, as the sheet names it: `github.com/you/sintick-platform`, without scheme, user or `.git`; a local folder as it is. */
@@ -222,4 +223,14 @@ fun pullBase(chosen: String?, originHead: String?): String? {
   chosen?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
   val name = originHead?.trim()?.removePrefix("refs/remotes/")?.removePrefix("origin/")?.takeIf { it.isNotEmpty() } ?: return null
   return name.takeIf { !it.startsWith("-") && ".." !in it && it.none { c -> c.isWhitespace() || c.isISOControl() || c in "~^:?*[\\" } }
+}
+
+data class ShipRepositories(val name: String, val slug: String?, val note: String?)
+
+internal fun shipRepositories(repos: List<j3.repos.Repo>, folder: String, slug: String?, changed: Set<String>): ShipRepositories? {
+  if (repos.size < 2) return null
+  val own = j3.changes.ownRepo(folder, repos) ?: return null
+  val others = repos.filter { it.root != folder && it.root in changed }.map { shown(j3.repos.repoLabel(it, repos), 200) }
+  val note = if (others.isEmpty()) null else pullWords("excluded", others.joinToString(", "))
+  return ShipRepositories(shown(own.name, 200), slug, note)
 }

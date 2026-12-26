@@ -169,7 +169,22 @@ internal class ShipController(private val project: Project, private val scope: C
     val planned = j3.pulls.shipPlan(selection.paths.size, message, ahead, pushed = false, pull, problem, slug, push)
     // Without a base no pull request can be asked for: the sheet says why, and nothing runs.
     val plan = if (base == null && ShipStep.CREATE in planned.steps) planned.copy(steps = emptyList(), refusal = j3.pulls.SHIP_NO_BASE) else planned
-    return ShipView.Ready(facts, plan, j3.pulls.shipSheet(plan, selection.paths.size, message, thread.title, branch, push, slug, base.orEmpty(), pull?.takeIf { it.state == PullState.OPEN }))
+    val known = j3.repos.RepoService.getInstance()
+    var displaySlug = slug
+    val repos = if (thread.worktreePath == null) {
+      j3.pulls.pullRepositories(workDir, known.repos.value[thread.projectPath]?.repos) {
+        displaySlug = slug ?: pulls.slugOf(workDir)
+        displaySlug
+      }
+    }
+    else known.worktreeRepos.value[threadId].orEmpty().filter { it.root == workDir || it.root.startsWith("$workDir/") }
+    val others = j3.changes.otherRepos(workDir, repos)
+    val changed = if (others.isEmpty()) emptySet() else {
+      val reads = j3.changes.readRepoChanges(others, j3.changes.ChangesReader(), max = others.size, environment = gitEnv)
+      reads.filter { j3.changes.repoFileCount(listOf(it)) > 0 }.mapTo(HashSet()) { it.repo.root }
+    }
+    val sheet = j3.pulls.shipSheet(plan, selection.paths.size, message, thread.title, branch, push, slug, base.orEmpty(), pull?.takeIf { it.state == PullState.OPEN })
+    return ShipView.Ready(facts, plan, sheet.copy(repositories = j3.pulls.shipRepositories(repos, workDir, displaySlug, changed)))
   }
 
   /**
@@ -312,12 +327,12 @@ internal class ShipSheetActions(
 
 /** The sheet's content, for each of its states (board `Ship` 1–3). */
 @Composable
-internal fun ShipSheetView(view: ShipView?, actions: ShipSheetActions) {
+internal fun ShipSheetView(view: ShipView?, actions: ShipSheetActions, initialDraft: Boolean? = null) {
   val dim = Kit.colors.inkMuted
   Column(Modifier.fillMaxWidth().padding(horizontal = KitSpace.dp.s4, vertical = KitSpace.dp.s3), verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2)) {
     when (view) {
       null, ShipView.Reading -> Text("Reading the branch…", color = dim)
-      is ShipView.Ready -> Ready(view, actions)
+      is ShipView.Ready -> Ready(view, actions, initialDraft)
       is ShipView.Running -> {
         for ((done, words) in j3.pulls.shipProgress(view.steps, view.done, view.commit, view.facts.branch)) Step(done, words)
         Row(Modifier.fillMaxWidth()) { Box(Modifier.weight(1f)); Button(view.button, primary = true, enabled = false) {} }
@@ -332,15 +347,17 @@ internal fun ShipSheetView(view: ShipView?, actions: ShipSheetActions) {
 }
 
 @Composable
-private fun Ready(view: ShipView.Ready, actions: ShipSheetActions) {
+private fun Ready(view: ShipView.Ready, actions: ShipSheetActions, initialDraft: Boolean?) {
   val sheet = view.sheet
   val title = remember(view) { TextFieldState(sheet.title) }
   val body = remember(view) { TextFieldState(sheet.body) }
-  var draft by remember(view) { mutableStateOf(j3.settings.J3SettingsService.getInstance().values.value.pullDrafts) }
+  var draft by remember(view) { mutableStateOf(initialDraft ?: j3.settings.J3SettingsService.getInstance().values.value.pullDrafts) }
   Text(sheet.heading, fontWeight = FontWeight.SemiBold)
+  sheet.repositories?.let { Line(j3.pulls.pullWords("repository"), it.name, it.slug) }
   sheet.commitLine?.let { Line("Commit", it) }
   sheet.pushLine?.let { Line("Push", it) }
   sheet.pullLine?.let { Line("Pull request", it) }
+  sheet.repositories?.note?.let { Text(it, color = Kit.colors.inkMuted, style = Kit.type.secondary) }
   if (ShipStep.CREATE in view.plan.steps || (view.plan.refusal != null && "create" in sheet.button.lowercase())) {
     Field("Title") { TextField(title, Modifier.fillMaxWidth()) }
     Field("Description") { TextArea(body, Modifier.fillMaxWidth().heightIn(min = (Kit.size.controlH * 2).dp)) }
@@ -394,10 +411,13 @@ private fun Ended(view: ShipView.Ended, actions: ShipSheetActions) {
 }
 
 @Composable
-private fun Line(label: String, value: String) {
+private fun Line(label: String, value: String, slug: String? = null) {
   Row(horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s3)) {
     Text(label, color = Kit.colors.inkMuted, modifier = Modifier.width(ShipSize.label.dp))
-    Text(value, modifier = Modifier.weight(1f), fontFamily = if (label == "Push") null else null)
+    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1), verticalAlignment = Alignment.CenterVertically) {
+      Text(value)
+      if (slug != null) Text("· $slug", color = Kit.colors.inkMuted, style = Kit.type.secondary)
+    }
   }
 }
 
