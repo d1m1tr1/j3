@@ -6,6 +6,9 @@ rust-version = "1.88.0"
 publish = false
 build = "build.rs"
 
+[lib]
+crate-type = ["rlib", "cdylib"]
+
 [[bin]]
 name = "xplat-launcher"
 path = "src/main.rs"
@@ -19,6 +22,8 @@ required-features = ["win_con"]
 default = []
 cef = ["dep:curl", "dep:sha1"]
 win_con = []
+# j3: the library that Chromium's bootstrap.exe loads
+bootstrap = []
 
 [profile.release]
 strip = "debuginfo"

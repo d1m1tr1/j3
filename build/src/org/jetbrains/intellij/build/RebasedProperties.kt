@@ -161,19 +161,24 @@ open class RebasedProperties(private val communityHomeDir: Path) : JetBrainsProd
   val bundlesJ3Browser: Boolean get() = "intellij.jcef.plugin" in productLayout.bundledPluginModules
 
   /**
-   * Only the separate Apple silicon build of j3 ships Chromium. The other builds keep the upstream
-   * non-bundled layouts. Let the plugin builder put the jars in the indexes and keep the framework links.
+   * Each build of j3 ships the Chromium of its own system and processor, except the one for Intel Macs. The plugin
+   * builder takes the layout that fits, puts the jars in the indexes and keeps the framework links. On a Mac the
+   * folder is said in the launcher's arguments; elsewhere the browser plugin itself says where it lies.
    */
   fun configureJ3Browser(targetOs: List<OsFamily>, arch: JvmArchitecture?) {
-    if (targetOs.singleOrNull() != OsFamily.MACOS || arch != JvmArchitecture.aarch64 || bundlesJ3Browser) return
+    if (targetOs.isEmpty() || bundlesJ3Browser) return
+    val onlyMac = targetOs.singleOrNull() == OsFamily.MACOS
+    if (onlyMac && arch != JvmArchitecture.aarch64) return
     val module = "intellij.jcef.plugin"
-    val layout = productLayout.pluginLayouts.value.single {
-      it.mainModule == module && it.bundlingRestrictions.supportedOs.singleOrNull() == OsFamily.MACOS &&
-      it.bundlingRestrictions.supportedArch.singleOrNull() == arch
+    if (onlyMac) {
+      val layout = productLayout.pluginLayouts.value.single {
+        it.mainModule == module && it.bundlingRestrictions.supportedOs.singleOrNull() == OsFamily.MACOS &&
+        it.bundlingRestrictions.supportedArch.singleOrNull() == arch
+      }
+      additionalIdeJvmArguments += "-Djcef.native.bundle.path=\$APP_PACKAGE/Contents/plugins/${layout.directoryName}/jcef"
     }
     productLayout.bundledPluginModules += module
     additionalIdeJvmArguments += listOf(
-      "-Djcef.native.bundle.path=\$APP_PACKAGE/Contents/plugins/${layout.directoryName}/jcef",
       "-Djcef.remote.enabled=false",
       "-Dide.browser.jcef.osr.siteIsolation.disable=false",
       "-Dide.browser.jcef.debug.port=-1",

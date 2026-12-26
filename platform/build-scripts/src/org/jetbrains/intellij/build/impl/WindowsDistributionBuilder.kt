@@ -32,6 +32,7 @@ import org.jetbrains.intellij.build.impl.qodana.generateQodanaLaunchData
 import org.jetbrains.intellij.build.impl.stdioMcpRunner.generateStdioMcpRunnerLaunchData
 import org.jetbrains.intellij.build.impl.support.generateInstallationIntegrityManifest
 import org.jetbrains.intellij.build.io.AddDirEntriesMode
+import org.jetbrains.intellij.build.dependencies.BuildDependenciesDownloader
 import org.jetbrains.intellij.build.io.copyFile
 import org.jetbrains.intellij.build.io.runJava
 import org.jetbrains.intellij.build.io.runProcess
@@ -59,6 +60,7 @@ import kotlin.io.path.extension
 import kotlin.io.path.fileSize
 import kotlin.io.path.inputStream
 import kotlin.io.path.name
+import kotlin.io.path.nameWithoutExtension
 import kotlin.io.path.readBytes
 import kotlin.io.path.readText
 import kotlin.io.path.writeLines
@@ -393,7 +395,12 @@ internal class WindowsDistributionBuilder(
       if (customizer.includeGuiLauncher) {
         val properties = launcherProperties + ("FileDescription" to appInfo.productNameWithEdition + " (GUI launcher)")
         val targetExe = winDistPath.resolve("bin/${context.add64IfNeeded(context.productProperties.baseFileName)}.exe")
-        patchLauncher(winExe, targetExe, properties, icoPath, context)
+        val bootstrap = j3BrowserLauncher(arch, context)
+        patchLauncher(bootstrap?.resolve("bootstrap.exe") ?: winExe, targetExe, properties, icoPath, context)
+        if (bootstrap != null) {
+          copyFile(bootstrap.resolve("j3.dll"), targetExe.resolveSibling("${targetExe.nameWithoutExtension}.dll"))
+          copyFile(bootstrap.resolve("chrome_elf.dll"), targetExe.resolveSibling("chrome_elf.dll"))
+        }
       }
       if (customizer.includeConsoleLauncher) {
         require(conExe != null) {
@@ -404,6 +411,19 @@ internal class WindowsDistributionBuilder(
         patchLauncher(conExe, targetExe, properties, icoPath, context)
       }
     }
+  }
+
+  /**
+   * j3: the folder of Chromium's own `bootstrap.exe` and of j3's launcher as the library that it loads. Chromium's sandbox
+   * works on Windows only in a program that is this executable. Null for another product, or where no such files are:
+   * the usual launcher then, with which the browser does not open.
+   */
+  private fun j3BrowserLauncher(arch: JvmArchitecture, context: BuildContext): Path? {
+    if (context.productProperties.platformPrefix != "Rebased" || context.productProperties.baseFileName != "j3" || arch != JvmArchitecture.x64) return null
+    val folder = context.paths.communityHomeDir.resolve("native/XPlatLauncher/prebuilt/windows-x64")
+    val jcef = BuildDependenciesDownloader.getDependencyProperties(context.paths.communityHomeDirRoot).property("jcefBuild")
+    check(jcef in Files.readAllLines(folder.resolve("version.txt"))) { "The Chromium of $folder is not that of JCEF $jcef: see native/XPlatLauncher/prebuilt" }
+    return folder
   }
 
   private fun patchLauncher(exeIn: Path, exeOut: Path, properties: Map<String, String>, icoPath: String, context: BuildContext) {

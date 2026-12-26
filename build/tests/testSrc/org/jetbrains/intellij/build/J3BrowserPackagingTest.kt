@@ -29,12 +29,21 @@ class J3BrowserPackagingTest {
   }
 
   @Test
-  fun `the other builds keep their plugins and launcher arguments`(@TempDir root: Path) {
+  fun `the Windows and Linux builds bundle their own Chromium, and the plugin says where it lies`(@TempDir root: Path) {
+    for ((os, arch) in listOf(listOf(OsFamily.WINDOWS) to JvmArchitecture.x64, listOf(OsFamily.LINUX) to JvmArchitecture.aarch64, OsFamily.entries to JvmArchitecture.x64)) {
+      val product = RebasedProperties(root)
+      product.configureJ3Browser(os, arch)
+      assertTrue(product.bundlesJ3Browser)
+      assertTrue(product.additionalIdeJvmArguments.none { it.startsWith("-Djcef.native.bundle.path") })
+      assertTrue("-Dide.browser.jcef.sandbox.enable=true" in product.additionalIdeJvmArguments && "-Dide.browser.jcef.debug.port=-1" in product.additionalIdeJvmArguments)
+    }
+  }
+
+  @Test
+  fun `the Intel Mac and a build without a system stay without it`(@TempDir root: Path) {
     val product = RebasedProperties(root)
     val before = product.additionalIdeJvmArguments.toList()
-    for (os in listOf(listOf(OsFamily.LINUX), listOf(OsFamily.WINDOWS), OsFamily.entries, emptyList())) {
-      product.configureJ3Browser(os, JvmArchitecture.aarch64)
-    }
+    product.configureJ3Browser(emptyList(), JvmArchitecture.aarch64)
     product.configureJ3Browser(listOf(OsFamily.MACOS), JvmArchitecture.x64)
     product.configureJ3Browser(listOf(OsFamily.MACOS), null)
     assertFalse(product.bundlesJ3Browser)

@@ -65,6 +65,8 @@ mod managed_vm_options;
 pub mod java;
 pub mod docker;
 pub mod cef_sandbox;
+#[cfg(all(target_os = "windows", feature = "bootstrap"))]
+pub mod bootstrap;
 
 pub const DEBUG_MODE_ENV_VAR: &str = "IJ_LAUNCHER_DEBUG";
 
@@ -439,6 +441,15 @@ fn get_full_vm_options(configuration: &dyn LaunchConfiguration, _cef_sandbox: &O
         if let Some(cef_sandbox) = _cef_sandbox {
             vm_options.push(jvm_property!("jcef.sandbox.ptr", format!("{:016X}", cef_sandbox.ptr as usize)));
             vm_options.push(jvm_property!("jcef.sandbox.cefVersion", env!("CEF_VERSION")));
+        }
+    }
+
+    #[cfg(all(target_os = "windows", feature = "bootstrap"))]
+    {
+        let sandbox = bootstrap::sandbox();
+        if !sandbox.is_null() {
+            vm_options.push(jvm_property!("jcef.sandbox.ptr", format!("{:016X}", sandbox as usize)));
+            vm_options.push(jvm_property!("jcef.sandbox.cefVersion", bootstrap::CEF_VERSION));
         }
     }
 

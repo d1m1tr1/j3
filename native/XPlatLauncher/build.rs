@@ -36,7 +36,10 @@ fn main() {
         #[cfg(feature = "cef")]
         link_cef().expect("Failed to link with CEF");
 
-        embed_metadata().expect("Failed to embed metadata");
+        // j3: the bootstrap that loads the library has the icon and the manifest
+        if !cfg!(feature = "bootstrap") {
+            embed_metadata().expect("Failed to embed metadata");
+        }
     }
 }
 
