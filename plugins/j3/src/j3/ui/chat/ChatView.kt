@@ -669,6 +669,7 @@ private fun ItemView(item: TranscriptItem, model: ChatViewModel, onOpenDiff: (Fi
                                 else if (item.tip != null) KitTooltip(item.tip) { Text(styled(item.text), color = colors.inkMuted) }
                                 else Text(styled(item.text), color = colors.inkMuted)
     is TranscriptItem.Cut -> CutView(item, model)
+    is TranscriptItem.Visit -> {}
     is TranscriptItem.RunYourself -> RunYourselfView(item, model)
     is TranscriptItem.AnswerOffer -> AnswerOfferCard(item, onBack = { model.sendAnswerBack(item.key) }, onDismiss = { model.dismissOffer(item.key) }, notSaved = item.key in model.state.collectAsState().value.offersNotSaved)
     is TranscriptItem.FromThread -> FromThreadCard(item, LocalOpenThread.current)

@@ -16,7 +16,7 @@ import java.nio.file.attribute.PosixFilePermissions
 
 /** A thread that goes on in the agent's own terminal program, in the thread's record (#30). */
 class TerminalVisitTest {
-  private val visit = TerminalVisit("v1", "claude", "s1", cursor = "read:v1:x", lastMessageId = "m2", checkpoint = "abc", startedAt = 100, state = VisitState.IN_TERMINAL)
+  private val visit = TerminalVisit("v1", "claude", "s1", cursor = "read:v1:x", lastMessageId = "m2", checkpoint = 4, startedAt = 100, state = VisitState.IN_TERMINAL)
 
   private fun thread(store: ThreadStore, session: String? = "s1"): String =
     store.create("/repo", "claude", null, "First").id.also { id -> store.update(id) { it.copy(sessionId = session) } }
@@ -32,7 +32,7 @@ class TerminalVisitTest {
     assertTrue(store.beginVisit(id, visit))
     assertEquals(visit, store.get(id)!!.visit)
     val written = record(store, id)["visit"]!!.jsonObject
-    assertEquals(mapOf("id" to "v1", "agentId" to "claude", "sessionId" to "s1", "cursor" to "read:v1:x", "lastMessageId" to "m2", "checkpoint" to "abc", "startedAt" to "100", "state" to "IN_TERMINAL"),
+    assertEquals(mapOf("id" to "v1", "agentId" to "claude", "sessionId" to "s1", "cursor" to "read:v1:x", "lastMessageId" to "m2", "checkpoint" to "4", "startedAt" to "100", "state" to "IN_TERMINAL"),
                  written.mapValues { it.value.jsonPrimitive.content })
   }
 
@@ -82,15 +82,21 @@ class TerminalVisitTest {
     store.beginVisit(id, visit)
     // Nothing failed yet, and no other visit is meant.
     assertFalse(store.visitCannotReturn(id, "v1"))
+    assertFalse(store.visitBack(id, "v1"))
     assertFalse(store.visitReturns(id, "v0", 500))
     assertTrue(store.visitReturns(id, "v1", 500))
     assertEquals(visit.copy(state = VisitState.RETURNING, endedAt = 500), store.get(id)!!.visit)
     // The end is said by the program and by the closed tab: the first one counts.
     assertFalse(store.visitReturns(id, "v1", 900))
-    assertTrue(store.visitCannotReturn(id, "v1"))
-    assertEquals(VisitState.CANNOT_RETURN, store.get(id)!!.visit!!.state)
-    assertTrue(store.visitReturns(id, "v1", 900))
-    assertEquals(visit.copy(state = VisitState.RETURNING, endedAt = 500), store.get(id)!!.visit)
+    assertTrue(store.get(id)!!.away)
+    assertTrue(store.visitBack(id, "v1"))
+    assertFalse(store.get(id)!!.away)
+    assertFalse(store.visitReturns(id, "v1", 900))
+    assertTrue(store.visitCannotReturn(id, "v1", elsewhere = true))
+    assertEquals(visit.copy(state = VisitState.CANNOT_RETURN, endedAt = 500, elsewhere = true), store.get(id)!!.visit)
+    assertTrue(store.get(id)!!.away)
+    assertTrue(store.visitBack(id, "v1"))
+    assertEquals(visit.copy(state = VisitState.BACK, endedAt = 500), store.get(id)!!.visit)
     assertFalse(store.endVisit(id, "v0"))
     assertTrue(store.endVisit(id, "v1") { it.copy(title = "Back") })
     assertNull(store.get(id)!!.visit)
@@ -110,7 +116,12 @@ class TerminalVisitTest {
     store.beginVisit(away, visit)
     store.beginVisit(failed, visit)
     store.visitReturns(failed, "v1", 500)
+    store.visitBack(failed, "v1")
     store.visitCannotReturn(failed, "v1")
+    val back = thread(store)
+    store.beginVisit(back, visit)
+    store.visitReturns(back, "v1", 500)
+    store.visitBack(back, "v1")
     val before = store.get(away)!!.updatedAt
     val again = ThreadStore()
     // When the terminal ended nobody saw.
@@ -119,6 +130,22 @@ class TerminalVisitTest {
     assertEquals(before, again.get(away)!!.updatedAt)
     assertEquals(visit.copy(state = VisitState.RETURNING, endedAt = 500), again.get(failed)!!.visit)
     assertNull(again.get(plain)!!.visit)
+    // Its line is written: only the next message is left of it.
+    assertEquals(visit.copy(state = VisitState.BACK, endedAt = 500), again.get(back)!!.visit)
+  }
+
+  @Test
+  fun `a thread that is back can go again, and a start that failed leaves it as it was`() = withTempHome {
+    val store = ThreadStore()
+    val id = thread(store)
+    store.beginVisit(id, visit)
+    store.visitReturns(id, "v1", 500)
+    store.visitBack(id, "v1")
+    val back = store.get(id)!!.visit
+    assertTrue(store.beginVisit(id, visit.copy(id = "v2")))
+    assertFalse(store.undoVisit(id, "v1", null))
+    assertTrue(store.undoVisit(id, "v2", back))
+    assertEquals(back, store.get(id)!!.visit)
   }
 
   @Test

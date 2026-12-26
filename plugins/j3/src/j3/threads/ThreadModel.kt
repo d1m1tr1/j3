@@ -653,7 +653,22 @@ sealed interface TranscriptItem {
   data class Cut(
     override val key: String, val fromKey: String, val at: Long, val filesRestored: Boolean = false, val safetyCheckpoint: Int? = null,
   ) : TranscriptItem
+
+  /**
+   * The thread went on in the terminal program of the agent [agentId], and came back (#30). It is one line, and no turn:
+   * what was said there ([messages]) is kept in it, apart from what j3 saw itself, and starts nothing. [endedAt] is null when nobody saw
+   * the end. [files] is how many files changed between the snapshots [before] and [after]; null when that is not known.
+   */
+  @Serializable @SerialName("Visit")
+  data class Visit(
+    override val key: String, val agentId: String, val startedAt: Long, val endedAt: Long? = null, val files: Int? = null, val before: Int? = null, val after: Int? = null,
+    val messages: List<VisitMessage> = emptyList(),
+  ) : TranscriptItem
 }
+
+/** One message of a stay in the terminal: of the [user], or of the agent. */
+@Serializable
+data class VisitMessage(val user: Boolean, val text: String)
 
 /**
  * [items] as the thread shows them: without what a [TranscriptItem.Cut] hides. The cut itself stays, as one line.

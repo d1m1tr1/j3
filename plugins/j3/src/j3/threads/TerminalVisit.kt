@@ -15,8 +15,14 @@ enum class VisitState {
   /** The program is gone, and j3 takes the thread back. Also what a visit is that was not over when j3 closed. */
   RETURNING,
 
+  /** The thread is j3's again, and its line is written. The next message opens the conversation of the visit, and no new one. */
+  BACK,
+
   /** The agent did not open the conversation again: the thread keeps it and offers to try again. */
-  CANNOT_RETURN,
+  CANNOT_RETURN;
+
+  /** Whether no message goes to the agent meanwhile. */
+  val holds: Boolean get() = this != BACK
 }
 
 /**
@@ -33,14 +39,19 @@ data class TerminalVisit(
   /** How far j3 had read the agent's record: its cursor, and the id of the last message there. Null when it could not be read. */
   val cursor: String? = null,
   val lastMessageId: String? = null,
-  /** The commit of the snapshot of the folder before the visit; null for a folder without snapshots. */
-  val checkpoint: String? = null,
+  /** The number of the snapshot of the folder before the visit; null for a folder without snapshots. */
+  val checkpoint: Int? = null,
   val startedAt: Long = 0,
   /** A state that this version does not know is a return: j3 never holds a thread for a terminal that it does not know of. */
   @EncodeDefault val state: VisitState = VisitState.RETURNING,
   /** When the program ended; null while it runs, and when j3 was closed before it saw the end. */
   val endedAt: Long? = null,
+  /** With [VisitState.CANNOT_RETURN]: another program has the conversation open. */
+  val elsewhere: Boolean = false,
 )
+
+/** Whether the thread is in a terminal, or on its way back: no agent of j3's gets anything. */
+val J3Thread.away: Boolean get() = visit?.state?.holds == true
 
 /**
  * Notes that the thread [threadId] goes on in a terminal. True only when it is on the disk: the program is started
@@ -49,28 +60,39 @@ data class TerminalVisit(
  */
 fun ThreadStore.beginVisit(threadId: String, visit: TerminalVisit): Boolean =
   changeVisit(threadId, flushed = true) { thread ->
-    if (thread.visit != null || thread.agentId != visit.agentId || thread.sessionId != visit.sessionId) null
-    else thread.copy(visit = visit.copy(state = VisitState.IN_TERMINAL, endedAt = null))
+    if (thread.away || thread.agentId != visit.agentId || thread.sessionId != visit.sessionId) null
+    else thread.copy(visit = visit.copy(state = VisitState.IN_TERMINAL, endedAt = null, elsewhere = false))
   }
 
-/** The program of the visit is gone, at [at], or the return is tried again. The first end that is said counts. Whether that changed anything. */
+/** The program of the visit is gone, at [at]. The first end that is said counts. Whether that changed anything. */
 fun ThreadStore.visitReturns(threadId: String, visitId: String, at: Long): Boolean = changeVisit(threadId) { thread ->
-  thread.visit?.takeIf { it.id == visitId && it.state != VisitState.RETURNING }?.let { thread.copy(visit = it.copy(state = VisitState.RETURNING, endedAt = it.endedAt ?: at)) }
+  thread.visit?.takeIf { it.id == visitId && it.state == VisitState.IN_TERMINAL }?.let { thread.copy(visit = it.copy(state = VisitState.RETURNING, endedAt = at)) }
 }
 
-/** The agent did not open the conversation of the visit again. Whether that changed anything. */
-fun ThreadStore.visitCannotReturn(threadId: String, visitId: String): Boolean = changeVisit(threadId) { thread ->
-  thread.visit?.takeIf { it.id == visitId && it.state == VisitState.RETURNING }?.let { thread.copy(visit = it.copy(state = VisitState.CANNOT_RETURN)) }
+/** The thread is j3's again after its return, or the user tries again to open its conversation. Whether that changed anything. */
+fun ThreadStore.visitBack(threadId: String, visitId: String): Boolean = changeVisit(threadId) { thread ->
+  thread.visit?.takeIf { it.id == visitId && (it.state == VisitState.RETURNING || it.state == VisitState.CANNOT_RETURN) }
+    ?.let { thread.copy(visit = it.copy(state = VisitState.BACK, elsewhere = false)) }
 }
 
-/** The visit is over: the thread is j3's again, [also] changed in the same write. False when it was over already. */
+/** The agent did not open the conversation of the visit again; [elsewhere]: another program has it. Whether that changed anything. */
+fun ThreadStore.visitCannotReturn(threadId: String, visitId: String, elsewhere: Boolean = false): Boolean = changeVisit(threadId) { thread ->
+  thread.visit?.takeIf { it.id == visitId && it.state == VisitState.BACK }?.let { thread.copy(visit = it.copy(state = VisitState.CANNOT_RETURN, elsewhere = elsewhere)) }
+}
+
+/** The program of the visit never ran: the thread is as it was, with the visit [before]. */
+fun ThreadStore.undoVisit(threadId: String, visitId: String, before: TerminalVisit?): Boolean = changeVisit(threadId) { thread ->
+  if (thread.visit?.id == visitId) thread.copy(visit = before) else null
+}
+
+/** Nothing is left of the visit, and [also] is changed in the same write. False when it was over already. */
 fun ThreadStore.endVisit(threadId: String, visitId: String, also: (J3Thread) -> J3Thread = { it }): Boolean = changeVisit(threadId) { thread ->
   if (thread.visit?.id == visitId) also(thread).copy(visit = null) else null
 }
 
-/** The thread as a start of j3 finds it: no terminal outlives j3, so a visit that is not over is a return. */
+/** The thread as a start of j3 finds it: no terminal outlives j3, so a visit that is not over is a return. One that is back stays so. */
 internal fun J3Thread.visitAfterStart(): J3Thread =
-  if (visit == null || visit.state == VisitState.RETURNING) this else copy(visit = visit.copy(state = VisitState.RETURNING))
+  if (visit == null || visit.state == VisitState.RETURNING || visit.state == VisitState.BACK) this else copy(visit = visit.copy(state = VisitState.RETURNING))
 
 /**
  * Whether [change] gave the thread another record; null from it changes nothing. With [flushed] a disk that refuses

@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import j3.threads.away
 
 /** The app's one [ThreadStore] and the live session of each thread that has been used since the app started. */
 @Service(Service.Level.APP)
@@ -258,6 +259,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     }
     // What j3 has to tell agents and an earlier run did not deliver goes out, once each, and the waits go on.
     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+      // First the threads that were in a terminal when j3 was closed: their sessions take them back, and what waits for them goes after that.
+      for (thread in store.list()) if (thread.away) getOrNull(thread.id)
       for (id in j3.talk.threadsWithStoredMessages(store)) {
         try {
           getOrNull(id)?.deliverStored()

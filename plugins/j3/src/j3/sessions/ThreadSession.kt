@@ -2,6 +2,7 @@ package j3.sessions
 
 import com.intellij.diagnostic.rethrowControlFlowException
 import j3.agents.AgentCommand
+import j3.agents.acp.ReadPlace
 import j3.checkpoints.Checkpoint
 import j3.checkpoints.Checkpoints
 import j3.checkpoints.RestoreResult
@@ -34,6 +35,14 @@ import j3.threads.Scratch
 import j3.threads.TurnOutcome
 import j3.usage.after
 import j3.threads.ThreadStore
+import j3.threads.VisitMessage
+import j3.threads.away
+import j3.threads.beginVisit
+import j3.threads.endVisit
+import j3.threads.undoVisit
+import j3.threads.visitBack
+import j3.threads.visitCannotReturn
+import j3.threads.visitReturns
 import j3.threads.TranscriptItem
 import j3.threads.TranscriptReducer
 import j3.threads.cutIsLast
@@ -242,6 +251,8 @@ class ThreadSession(
   private val secondPrompts: () -> Boolean = { true },
   /** Told once for each press of the user that sent a message to the agent with this id: j3 looks for a new version of it then. It returns at once. Not when a message leaves the queue. */
   private val onSent: (agentId: String, threadId: String) -> Unit = { _, _ -> },
+  /** What a stay in the agent's own terminal program needs (#30). */
+  private val visits: VisitLink = VisitLink.shared,
 ) {
   /** Who answers in this thread. Fixed from the first message on; before that [useAgent] can change it. */
   @Volatile private var agent: AgentDefinition = agent
@@ -1104,6 +1115,15 @@ class ThreadSession(
    */
   private var switching: Long? = null
 
+  /**
+   * The thread is on its way into the agent's own terminal program: from the press until the visit is noted with it, or given up.
+   * What it holds is what a change of agent holds. Guarded by [gate].
+   */
+  private var leaving = false
+
+  /** Whether nobody picks a message or starts a worker now: the agent changes, or the thread is in a terminal ([j3.threads.away]). Call under [gate]. */
+  private val heldAll: Boolean get() = switching != null || leaving || store.get(threadId)?.away == true
+
   /** The number of the turn that the last reservation found; -1 for none. Guarded by [gate]. */
   private var switchedIn = -1L
 
@@ -1129,7 +1149,7 @@ class ThreadSession(
    * agent sent for an agent before is passed over: it does not hold up those behind it.
    */
   private fun nextToGo(): Int {
-    if (switching != null) return -1
+    if (heldAll) return -1
     openingSegment()?.let { opens -> return pending.indexOfFirst { it.origin == MessageOrigin.USER && it.releasedFor == opens } }
     val at = pending.indexOfFirst { !forAnother(it) && !heldForWord(it) }
     return if (at >= 0 && pending[at].takenBack) -1 else at
@@ -1221,7 +1241,7 @@ class ThreadSession(
     val token = synchronized(gate) {
       // Read once: the settings can change at any moment, and the word was for the agent that is compared.
       val now = identityNow()
-      if (retired || switching != null || (seen != null && seen != now)) return
+      if (retired || heldAll || (seen != null && seen != now)) return
       val index = pending.indexOfFirst { it.message.id == id && it.message.from != null }
       if (index < 0) return
       val next = pending[index]
@@ -1255,7 +1275,7 @@ class ThreadSession(
 
   /** The step of [beginSwitch] itself. Call under [gate], and [tellDropped] after it. */
   private fun reserveSwitch(): Long? {
-    if (switching != null || retired) return null
+    if (heldAll || retired) return null
     // The turn that starts, or runs: when its message has not gone, it is taken back whatever becomes of the change.
     switchedIn = if (workerActive) turnNumber else -1
     // What j3 itself had to say was for the agent that is left.
@@ -1599,7 +1619,7 @@ class ThreadSession(
    * what that message finds. Null when the session is in use.
    */
   fun <T> whileUnused(block: () -> T): T? = synchronized(gate) {
-    if (workerActive || pending.isNotEmpty() || connection != null || receiving > 0) null else block()
+    if (workerActive || pending.isNotEmpty() || connection != null || receiving > 0 || heldAll) null else block()
   }
 
   /**
@@ -1978,7 +1998,7 @@ class ThreadSession(
     // The whole of it has the limit: a Stop can wait for an answer that is on its way to the agent.
     return withTimeoutOrNull(waitMs) {
       stop()
-      while (busy || synchronized(gate) { switching != null }) delay(20)
+      while (busy || synchronized(gate) { switching != null || leaving }) delay(20)
       // A snapshot that is still being taken would write the thread's refs again after they were removed.
       afterSnapshot?.join()
       // The block's own answer: without it, a session with no snapshot under way would read as one that did not stop.
@@ -2006,7 +2026,7 @@ class ThreadSession(
     val token = synchronized(gate) {
       retired = false
       publishHold()
-      if ((!ownDue && ownAside.isEmpty()) || workerActive || switching != null) return
+      if ((!ownDue && ownAside.isEmpty()) || workerActive || heldAll) return
       // A message that is on its way to the agent can come back: it waits as the others do.
       held = pending.isNotEmpty() || giving != null
       claim()
@@ -2050,7 +2070,7 @@ class ThreadSession(
       gateWait = null
       if (leftBy == null) leftBy = QueueHold.FAILED
       publishHold()
-      if (retired || switching != null || !scope.isActive || (!ownDue && ownAside.isEmpty())) return
+      if (retired || heldAll || !scope.isActive || (!ownDue && ownAside.isEmpty())) return
       claim()
     }
     launchWorker(next, held = true)
@@ -2077,7 +2097,7 @@ class ThreadSession(
       if (from != null && connection !== from) return
       ownDue = true
       if (ownSignalsHeldForTest) return
-      if (retired || workerActive || switching != null) return
+      if (retired || workerActive || heldAll) return
       // The messages that wait now were held for the user. This worker does not send them. One that is on its way to
       // the agent can come back, and waits with them.
       held = pending.isNotEmpty() || giving != null
@@ -2233,7 +2253,7 @@ class ThreadSession(
       if (left?.held == true && !workerActive) leftBy = QueueHold.STOPPED
       val takenBack = left?.held == true || (waitsAfter != null && waitsAfter != (stops to reservations)) || (forChange != null && switching != forChange && (lastChange != forChange || reservations != forChange))
       // While the agent changes nothing starts. A new agent is started by the user alone.
-      val waits = workerActive || switching != null || takenBack || (origin != MessageOrigin.USER && (openingSegment() != null || heldForWord(Pending(message, onAccepted, origin = origin))))
+      val waits = workerActive || heldAll || takenBack || (origin != MessageOrigin.USER && (openingSegment() != null || heldForWord(Pending(message, onAccepted, origin = origin))))
       val token = if (waits) null else claim()
       alone = durable && token != null && pending.isNotEmpty()
       if (alone) behindOwn = true
@@ -2276,6 +2296,7 @@ class ThreadSession(
     }
     if (persistHeld) syncHeldOnDisk()
     if (token == null && origin != MessageOrigin.USER) noteThreadsHeld()
+    if (origin == MessageOrigin.USER) _visitNotStarted.value = false
     if (token is Long) launchWorker(token, alone = alone) else heldLook.trySend(Unit)
     // One that did not get into a turn was told of there. During a change of agent the thread has the old one still.
     if (origin == MessageOrigin.USER && !steered && !changing) sent()
@@ -2305,7 +2326,7 @@ class ThreadSession(
     if (text.isBlank()) return false
     val token = synchronized(gate) {
       // Not while the agent changes, and not to one that the user has not started yet.
-      if (retired || workerActive || pending.isNotEmpty() || switching != null || openingSegment() != null || (to != null && connection !== to)) return false
+      if (retired || workerActive || pending.isNotEmpty() || heldAll || openingSegment() != null || (to != null && connection !== to)) return false
       val queued = QueuedMessage(UUID.randomUUID().toString(), text)
       // A Stop's message: its turn is a control turn (#79 Call 7).
       if (control) controlIds[queued.id] = to ?: connection ?: Unit
@@ -2342,6 +2363,7 @@ class ThreadSession(
       check(!retired) { "The thread is being deleted." }
       check(!workerActive) { "A turn is already running." }
       check(switching == null) { "The agent is being changed." }
+      check(!heldAll) { "The thread goes on in the terminal." }
       pending.addFirst(Pending(QueuedMessage(UUID.randomUUID().toString(), message.text, message.attachments, message.selections, message.selectionsFolder, message.runCard, message.quotes), onAccepted, immediate = true, sentNow = true).also { it.releasedFor = openingSegment() })
       publishQueued()
       claim()
@@ -2754,7 +2776,7 @@ class ThreadSession(
         val index = pending.indexOfFirst { it.message.id == id }
         if (index < 0) return
         // The user confirmed a change of agent: the message stays where it is, and the old agent does not get it.
-        if (switching != null || pressed != (reservations to store.get(threadId)?.segment)) return
+        if (heldAll || pressed != (reservations to store.get(threadId)?.segment)) return
         givingNow()?.let { return@synchronized it }
         if (workerActive && turnNumber != looked) {
           later = true
@@ -2861,7 +2883,7 @@ class ThreadSession(
         if (givingPending === next) givingPending = null
       }
       publishQueued()
-      if (!workerActive && !retired && switching == null && given.seen == (stops to reservations)) token = claim()
+      if (!workerActive && !retired && !heldAll && given.seen == (stops to reservations)) token = claim()
       waits = given.pressed && outcome == SteerOutcome.UNSUPPORTED && workerActive && token == null && given.seen == (stops to reservations)
     }
     try {
@@ -3126,7 +3148,7 @@ class ThreadSession(
           // A thread that is being deleted takes no own turn.
           // An own turn that was put aside is read also when its connection is gone: its events have an end then.
           // Nor does a thread whose agent changes: the change reads what is left of them.
-          val takes = !retired && switching == null
+          val takes = !retired && !heldAll
           val aside = if (takes) ownAside.removeFirstOrNull() else null
           val agent = aside?.first ?: connection
           own = aside?.second ?: if (takes) agent?.takeOwnTurn() else null
@@ -3409,7 +3431,7 @@ class ThreadSession(
 
   /** What holds the messages that wait. The rules are those of [nextToGo], [mayGive] and the worker: here they are only said. Call under [gate]. */
   private fun queueHold(): QueueHold? {
-    if (retired || switching != null) return null
+    if (retired || heldAll) return null
     val first = firstToGo() ?: return null
     // Kept for the user, by the message itself or by the worker.
     val left = if (first.origin == MessageOrigin.AUTO && first.takenBack) QueueHold.AUTO else leftBy ?: if (heldByStop(first)) QueueHold.STOPPED else QueueHold.WAITS
@@ -5365,7 +5387,7 @@ class ThreadSession(
     // Read before the lock: it reads the conversation. A message in the queue is asked about first, as this counts the replies.
     val prompt = if (!offerRules(ended).request || synchronized(gate) { pending.isNotEmpty() }) null else requestAfter(thread)
     synchronized(gate) {
-      if (retired || switching != null || number != _offers.value || suggesting?.isOn == false) return
+      if (retired || heldAll || number != _offers.value || suggesting?.isOn == false) return
       replies.ended(
         ended.copy(number = number), requests = prompt != null,
         asked = connection != null && connection === askedForSuggestions && suggesting?.waitsFor(thread.agentId) == true,
@@ -5415,6 +5437,238 @@ class ThreadSession(
       LOG.warn("j3: no snapshot $label of thread $threadId", e)
       j3.checkpoints.TakeResult.Failed
     }
+  }
+
+  /** Whether the last try to go on in a terminal started no program: the chat says so until the next message or try. */
+  val visitNotStarted: StateFlow<Boolean> get() = _visitNotStarted
+  private val _visitNotStarted = MutableStateFlow(false)
+
+  internal fun referredForTest(): Set<Int> = referredCheckpoints()
+
+  /** The visit whose conversation the next start of the agent of [thread] opens, and no other; null for a thread that was in no terminal since its last start. */
+  private fun visitToOpen(thread: j3.threads.J3Thread): j3.threads.TerminalVisit? =
+    thread.visit?.takeIf { !it.state.holds && it.agentId == thread.agentId && it.sessionId == thread.sessionId }
+
+  /** Why the thread cannot go on in the agent's own terminal program now; null when it can. The program itself is not looked for. Not for the UI thread. */
+  fun visitRefusal(): VisitRefusal? {
+    val thread = store.get(threadId) ?: return VisitRefusal.CLOSED
+    val session = thread.sessionId
+    return when {
+      thread.state == ThreadState.SETTLED || thread.archivedAt != null || synchronized(gate) { retired } -> VisitRefusal.CLOSED
+      thread.isReview -> VisitRefusal.REVIEW
+      !visits.goes(thread.agentId) -> VisitRefusal.AGENT
+      thread.away -> VisitRefusal.AWAY
+      thread.opening -> VisitRefusal.SWITCHING
+      else -> synchronized(transcriptOrder) { synchronized(gate) { heldByWork() } }
+      ?: when {
+        // Its agent gets the conversation as text with the next message: what it has now is not the thread's.
+        session == null || thread.handoffDue || !visits.canGo(thread.agentId, session) -> VisitRefusal.NO_SESSION
+        thread.agentId.startsWith("codex") && thread.permissionMode == PermissionMode.PLAN -> VisitRefusal.PLAN
+        !Files.isDirectory(Path.of(thread.workDir)) -> VisitRefusal.FOLDER
+        else -> null
+      }
+    }
+  }
+
+  /** What of the session itself keeps the thread here. Call under [transcriptOrder] and [gate]. */
+  private fun heldByWork(): VisitRefusal? = when {
+    leaving -> VisitRefusal.AWAY
+    switching != null -> VisitRefusal.SWITCHING
+    waitingForUser() -> VisitRefusal.QUESTION
+    workerActive -> VisitRefusal.WORKING
+    pending.isNotEmpty() || receiving > 0 || giving?.isCompleted == false -> VisitRefusal.WAITING
+    _liveWork.value.live.isNotEmpty() || connection?.let(::isUnsettled) == true -> VisitRefusal.BACKGROUND
+    else -> null
+  }
+
+  /**
+   * The thread goes on in the agent's own program (#30): from here on no message reaches the agent, and what comes waits.
+   * The agent of j3 is closed, and the end of its processes waited for: two writers would spoil the conversation. Then
+   * j3 notes how far it knows the record and how the folder is, and only then does [start] start the program in a
+   * terminal. Whatever goes wrong before that leaves the thread as it was. The end of the program is the way back.
+   */
+  internal suspend fun handOver(start: suspend (visit: j3.threads.TerminalVisit, folder: String) -> VisitStart): HandOver = withContext(Dispatchers.IO) {
+    swept.join()
+    // The thread says that it is idle a moment before its worker lets go.
+    val until = System.currentTimeMillis() + FINISHING_WAIT_MS
+    while (busy && finishing() && System.currentTimeMillis() < until) delay(10)
+    visitRefusal()?.let { return@withContext HandOver.Refused(it) }
+    val seen = synchronized(transcriptOrder) { synchronized(gate) {
+      heldByWork()?.let { return@withContext HandOver.Refused(it) }
+      if (retired) return@withContext HandOver.Refused(VisitRefusal.CLOSED)
+      leaving = true
+      stopRequested = false
+      // An agent that was let go a moment ago can still run, too.
+      closings += letGo.filter { it !in closings && !hasEnded(it) }
+      endOffers()
+      publishHold()
+      stops to closes.get()
+    } }
+    _visitNotStarted.value = false
+    fun over() = synchronized(gate) { retired || (stops to closes.get()) != seen }
+    try {
+      val result = withContext(NonCancellable) { leave(::over, seen.second, start) }
+      if (result is HandOver.NotStarted) _visitNotStarted.value = true
+      result
+    }
+    finally {
+      synchronized(gate) { leaving = false }
+      goOn(seen.second)
+    }
+  }
+
+  private suspend fun leave(over: () -> Boolean, closesBefore: Int, start: suspend (j3.threads.TerminalVisit, String) -> VisitStart): HandOver {
+    dropConnection()
+    settleAside()
+    if (awaitClosings(closesBefore) != null) return HandOver.NotClosed
+    if (over()) return HandOver.Ended
+    val thread = store.get(threadId) ?: return HandOver.Ended
+    val session = thread.sessionId ?: return HandOver.Refused(VisitRefusal.NO_SESSION)
+    val folder = thread.workDir
+    if (!Files.isDirectory(Path.of(folder))) return HandOver.Refused(VisitRefusal.FOLDER)
+    val (place, taken) = coroutineScope {
+      val read = async { visits.read(agent, session, Path.of(folder), null)?.place }
+      val taken = async { snapshotForVisit("before the terminal") }
+      read.await() to taken.await()
+    }
+    if (over()) return HandOver.Ended
+    val visit = j3.threads.TerminalVisit(UUID.randomUUID().toString(), thread.agentId, session, place?.cursor, place?.lastId, taken?.index, System.currentTimeMillis(), j3.threads.VisitState.IN_TERMINAL)
+    val before = thread.visit
+    // Known before it is noted: a session of the thread that is made meanwhile waits for it, and does not take the thread back.
+    val run = VisitLink.Run(visit.id, before)
+    visits.runs[threadId] = run
+    fun none() {
+      store.undoVisit(threadId, visit.id, before)
+      visits.runs.remove(threadId, run)
+      run.ended.complete(null)
+    }
+    var ended: kotlinx.coroutines.Deferred<Int?>? = null
+    try {
+      // On the disk before the program can write: j3 may not live to see its end.
+      if (!store.beginVisit(threadId, visit)) return HandOver.NotStarted(null)
+      if (over()) return HandOver.Ended
+      val started = start(visit, folder)
+      ended = started.ended ?: return HandOver.NotStarted(started.problem)
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      LOG.warn("j3: the terminal of an agent's own program did not start (${e.javaClass.simpleName})")
+      return HandOver.NotStarted((e as? j3.agents.AgentStartProblem)?.message)
+    }
+    finally {
+      if (ended == null) none()
+    }
+    follow(run, closesBefore)
+    scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { run.ended.complete(ended.await()) }
+    return HandOver.InTerminal
+  }
+
+  /** Waits for the end of the program of [run], and takes the thread back then. A session that was closed meanwhile only notes the end: the next one takes the thread back. */
+  private fun follow(run: VisitLink.Run, closesBefore: Int) {
+    scope.launch(Dispatchers.IO) {
+      val exit = run.ended.await()
+      try {
+        if (exit != null) store.visitReturns(threadId, run.visitId, System.currentTimeMillis())
+        // Nothing ever ran there: there is nothing to come back from.
+        else if (store.undoVisit(threadId, run.visitId, run.before)) _visitNotStarted.value = true
+      }
+      finally {
+        visits.runs.remove(threadId, run)
+      }
+      if (closes.get() != closesBefore) return@launch
+      if (exit != null) comeBack(closesBefore) else goOn(closesBefore)
+    }
+  }
+
+  /** A session that is made for a thread in the terminal waits for the program that runs there. For any other visit that is not over it takes the thread back. */
+  private fun takeUpVisit() {
+    val visit = store.get(threadId)?.visit?.takeIf { it.state.holds } ?: return
+    val run = visits.runs[threadId]?.takeIf { it.visitId == visit.id }
+    val closesBefore = closes.get()
+    if (run != null) return follow(run, closesBefore)
+    scope.launch(Dispatchers.IO) {
+      store.visitReturns(threadId, visit.id, System.currentTimeMillis())
+      comeBack(closesBefore)
+    }
+  }
+
+  private val comingBack = Mutex()
+
+  /**
+   * Takes the thread back after a stay in the terminal: the line of the visit, with what changed and what was said there, in
+   * one write, and then the thread is free. It starts nothing for that. When j3 ends in the middle, the next start does
+   * it again: the line has the id of the visit, so there is never a second one.
+   */
+  private suspend fun comeBack(closesBefore: Int): Unit = comingBack.withLock {
+    val thread = store.get(threadId) ?: return
+    val visit = thread.visit?.takeIf { it.state == j3.threads.VisitState.RETURNING } ?: return
+    if (store.transcript(threadId).none { it.key == visitKey(visit) }) {
+      val folder = thread.workDir
+      val there = Files.isDirectory(Path.of(folder))
+      val (read, taken) = coroutineScope {
+        val read = async { if (there) agentNow(visit.agentId)?.let { visits.read(it, visit.sessionId, Path.of(folder), ReadPlace(visit.cursor, visit.lastMessageId)) } else null }
+        val taken = async { if (there && visit.checkpoint != null) snapshotForVisit("after the terminal") else null }
+        read.await() to taken.await()
+      }
+      val files = if (taken == null) null else changedBetween(folder, visit.checkpoint, taken)
+      val messages = read?.messages.orEmpty().map { VisitMessage(it.user, it.text) }
+      // j3 did not see its end, and nothing happened there: maybe nothing ever ran.
+      val nothing = visit.endedAt == null && read != null && messages.isEmpty() && (files ?: 0) == 0
+      if (!nothing) {
+        val line = TranscriptItem.Visit(visitKey(visit), visit.agentId, visit.startedAt, visit.endedAt, files, visit.checkpoint, taken?.index, messages)
+        if (store.get(threadId) == null) return
+        // A disk that refuses it: the running app has it, and the file gets it with the next line.
+        if (!store.appendFlushed(threadId, line)) store.append(threadId, line)
+      }
+      filesChanged(folder)
+    }
+    store.visitBack(threadId, visit.id)
+    goOn(closesBefore)
+  }
+
+  /** The snapshot of the thread's folder [label], after the one of the last turn; null when there is none. */
+  private suspend fun snapshotForVisit(label: String): j3.checkpoints.Checkpoint? {
+    afterSnapshot?.join()
+    return (takeSnapshot(snapshotFolder(), label) as? j3.checkpoints.TakeResult.Done)?.taken?.snapshot
+  }
+
+  /** How many files of [folder] differ between the snapshot with the number [before] and [after]; null when that cannot be told. */
+  private suspend fun changedBetween(folder: String, before: Int?, after: j3.checkpoints.Checkpoint): Int? = withTimeoutOrNull(snapshotLimitMs) {
+    kotlinx.coroutines.runInterruptible {
+      val snapshots = checkpoints(folder)
+      val from = snapshots.list().firstOrNull { it.index == before } ?: return@runInterruptible null
+      (snapshots.compare(from, after) as? j3.checkpoints.ComparisonResult.Done)?.paths?.size
+    }
+  }
+
+  /** Lets go on what waited while the thread was in the terminal, or on its way. Not in a session that was closed since ([closesBefore]): the next one has it. */
+  private fun goOn(closesBefore: Int) {
+    var held = false
+    val token = synchronized(gate) {
+      publishHold()
+      if (retired || workerActive || heldAll || closes.get() != closesBefore) return
+      if (nextToGo() < 0) {
+        if (!ownDue && ownAside.isEmpty()) return
+        held = true
+      }
+      claim()
+    }
+    launchWorker(token, held)
+  }
+
+  /** The user tries once more to open the conversation of the visit: what waits goes, else the next message does it. */
+  internal fun tryReturnAgain() {
+    val visit = store.get(threadId)?.visit?.takeIf { it.state == j3.threads.VisitState.CANNOT_RETURN } ?: return
+    if (store.visitBack(threadId, visit.id)) goOn(closes.get())
+  }
+
+  /** The user gives the conversation that does not open again up: the agent begins a new one, and gets what the thread shows. False when that is not the case any more. */
+  internal suspend fun startNewAfterVisit(): Boolean {
+    val visit = store.get(threadId)?.visit?.takeIf { it.state == j3.threads.VisitState.CANNOT_RETURN } ?: return false
+    endAgentSession()
+    if (!store.endVisit(threadId, visit.id)) return false
+    goOn(closes.get())
+    return true
   }
 
   /** How long the looks at the folder of a review may take at one end, the waits for other git commands of j3 included: the next message waits for them. */
@@ -5578,7 +5832,7 @@ class ThreadSession(
     var waited = 0
     val token = synchronized(gate) {
       if (workerActive && !retired && finishing() && System.currentTimeMillis() >= until) LOG.info("j3: thread $threadId was still finishing its turn after $FINISHING_WAIT_MS ms; the press did nothing")
-      if (retired || workerActive || switching != null) return null
+      if (retired || workerActive || heldAll) return null
       // Not as a worker claims the session: messages that a Stop left waiting are not sent on because of this.
       workerActive = true
       claimedAside = true
@@ -5601,9 +5855,9 @@ class ThreadSession(
         // What was sent meanwhile goes out now, as it would have without this. Not when messages waited before:
         // those are held until the user says so, and what arrived waits with them, where it is seen. Not after a Stop.
         // A "Send now" during this is not a Stop: it asked for the message to go out when this ends.
-        else if (retired || switching != null || pending.isEmpty() || (!preempt && (waited > 0 || stopRequested))) {
+        else if (retired || heldAll || pending.isEmpty() || (!preempt && (waited > 0 || stopRequested))) {
           // The agent opened a turn by itself meanwhile: a worker takes it, and sends no message that waits.
-          if (!retired && ownDue && switching == null) pending.isNotEmpty()
+          if (!retired && ownDue && !heldAll) pending.isNotEmpty()
           else {
             workerActive = false
             preempt = false
@@ -5910,6 +6164,8 @@ class ThreadSession(
   private fun referredCheckpoints(): Set<Int> {
     val items = store.transcript(threadId)
     val referred = items.mapNotNullTo(HashSet()) { (it as? TranscriptItem.UserMessage)?.checkpoint }
+    // The two sides of a stay in the terminal, also of one that is not over.
+    referred += listOfNotNull(store.get(threadId)?.visit?.checkpoint) + items.filterIsInstance<TranscriptItem.Visit>().flatMap { listOfNotNull(it.before, it.after) }
     // The two sides of a line that says what changed during a review.
     referred += reviewLooks.referred(items)
     // The way back from a cut, for as long as the cut can be undone.
@@ -7400,7 +7656,7 @@ class ThreadSession(
       // The worker that ended meanwhile left what waits for the user: that is said and kept no more, and it goes.
       val token = synchronized(gate) {
         publishHold()
-        if (noted && !retired && !workerActive && switching == null && leftBy == null && nextToGo() >= 0) claim() else null
+        if (noted && !retired && !workerActive && !heldAll && leftBy == null && nextToGo() >= 0) claim() else null
       }
       token?.let { launchWorker(it) }
       return
@@ -8085,11 +8341,14 @@ class ThreadSession(
       val suggests = suggesting?.isOn == true && usersThread(thread)
       if (suggests) fresh.askForSuggestions { suggesting.isOn }
       fresh.takeSecondPrompts(secondPrompts)
+      // After a stay in the terminal the conversation goes on there or not at all: a new one would not know what was said.
+      if (visitToOpen(thread) != null) fresh.resumeOnly()
       val info = if (tools == null) fresh.start(Path.of(thread.workDir), thread.sessionId, said) else fresh.start(Path.of(thread.workDir), thread.sessionId, said, tools)
       if (fresh is j3.agents.acp.ProcessAgentConnection) {
         fresh.started?.process?.let { j3.ui.web.PreviewRoots.started(threadId, it, agent = true) }
       }
       if (ended()) return endedNotice()
+      if (visitToOpen(thread) != null && !info.resumed) throw j3.agents.SessionNotResumed("The agent began another conversation.")
       resumed = info.resumed
       _models.value = info.models
       // What was offered before this start: a pick was made from it.
@@ -8231,6 +8490,7 @@ class ThreadSession(
       rethrowControlFlowException(e)
       // A start that a Stop or a close ended fails as a closed agent does: the thread says why it ended instead.
       if (ended()) return endedNotice()
+      if (e is j3.agents.SessionNotResumed) visitToOpen(thread)?.let { store.visitCannotReturn(threadId, it.id, elsewhere = e is j3.agents.SessionInUse) }
       return didNotStart(e, thread, reducer, fresh.programVersion)
     }
     finally {
@@ -8272,7 +8532,7 @@ class ThreadSession(
       }
       else it.nameToSend
       it.copy(sessionId = made.info.sessionId, usage = if (made.info.resumed) it.usage else it.usage?.afterSession(), modelId = made.model, modelUnlisted = made.modelUnlisted,
-              effortId = made.effort, handoffDue = it.handoffDue || lost, openingAs = nextOpeningAs, nameToSend = nextNameToSend)
+              effortId = made.effort, visit = it.visit?.takeIf { visit -> visit.state.holds }, handoffDue = it.handoffDue || lost, openingAs = nextOpeningAs, nameToSend = nextNameToSend)
     }
     if (!takes) return false
     if (lost) sessionLost = true
@@ -9123,7 +9383,7 @@ class ThreadSession(
       val closing = Closing(this.agent.name, agent.ended, agent.exited, emptyList())
       letGo.removeAll(::hasEnded)
       letGo += closing
-      if (switching != null || agent === replaced) closings += closing
+      if (switching != null || leaving || agent === replaced) closings += closing
     }
     true
   }
@@ -9258,6 +9518,11 @@ class ThreadSession(
     private const val REVIEW_REFUSES = "j3-refuse"
     /** The least time that dropping old snapshots gets, in milliseconds. */
     private const val PRUNE_LEAST_MS = 2_000L
+  }
+
+  init {
+    // Last: all that it needs of the session is there.
+    takeUpVisit()
   }
 }
 

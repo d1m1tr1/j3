@@ -6,6 +6,9 @@ class OwnTerminal(val argv: List<String>, val env: Map<String, String>)
 /** A session id as Claude Code and Codex make it. Anything else is given to no program. */
 private val SESSION_ID = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
+/** Whether j3 knows how the program of [agentId] goes on with a session: the trial of 26 December 2026 was made with these two. */
+internal fun goesOnInTerminal(agentId: String): Boolean = agentId == "claude" || agentId == "codex"
+
 /**
  * What the program of [agentId] is told to go on with its session [sessionId]; null for an agent that j3 does not
  * know to do that, and for an id that has not the form of one. Codex goes without its background server, which could

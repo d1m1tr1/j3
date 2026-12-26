@@ -156,9 +156,14 @@ internal class SwitchAgents(private val claudeId: String = "claude-test", privat
       return quiet
     }
 
+    /** Whether the session said that it wants the session it names, and no other. */
+    @Volatile var onlyResume = false
+    override fun resumeOnly() { onlyResume = true }
+
     override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit): SessionInfo {
       askedToResume = resumeSessionId
       plan.onStart()
+      if (onlyResume && (resumeSessionId == null || !plan.resumes(resumeSessionId))) throw j3.agents.SessionNotResumed("not opened")
       val resumed = resumeSessionId != null && plan.resumes(resumeSessionId)
       val id = if (resumed) resumeSessionId!! else plan.session?.takeIf { agentId == claudeId } ?: "$agentId-${sessions.incrementAndGet()}"
       session = id
