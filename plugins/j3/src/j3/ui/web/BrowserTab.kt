@@ -64,6 +64,8 @@ internal class BrowserTabFile(
   @Volatile var offered: String? = null,
   /** True while the tab was opened by the user and has never been shared with an agent (#124). */
   @Volatile var userOnly: Boolean = false,
+  /** Optional one-shot callback when the browser engine fails during startup before any page loads (#129). */
+  @Volatile var onStartupFailure: (() -> Unit)? = null,
 ) : LightVirtualFile("browser-$tabId", BrowserFileType, "") {
   /** The title of the page, or its site: what the tab says, and the bottom bar. */
   val captions = MutableStateFlow(browserTitle(local?.file?.fileName?.toString().orEmpty(), address))
@@ -110,7 +112,7 @@ internal class BrowserEditorProvider : FileEditorProvider, DumbAware {
 private class BrowserEditor(private val project: Project, private val tab: BrowserTabFile) : FileEditorBase() {
   private val scope = CoroutineScope(Dispatchers.EDT)
   private val noThread = !hasThread(tab.threadId)
-  private val view = createBrowserView(project, tab.threadId, tab.tabId, tab.currentAddress, tab.agentCreated, tab.local, tab.takenOver, tab.segment, tab.offered, userOnly = tab.userOnly) {
+  private val view = createBrowserView(project, tab.threadId, tab.tabId, tab.currentAddress, tab.agentCreated, tab.local, tab.takenOver, tab.segment, tab.offered, userOnly = tab.userOnly, onStartupFailure = tab.onStartupFailure) {
     tab.takenOver = it.takenOver
     tab.segment = it.segment
     tab.offered = it.offered
@@ -233,6 +235,7 @@ internal fun tabTitle(title: String, address: String, local: LocalHtml?): String
 internal fun openBrowserTab(
   project: Project, threadId: String, address: String = "", agentCreated: Boolean = false, takenOver: Boolean = false,
   segment: Int = threadSegment(threadId), offered: Boolean = false, userOnly: Boolean = false,
+  onStartupFailure: (() -> Unit)? = null,
 ): BrowserTabFile? {
   ApplicationManager.getApplication().assertIsDispatchThread()
   if (!SystemInfo.isMac || project.isDisposed || !J3Workspace.isWorkspace(project) || !browserEnabled()) return null
@@ -241,6 +244,7 @@ internal fun openBrowserTab(
   val file = BrowserTabFile(
     threadId, agentCreated, url, takenOver = locked, segment = segment,
     offered = if (offered) browserOrigin(url) else null, userOnly = locked && (userOnly || !hasThread(threadId)),
+    onStartupFailure = onStartupFailure,
   )
   val editors = FileEditorManager.getInstance(project).openFile(file, true)
   return file.takeIf { editors.any { it is BrowserEditor } }

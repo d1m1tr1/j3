@@ -123,6 +123,18 @@ internal fun popupAllowed(agentCreated: Boolean, control: BrowserControl, gestur
   return userDriven && gesture != false
 }
 
+/**
+ * Control and privacy flags for a child tab opened by a link or popup from an existing tab (#124):
+ * - A user-created tab not actively controlled by an agent (`!agentCreated && control != AGENT`) always opens private (`takenOver = true, userOnly = true`).
+ * - A tab under user control preserves `userOnly`.
+ * - A tab actively controlled by an agent stays shared as before.
+ */
+internal fun childTabFlags(agentCreated: Boolean, control: BrowserControl, userOnly: Boolean): Pair<Boolean, Boolean> = when {
+  !agentCreated && control != BrowserControl.AGENT -> true to true
+  control == BrowserControl.USER -> true to userOnly
+  else -> false to false
+}
+
 /** The segment of [thread] now: one agent's time in it. */
 internal fun threadSegment(thread: String): Int = if (!hasThread(thread)) 0 else j3.sessions.ThreadSessions.getInstance().store.get(thread)?.segment ?: 0
 
@@ -171,11 +183,11 @@ internal fun createBrowserView(
   project: Project, threadId: String, tabId: String, address: String, agentCreated: Boolean, local: LocalHtml? = null,
   takenOver: Boolean = false, segment: Int = threadSegment(threadId), offered: String? = null,
   engine: WebEngine? = engines.extensionList.firstOrNull(), segmentNow: () -> Int = { threadSegment(threadId) }, host: TabHost = appHost(project, threadId),
-  userOnly: Boolean = false,
+  userOnly: Boolean = false, onStartupFailure: (() -> Unit)? = null,
   keeps: (BrowserKept) -> Unit = {},
 ): LiveTab {
   val locked = !hasThread(threadId) || startsTakenOver(takenOver, segment, segmentNow())
-  val tab = LiveTab(project, threadId, tabId, agentCreated, engine, local, locked, segment, segmentNow, offered, host, locked && (userOnly || !hasThread(threadId)), keeps)
+  val tab = LiveTab(project, threadId, tabId, agentCreated, engine, local, locked, segment, segmentNow, offered, host, locked && (userOnly || !hasThread(threadId)), onStartupFailure, keeps)
   tab.start(address)
   return tab
 }
@@ -184,7 +196,7 @@ internal fun createBrowserView(
 internal class LiveTab(
   val project: Project, val owner: String, val id: String, val agentCreated: Boolean, val engine: WebEngine?, private val local: LocalHtml?,
   takenOver: Boolean, segment: Int, private val segmentNow: () -> Int, private val offered: String?, private val host: TabHost,
-  userOnly: Boolean = false, private val keeps: (BrowserKept) -> Unit,
+  userOnly: Boolean = false, private val onStartupFailure: (() -> Unit)? = null, private val keeps: (BrowserKept) -> Unit,
 ) : BrowserView, WebEvents {
   override val state = MutableStateFlow(BrowserState(control = if (takenOver) BrowserControl.USER else BrowserControl.NONE, userOnly = takenOver && userOnly))
   private var page: WebPage? = null
@@ -315,12 +327,19 @@ internal class LiveTab(
       if (url.startsWith("https://${local.host}/")) load(url)
       return
     }
-    openBeside(NewTab(url, agentCreated, takenOver = control == BrowserControl.USER, access.segment, offered = false))
+    val (takenOver, keepUserOnly) = childTabFlags(agentCreated, control, state.value.userOnly)
+    openBeside(NewTab(url, agentCreated, takenOver = takenOver, access.segment, offered = false, userOnly = keepUserOnly))
   }
 
   override fun blocked(reason: String, address: String?) {
     if (closed) return
     if (address != null) show { it.refusedAt(address) }
+    // Async engine startup failure before any page loaded: trigger fallback (e.g. open in system browser once).
+    val startupFallback = onStartupFailure
+    if (address == null && !state.value.loaded && startupFallback != null) {
+      startupFallback()
+      return
+    }
     state.update { it.copy(notice = reason) }
   }
 
@@ -342,8 +361,8 @@ internal class LiveTab(
     load(url)
   }
 
-  /** A page from a file cannot leave its file: [url] gets a tab of its own, of the user and with their sign-ins. */
-  private fun beside(url: String) = openBeside(NewTab(url, agentCreated = false, takenOver = state.value.control == BrowserControl.USER, access.segment, offered = true))
+  /** A page from a file cannot leave its file: [url] gets a tab of its own, of the user and with their sign-ins (#124). */
+  private fun beside(url: String) = openBeside(NewTab(url, agentCreated = false, takenOver = true, access.segment, offered = true, userOnly = true))
 
   private fun openBeside(tab: NewTab) {
     if (!popupRoom(tabs.values.count { it.owner == owner })) return blocked("This thread has too many tabs. Close one first.")
@@ -415,7 +434,8 @@ internal class LiveTab(
   override fun openInTab(url: String, spot: WebSpot): Boolean {
     if (!still(spot) || !webAddress(url)) return false
     // The profile of the tab: a page from a file has a private one, and its links are not followed with the user's sign-ins.
-    openBeside(NewTab(url, agentCreated || local != null, takenOver = state.value.control == BrowserControl.USER, access.segment, offered = false))
+    val (takenOver, keepUserOnly) = childTabFlags(agentCreated, state.value.control, state.value.userOnly)
+    openBeside(NewTab(url, agentCreated || local != null, takenOver = takenOver, access.segment, offered = false, userOnly = keepUserOnly))
     return true
   }
 
@@ -440,10 +460,11 @@ internal class LiveTab(
   override fun developerTools() { page?.developerTools() }
   override fun takeOver() {
     access.takeOver()
-    keep(takenOver = true, userOnly = false)
+    val keepUserOnly = state.value.userOnly
+    keep(takenOver = true, userOnly = keepUserOnly)
     page?.diagnosticsEnabled(false)
     val clearAgentSize = state.value.pageSize?.byAgent == true
-    state.update { it.copy(control = BrowserControl.USER, userOnly = false, actedIn = null, pageSize = if (clearAgentSize) null else it.pageSize) }
+    state.update { it.copy(control = BrowserControl.USER, userOnly = keepUserOnly, actedIn = null, pageSize = if (clearAgentSize) null else it.pageSize) }
     if (clearAgentSize) page?.pageSize(null)
   }
 
