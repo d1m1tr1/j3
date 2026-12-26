@@ -189,7 +189,7 @@ fun identityOf(real: String, regular: Boolean, key: Any?): FileIdentity? = if (r
  */
 fun fileIdentity(path: String, folder: String): FileIdentity? = try {
   realInside(path, folder)?.let { real ->
-    val attributes = java.nio.file.Files.readAttributes(real, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    val attributes = j3.disk.attributesOf(real, java.nio.file.LinkOption.NOFOLLOW_LINKS)
     identityOf(real.form(), attributes.isRegularFile, attributes.fileKey())
   }
 }
@@ -203,7 +203,7 @@ catch (_: Exception) {
  */
 fun identityAt(path: String): FileIdentity? = try {
   val real = java.nio.file.Path.of(path).toRealPath()
-  val attributes = java.nio.file.Files.readAttributes(real, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+  val attributes = j3.disk.attributesOf(real, java.nio.file.LinkOption.NOFOLLOW_LINKS)
   identityOf(real.form(), attributes.isRegularFile, attributes.fileKey())
 }
 catch (_: Exception) {

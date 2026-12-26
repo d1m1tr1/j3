@@ -48,6 +48,16 @@ internal fun isLink(path: Path): Boolean =
     true
   }
 
+/** Whether a folder lies at [path] itself: not a link to one, and not a junction of Windows. False when it cannot be looked at. */
+internal fun isRealFolder(path: Path): Boolean =
+  if (!ON_WINDOWS) Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)
+  else try {
+    factsOf(path, arrayOf(LinkOption.NOFOLLOW_LINKS)).isDirectory
+  }
+  catch (_: IOException) {
+    false
+  }
+
 /** How many names the file at [path] has; null when the disk does not say. */
 internal fun linksOf(path: Path, vararg options: LinkOption): Int? =
   if (ON_WINDOWS) factsOf(path, options).links else Files.getAttribute(path, "unix:nlink", *options) as? Int

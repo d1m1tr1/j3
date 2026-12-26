@@ -38,13 +38,15 @@ fun listDisk(given: Path, limit: Int = 200_000): DiskListing {
   // A link spelled `link/.` is the link all the same.
   val root = ownPath(given)
   val out = ArrayList<Listed>()
-  if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return DiskListing(out, true)
+  if (j3.disk.isLink(root) || !j3.disk.isRealFolder(root)) return DiskListing(out, true)
   var complete = true
   var folders = 0
   try {
     Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
       override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
         if (dir != root && skippedByName(dir.fileName.toString())) return FileVisitResult.SKIP_SUBTREE
+        // A junction of Windows leads elsewhere, as a link does; the JDK calls it a folder that is something else too, as it does a folder of a cloud disk.
+        if (dir != root && attrs.isOther && j3.disk.isLink(dir)) return FileVisitResult.SKIP_SUBTREE
         // A folder with a `.git` of its own is another repository (a submodule, a nested one): it is listed when it is a root itself.
         if (dir != root && Files.exists(dir.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) return FileVisitResult.SKIP_SUBTREE
         if (++folders > limit) {
@@ -130,7 +132,7 @@ internal fun ownFileSystem(given: FileSystem = FileSystems.getDefault(), path: S
 
 /** What the system knows the folder at [path] by, read without following a link; null where it gives no key or the folder cannot be looked at. */
 private fun keyOf(path: Path): Any? = try {
-  Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
+  j3.disk.attributesOf(path, LinkOption.NOFOLLOW_LINKS).fileKey()
 }
 catch (_: IOException) {
   null
@@ -169,15 +171,15 @@ private fun relativeOf(root: Path, file: Path): String = root.relativize(file).j
  * folder; else null. Every step is checked, the root itself too, so a linked folder is not walked through either.
  */
 private fun inside(root: Path, relative: String, file: Boolean): Path? {
-  if (!safeRelative(relative) || Files.isSymbolicLink(root)) return null
+  if (!safeRelative(relative) || j3.disk.isLink(root)) return null
   var at = root
   if (relative.isNotEmpty()) {
     for (part in relative.split('/')) {
       at = at.resolve(part)
-      if (Files.isSymbolicLink(at)) return null
+      if (j3.disk.isLink(at)) return null
     }
   }
-  val ok = if (file) Files.isRegularFile(at, LinkOption.NOFOLLOW_LINKS) else Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS)
+  val ok = if (file) Files.isRegularFile(at, LinkOption.NOFOLLOW_LINKS) else j3.disk.isRealFolder(at)
   return if (ok) at else null
 }
 
@@ -203,7 +205,7 @@ class DiskReader(
 
   /** The root's real path as it was when this reader was made; null when the root is a link or is not there. */
   private val realRoot: Path? = try {
-    if (expected != null) root.fileSystem.getPath(expected.real) else if (Files.isSymbolicLink(root)) null else root.toRealPath()
+    if (expected != null) root.fileSystem.getPath(expected.real) else if (j3.disk.isLink(root)) null else root.toRealPath()
   }
   catch (_: java.nio.file.InvalidPathException) {
     null
@@ -214,7 +216,7 @@ class DiskReader(
 
   /** What the system knows the root folder by, read without following a link; null where it gives no such key. */
   private val rootKey: Any? = try {
-    if (expected != null) expected.key else if (realRoot == null) null else Files.readAttributes(root, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
+    if (expected != null) expected.key else if (realRoot == null) null else j3.disk.attributesOf(root, LinkOption.NOFOLLOW_LINKS).fileKey()
   }
   catch (_: IOException) {
     null
@@ -271,7 +273,7 @@ class DiskReader(
    * after cannot hold a folder that is swapped in between, so such a system has no index.
    */
   private fun <T> stepped(folder: String, use: (SecureDirectoryStream<Path>?) -> T): T {
-    var opened: DirectoryStream<Path> = Files.newDirectoryStream(root)
+    var opened: DirectoryStream<Path> = j3.disk.openFolder(root)
     try {
       var at = if (stepwise) opened as? SecureDirectoryStream<Path> else null
       // The folder that was opened must be the root as it was first seen: a root swapped for a link meanwhile is another folder, and nothing of it is read.
@@ -301,7 +303,7 @@ class DiskReader(
   private fun stillInside(file: Path, relative: String): Boolean = try {
     val real = realRoot
     // The folder at the root's path is still the folder that was opened: another one put there meanwhile, of the same shape, is not what was read.
-    real != null && !Files.isSymbolicLink(root) && (rootKey == null || keyOf(root) == rootKey) && file.toRealPath() == (if (relative.isEmpty()) real else real.resolve(relative))
+    real != null && !j3.disk.isLink(root) && (rootKey == null || keyOf(root) == rootKey) && file.toRealPath() == (if (relative.isEmpty()) real else real.resolve(relative))
   }
   catch (_: IOException) {
     false

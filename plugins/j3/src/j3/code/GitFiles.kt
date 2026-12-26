@@ -142,7 +142,7 @@ class GitFiles(private val git: GitRead = J3Git, private val fallback: RootFiles
     try {
       // Only the top of a checkout is asked: git answers for whatever repository surrounds any other folder.
       // A `.git` that is no repository has git look for one further up, outside the root: then git is not asked at all.
-      if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || !repositoryAt(root)) return null
+      if (j3.disk.isLink(root) || !j3.disk.isRealFolder(root) || !repositoryAt(root)) return null
       val dir = root.toString()
       // And only when git agrees that it is the top.
       if (git.answer(dir, listOf("rev-parse", "--show-prefix")) != "") return null
@@ -166,14 +166,14 @@ class GitFiles(private val git: GitRead = J3Git, private val fallback: RootFiles
   private fun repositoryAt(folder: Path): Boolean {
     val dotGit = folder.resolve(".git")
     val attrs = try {
-      Files.readAttributes(dotGit, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+      j3.disk.attributesOf(dotGit, LinkOption.NOFOLLOW_LINKS)
     }
     catch (_: IOException) {
       return false
     }
     if (attrs.isDirectory) {
-      return Files.isRegularFile(dotGit.resolve("HEAD"), LinkOption.NOFOLLOW_LINKS) && Files.isDirectory(dotGit.resolve("objects"), LinkOption.NOFOLLOW_LINKS) &&
-             Files.isDirectory(dotGit.resolve("refs"), LinkOption.NOFOLLOW_LINKS)
+      return Files.isRegularFile(dotGit.resolve("HEAD"), LinkOption.NOFOLLOW_LINKS) && j3.disk.isRealFolder(dotGit.resolve("objects")) &&
+             j3.disk.isRealFolder(dotGit.resolve("refs"))
     }
     if (!attrs.isRegularFile || attrs.size() > GITFILE_MAX) return false
     return String(Files.readAllBytes(dotGit), Charsets.UTF_8).startsWith("gitdir: ")
@@ -187,7 +187,7 @@ class GitFiles(private val git: GitRead = J3Git, private val fallback: RootFiles
     if (folder.isEmpty()) return true
     known[folder]?.let { return it }
     val at = root.resolve(folder)
-    val plain = plainFolder(root, folder.substringBeforeLast('/', ""), known) && !Files.isSymbolicLink(at) && Files.isDirectory(at, LinkOption.NOFOLLOW_LINKS) &&
+    val plain = plainFolder(root, folder.substringBeforeLast('/', ""), known) && !j3.disk.isLink(at) && j3.disk.isRealFolder(at) &&
                 !Files.exists(at.resolve(".git"), LinkOption.NOFOLLOW_LINKS)
     known[folder] = plain
     return plain
