@@ -67,6 +67,24 @@ internal class HeldSteers {
 
   private fun file(store: ThreadStore, threadId: String): Path = store.notesFile(threadId).parent.resolve(FILE_NAME)
 
+  /** The threads whose messages of an earlier run of j3 are not back in the box yet. */
+  private val expected: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+  /** The ids of those messages, as the file held them at the first look at it in this run. Read and written with the thread's [lock] held. */
+  private val earlier = ConcurrentHashMap<String, Set<String>>()
+
+  /** j3 starts: until [restore] is done for one of [threadIds], no write takes the messages of the run before out of its file. */
+  fun expect(threadIds: Collection<String>) { expected += threadIds }
+
+  /** The ids of the messages in the file that wait for [restore]; null when nothing is waited for. */
+  private fun earlierLocked(store: ThreadStore, threadId: String): Set<String>? =
+    if (threadId !in expected) null else earlier.getOrPut(threadId) { readLocked(store, threadId).mapTo(HashSet()) { it.id } }
+
+  private fun restoredLocked(threadId: String) {
+    expected -= threadId
+    earlier -= threadId
+  }
+
   /**
    * Takes a fresh [snapshot] under this thread's lock and writes it atomically to disk.
    * Does nothing if the thread no longer exists, so a deleted thread's folder is never recreated.
@@ -74,7 +92,8 @@ internal class HeldSteers {
   fun sync(store: ThreadStore, threadId: String, snapshot: () -> List<HeldSteer>?) {
     synchronized(lock(threadId)) {
       val messages = snapshot() ?: return
-      writeLocked(store, threadId, messages)
+      val before = earlierLocked(store, threadId)?.takeIf { it.isNotEmpty() }?.let { ids -> readLocked(store, threadId).filter { it.id in ids } }.orEmpty()
+      writeLocked(store, threadId, before + messages)
     }
   }
 
@@ -120,10 +139,13 @@ internal class HeldSteers {
     quotes: ThreadQuotes,
     keepIds: Set<String> = emptySet(),
   ): Boolean = synchronized(lock(threadId)) {
+    val before = earlierLocked(store, threadId)
     val stored = readLocked(store, threadId)
-    if (stored.isEmpty()) return false
-    val (keeping, restoring) = stored.partition { it.id in keepIds }
-    if (restoring.isEmpty()) return false
+    val (keeping, restoring) = stored.partition { it.id in keepIds || (before != null && it.id !in before) }
+    if (restoring.isEmpty()) {
+      restoredLocked(threadId)
+      return false
+    }
     val thread = store.get(threadId) ?: return false
 
     val combinedText = restoring.map { it.text }.filter { it.isNotBlank() }.joinToString("\n\n")
@@ -154,6 +176,7 @@ internal class HeldSteers {
     }
 
     writeLocked(store, threadId, keeping)
+    restoredLocked(threadId)
     true
   }
 

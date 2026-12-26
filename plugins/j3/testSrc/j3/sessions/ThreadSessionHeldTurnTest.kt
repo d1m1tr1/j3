@@ -837,6 +837,30 @@ class ThreadSessionHeldTurnTest {
   }
 
   @Test
+  fun `a Stop that the user confirmed holds the messages of other threads, and one for a turn that is over does not`() = withTempHome {
+    agentTest { background ->
+      fun Fixture.fromOther() = session.receiveFromThread(j3.talk.ThreadFacts("a", "Thread a", "Fake", "", ThreadState.IDLE, null, false), "words of a", onDropped = {})!!.id!!
+      val f = held(background)
+      f.session.stopAsUser { true }
+      f.awaitIdle()
+      val id = f.fromOther()
+      delay(200)
+      assertEquals(1, f.agent.prompts.size)
+      assertEquals(j3.talk.Standing.Held(true), f.session.standing(id))
+
+      val g = held(background)
+      g.session.stopAsUser {
+        g.agent.end()
+        g.awaitIdle()
+        true
+      }
+      assertEquals(false, g.store.get(g.id)?.userStopped)
+      g.fromOther()
+      g.await("it goes") { g.agent.prompts.size == 2 }
+    }
+  }
+
+  @Test
   fun `the user's stop asks nothing with no subagent`() = withTempHome {
     agentTest { background ->
       val f = held(background, emptyList())

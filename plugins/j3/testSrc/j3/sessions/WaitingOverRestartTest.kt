@@ -37,7 +37,8 @@ class WaitingOverRestartTest {
     override fun prompt(text: String): Flow<AgentEvent> = flow {
       prompts += text
       emit(AgentEvent.MessageChunk("on it"))
-      if (text == "hold") go.await()
+      // After a restart the conversation stands in front of the words.
+      if (text.endsWith("hold")) go.await()
       emit(AgentEvent.TurnEnded("end_turn"))
     }
     override suspend fun answerPermission(requestId: String, choiceId: String?) {}
@@ -178,6 +179,48 @@ class WaitingOverRestartTest {
     val after = Run(scope, id).started()
     assertEquals(listOf("Thread a"), after.gone.toList())
     until("the file is gone") { !Files.exists(after.files().second) }
+  }
+
+  @Test
+  fun `the user's messages of the run before are safe from every write that comes before they are back in the box`() = withThread { scope, id ->
+    val before = Run(scope, id).holding()
+    before.session.submit(Message("mine"))
+    before.session.receiveFromThread(sender("a"), "words of a", onDropped = {})
+    before.quit()
+    val after = Run(scope, id)
+    HeldSteers.shared.expect(listOf(id))
+    // The messages of other threads are taken up first, and a new one of the user waits, too.
+    after.session.takeUpWaiting({}) { null }
+    until("it went") { after.agent.prompts.any { "words of a" in it } && !after.session.busy }
+    after.session.submit(Message("hold"))
+    until("the turn runs") { after.agent.prompts.any { it.endsWith("hold") } }
+    after.session.submit(Message("new"))
+    until("the new one is kept") { after.files().first.let { Files.exists(it) && "new" in Files.readString(it) } }
+    assertTrue(HeldSteers.shared.restore(after.store, id, Drafts(), ReviewComments(), ThreadQuotes(), after.session.heldOnDiskIds()))
+    assertEquals("mine", after.box())
+    // What waits in this run stays kept, and what is back in the box is not kept twice.
+    Files.readString(after.files().first).let { assertTrue("new" in it && "mine" !in it, it) }
+    after.agent.go.complete(Unit)
+    until("nothing is kept") { !Files.exists(after.files().first) }
+  }
+
+  @Test
+  fun `a close in the middle of a write waits for it, and the message is kept`() = withThread { scope, id ->
+    val before = Run(scope, id).holding()
+    val writes = java.util.concurrent.CountDownLatch(1)
+    val goOn = java.util.concurrent.CountDownLatch(1)
+    before.session.betweenWrites = {
+      writes.countDown()
+      goOn.await(10, java.util.concurrent.TimeUnit.SECONDS)
+    }
+    before.session.submit(Message("mine"))
+    until("the write runs") { writes.count == 0L }
+    val close = Thread { before.session.close() }.also { it.start() }
+    delay(200)
+    goOn.countDown()
+    until("the close is over") { !close.isAlive }
+    before.quit()
+    assertEquals("mine", Run(scope, id).started().box())
   }
 
   @Test
