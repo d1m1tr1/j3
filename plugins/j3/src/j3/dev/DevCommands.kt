@@ -8432,6 +8432,7 @@ internal class DevCommands : ProjectActivity {
     fun said(view: j3.pulls.PullsView) = when (view) {
       is j3.pulls.PullsView.Shown -> "rows=${view.rows.map { "#${it.number} ${it.chip} ${it.line}" + (if (it.threadId != null) " ·thread" else "") }}"
       is j3.pulls.PullsView.Failed -> "\"${view.sentence}\" compare=${view.compare != null}"
+      is j3.pulls.PullsView.Grouped -> "groups=${view.groups.size}"
       j3.pulls.PullsView.Waiting -> "waiting"
     }
     suspend fun draw(name: String) = renamed(p9cDraw("p11", withContext(Dispatchers.EDT) { window.component }), name)
