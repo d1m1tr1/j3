@@ -47,7 +47,7 @@ internal fun activityHeader(thread: J3Thread, turns: Int, started: Boolean, nowM
       ActivityHeader(label, DotState.Working, turn)
     }
     ThreadStatus.FAILED -> ActivityHeader(status.label, DotState.Failed, turn, preview(thread.problem))
-    ThreadStatus.LIMITED -> ActivityHeader(status.label, DotState.Failed, turn)
+    ThreadStatus.LIMITED -> ActivityHeader(status.label, DotState.Waiting, turn)
     ThreadStatus.SETTLED -> idle(status.label)
     ThreadStatus.DONE_UNREAD -> idle(status.label, preview(thread.lastSaid))
     ThreadStatus.IDLE -> when (thread.outcome) {

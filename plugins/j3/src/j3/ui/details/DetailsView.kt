@@ -84,6 +84,9 @@ import org.jetbrains.jewel.ui.component.Text
 /** What the Details window can do. Each is the user's click. */
 class DetailsActions(
   val toggle: (BlockId) -> Unit = {},
+  /** Per-thread fold lookup and toggle (A15): overrides local/default fold state once the user toggles a group. */
+  val groupOpen: ((group: String, defaultOpen: Boolean) -> Boolean)? = null,
+  val toggleGroup: ((group: String, defaultOpen: Boolean) -> Unit)? = null,
   /** Answers the request of this card by the choice with this id, as the card showed it: the way the thread's own row answers it. */
   val answer: (NeedsYou, String) -> Unit = { _, _ -> },
   /** Shows the line of the item with this key in the thread. */

@@ -13,6 +13,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toArgb
@@ -23,6 +25,7 @@ import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -104,7 +107,13 @@ class DetailsJoinedUiTest {
     ChangedFileRow("plugins/j3/src/j3/ui/details/ThreadWorkModel.kt", 48, 12),
     ChangedFileRow("plugins/j3/src/j3/ui/RowMenu.kt", 8, 2),
   )
-  private val notes = NotesRow("2 decisions · 4 open", "2 decisions · 4 open · kept by the agent", kept = true, openItems = listOf("Check narrow 240px", "Capture High Contrast"))
+  private val notes = NotesRow(
+    "2 decisions · 4 open",
+    "2 decisions · 4 open · kept by the agent",
+    kept = true,
+    openItems = listOf("Check narrow 240px", "Capture High Contrast"),
+    decisionItems = listOf("Use quiet cards instead of divider lines"),
+  )
   private val usage = UsageFacts(42, "84k", "of 200k", emptyList(), command = "usage", summary = "84k of 200k", grid = listOf(FactRow("This turn", "18k"), FactRow("Thread", "4 turns")))
   private val setup = Setup(
     agent = "Claude Code",
@@ -122,6 +131,48 @@ class DetailsJoinedUiTest {
     FactRow("Turns", "4"),
   )
 
+  private fun liveItem(
+    key: String,
+    kind: j3.sessions.LiveKind,
+    label: String,
+    command: String,
+    startedAt: Long,
+    state: j3.sessions.LiveState = j3.sessions.LiveState.RUNNING,
+    endedAt: Long? = null,
+    exit: Int? = null,
+  ): LiveItem {
+    val owner = j3.sessions.Owner(1L, "s1")
+    val entry = j3.sessions.LiveEntry(
+      key = key,
+      taskId = key,
+      kind = kind,
+      provider = j3.sessions.LiveProvider.CLAUDE,
+      owner = owner,
+      label = label,
+      command = command,
+      startedAt = startedAt,
+      state = state,
+      endedAt = endedAt,
+      exit = exit,
+      toolKey = key,
+    )
+    val running = state == j3.sessions.LiveState.RUNNING
+    val work = j3.sessions.LiveWorkState(
+      entries = listOf(entry),
+      openTurn = if (running) 1L else null,
+      reply = j3.sessions.Reply(1L, startedAt - 1_000L, endedAt = if (running) null else endedAt),
+    )
+    return liveGroups(
+      work,
+      turnRuns = running,
+      queued = false,
+      agentAlive = true,
+      openedOnto = false,
+      now = nowMs,
+      askedOwner = owner,
+    ).let { (it.background.orEmpty() + it.ended.orEmpty()).first() }
+  }
+
   private fun baseWorking(
     id: String,
     agent: String,
@@ -130,53 +181,84 @@ class DetailsJoinedUiTest {
       now = listOf(
         WorkTask("Write failing test", done = true, running = false),
         WorkTask("Update Details panel", done = true, running = false),
-        WorkTask("Verify narrow 240px", done = false, running = true),
+        WorkTask("Verify narrow 240px", done = false, running = true, since = nowMs - 32_000L),
         WorkTask("Run full suite", done = false, running = false),
       ),
       leftOpen = listOf(WorkTask("Re-check Linux timings", done = false, running = false)),
     ),
     bg: List<WorkBackground> = listOf(
       WorkBackground("sub-1", BackgroundKind.SUBAGENT, "Code Reviewer", null, nowMs - 45_000L, BackgroundState.RUNNING),
-      WorkBackground("cmd-1", BackgroundKind.COMMAND, "./bazel.cmd test //plugins/j3:j3-tests_test", null, nowMs - 110_000L, BackgroundState.RUNNING),
+      WorkBackground("cmd-1", BackgroundKind.COMMAND, "./bazel.cmd test //plugins/j3:j3-tests_test", "./bazel.cmd test //plugins/j3:j3-tests_test", nowMs - 110_000L, BackgroundState.RUNNING),
     ),
     waiting: List<WorkMessage> = listOf(
       WorkMessage("q1", from = null, fromAgent = null, firstLine = "Check narrow 240px layout too", since = nowMs - 18_000L, read = WorkRead.AFTER_STEP),
     ),
     ended: List<WorkBackground> = listOf(
       WorkBackground("end-1", BackgroundKind.SUBAGENT, "Spec Reviewer", null, nowMs - 240_000L, BackgroundState.FINISHED, endedAt = nowMs - 120_000L),
-      WorkBackground("end-2", BackgroundKind.COMMAND, "git status -s", null, nowMs - 180_000L, BackgroundState.FAILED, exitCode = 1, endedAt = nowMs - 90_000L),
+      WorkBackground("end-2", BackgroundKind.COMMAND, "git status -s", "git status -s", nowMs - 180_000L, BackgroundState.FAILED, exitCode = 1, endedAt = nowMs - 90_000L),
     ),
     check: WorkCheck? = WorkCheck("Test", passed = true, exitCode = 0, at = nowMs - 180_000L),
     files: WorkFiles? = WorkFiles(3, 176, 18),
     reviewer: WorkReviewer? = WorkReviewer(WorkReview.CHOSEN, "codex"),
     waitingBg: Set<String> = emptySet(),
     autoTurns: Int = 0,
-  ) = DetailsFacts(
-    title = "0.1.9: Details",
-    threadId = id,
-    started = true,
-    activity = ActivityHeader("Working", DotState.Working, "Turn 4 · 3m"),
-    workspace = workspace,
-    notes = notes,
-    usage = usage,
-    setup = setup.copy(agent = agent),
-    snapshots = snaps,
-    thread = threadInfo,
-    work = ThreadWork(
-      step = step,
-      tasks = tasks,
-      background = bg,
-      waiting = waiting,
-      ended = ended,
-      checks = check,
-      files = files,
-      reviewer = reviewer,
-      threads = listOf(WorkThread("coord", "working to 0.2.0", sent = 2, received = 3)),
-    ),
-    changedFiles = if (files != null) changedFiles else emptyList(),
-    waitingBackgroundKeys = waitingBg,
-    turnsWithoutUser = autoTurns,
-  )
+    withLive: Boolean = true,
+  ): DetailsFacts {
+    val liveGroups = if (!withLive || (bg.isEmpty() && ended.isEmpty())) null else LiveGroups(
+      reply = false,
+      background = bg.takeIf { it.isNotEmpty() }?.map {
+        liveItem(
+          it.key,
+          if (it.kind == BackgroundKind.COMMAND) j3.sessions.LiveKind.COMMAND else j3.sessions.LiveKind.SUBAGENT,
+          it.label,
+          it.command ?: it.label,
+          it.startedAt ?: nowMs,
+        )
+      },
+      ended = ended.takeIf { it.isNotEmpty() }?.map {
+        liveItem(
+          it.key,
+          if (it.kind == BackgroundKind.COMMAND) j3.sessions.LiveKind.COMMAND else j3.sessions.LiveKind.SUBAGENT,
+          it.label,
+          it.command ?: it.label,
+          it.startedAt ?: nowMs,
+          state = if (it.state == BackgroundState.FAILED) j3.sessions.LiveState.FAILED else j3.sessions.LiveState.ENDED,
+          endedAt = it.endedAt,
+          exit = it.exitCode,
+        )
+      },
+      emptyLine = false,
+      header = "Working",
+      headerLine = null,
+    )
+    return DetailsFacts(
+      title = "0.1.9: Details",
+      threadId = id,
+      started = true,
+      activity = ActivityHeader("Working", DotState.Working, "Turn 4 · 3m"),
+      live = liveGroups,
+      workspace = workspace,
+      notes = notes,
+      usage = usage,
+      setup = setup.copy(agent = agent),
+      snapshots = snaps,
+      thread = threadInfo,
+      work = ThreadWork(
+        step = step,
+        tasks = tasks,
+        background = bg,
+        waiting = waiting,
+        ended = ended,
+        checks = check,
+        files = files,
+        reviewer = reviewer,
+        threads = listOf(WorkThread("coord", "working to 0.2.0", sent = 2, received = 3)),
+      ),
+      changedFiles = if (files != null) changedFiles else emptyList(),
+      waitingBackgroundKeys = waitingBg,
+      turnsWithoutUser = autoTurns,
+    )
+  }
 
   private fun ComposeUiTest.capture(tag: String, name: String) {
     waitForIdle()
@@ -245,21 +327,32 @@ class DetailsJoinedUiTest {
       tasks = null, bg = emptyList(), waiting = emptyList(), ended = emptyList(), check = null, files = null, reviewer = WorkReviewer(WorkReview.NONE),
     ).copy(work = ThreadWork(step = WorkStep("s4", "", command = false, since = nowMs - 5_000L), reviewer = WorkReviewer(WorkReview.NONE)))
 
+    val liveActions = DetailsActions(
+      live = LiveActions(
+        groupFolded = { it != LiveGroup.Background },
+        itemOpen = { false },
+      ),
+    )
     for (mode in listOf(KitMode.Light, KitMode.Dark, KitMode.HighContrast)) {
       runDesktopComposeUiTest(width = 1480, height = 840) {
         setContent {
           BoardFrame(mode, "j1-board", "J1 · Four agents at work (340px)") {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-              ColumnShot("Claude Code", 340, 740, claude)
-              ColumnShot("Codex", 340, 740, codex)
-              ColumnShot("Antigravity (waiting subagent + 8th turn)", 340, 740, agy)
-              ColumnShot("Added agent (minimal)", 340, 740, added)
+              ColumnShot("Claude Code", 340, 740, claude, actions = liveActions)
+              ColumnShot("Codex", 340, 740, codex, actions = liveActions)
+              ColumnShot("Antigravity (live waiting subagent + 8th turn)", 340, 740, agy, actions = liveActions)
+              ColumnShot("Added agent (minimal)", 340, 740, added, actions = liveActions)
             }
           }
         }
-        onNodeWithText("needs you").assertExists()
+        // A9: waiting indicator appears on the REAL LiveItemRow (live-sub-1), not just the fallback row!
+        assertEquals(2, onAllNodesWithTag("live-sub-1").fetchSemanticsNodes().size)
+        onNode(androidx.compose.ui.test.hasTestTag("live-sub-1") and androidx.compose.ui.test.hasText("needs you")).assertExists()
         onNodeWithText("8 of 10 turns without you").assertExists()
         onNodeWithText("Writing the answer").assertExists()
+        // Board bullets 1 & 2: exact Usage & Agent setup summaries at 340px.
+        assertTrue(onAllNodesWithText("turn 18k · 84k of 200k").fetchSemanticsNodes().size >= 4)
+        onNodeWithText("Claude Code · 12 skills").assertExists()
         capture("j1-board", "joined-j1-${mode.name.lowercase()}")
       }
     }
@@ -307,13 +400,14 @@ class DetailsJoinedUiTest {
       ),
     )
     val limited = baseWorking("t-lim", "Claude Code", WorkStep("s1", "", false, null), bg = emptyList(), waiting = emptyList(), ended = emptyList(), files = null).copy(
-      activity = ActivityHeader("Limit reached", DotState.Failed, "Turn 4"),
+      activity = ActivityHeader("Limit reached", DotState.Waiting, "Turn 4"),
+      isLimited = true,
       limitNote = "Usage limit reached for Opus.",
       limitResetAt = "16:00",
       work = ThreadWork(reviewer = WorkReviewer(WorkReview.NONE)),
     )
 
-    val j2Actions = DetailsActions(retryTurn = {}, resumeAfterLimit = {}, changeAgent = {})
+    val j2Actions = DetailsActions(resumeAfterLimit = {}, changeAgent = {})
     for (mode in listOf(KitMode.Light, KitMode.Dark)) {
       runDesktopComposeUiTest(width = 1820, height = 720) {
         setContent {
@@ -334,7 +428,8 @@ class DetailsJoinedUiTest {
         // Only the stopped card has "Send now" (1 total across the 5 cards).
         assertEquals(1, onAllNodesWithText("Send now").fetchSemanticsNodes().size)
         onNodeWithText("You stopped it.").assertExists()
-        onNodeWithText("Try again").assertExists()
+        // Coordinator rule: "Try again" stays hidden (j3 has no retry action in 0.1.9).
+        onNodeWithText("Try again").assertDoesNotExist()
         onNodeWithText("Go on at 16:00").assertExists()
         onNodeWithText("Build failed").assertExists()
         capture("j2-board", "joined-j2-${mode.name.lowercase()}")
@@ -399,15 +494,21 @@ class DetailsJoinedUiTest {
   }
 
   @Test
-  fun `J4 narrow 240px and expanded folds at 340px - light, dark, and high contrast`() {
+  fun `J4 narrow 240px and expanded folds at 340px with live data - light, dark, and high contrast`() {
     val full = baseWorking("t-full", "Claude Code", WorkStep("s1", "./bazel.cmd test //plugins/j3:j3-tests_test", command = true, since = nowMs - 14_000L))
+    val liveActions = DetailsActions(
+      live = LiveActions(
+        groupFolded = { it != LiveGroup.Background },
+        itemOpen = { false },
+      ),
+    )
     for (mode in listOf(KitMode.Light, KitMode.Dark, KitMode.HighContrast)) {
-      runDesktopComposeUiTest(width = 720, height = 1220) {
+      runDesktopComposeUiTest(width = 720, height = 1260) {
         setContent {
           BoardFrame(mode, "j4-board", "J4 · 240px narrow & 340px all folds open") {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-              ColumnShot("240px narrow", 240, 1120, full, folded = DEFAULT_FOLDED)
-              ColumnShot("340px expanded folds", 340, 1120, full, folded = emptySet())
+              ColumnShot("240px narrow", 240, 1160, full, folded = DEFAULT_FOLDED, actions = liveActions)
+              ColumnShot("340px expanded folds", 340, 1160, full, folded = emptySet(), actions = liveActions)
             }
           }
         }
@@ -419,7 +520,13 @@ class DetailsJoinedUiTest {
         onNodeWithText("Spec Reviewer").assertExists()
         onNodeWithText("Re-check Linux timings").assertExists()
         onNodeWithText("Clear").assertExists()
-        onNodeWithContentDescription("Folder actions").assertExists()
+        // Board bullets: narrow 240 shows "84k of 200k" & "12 skills" (without turn / agent prefix);
+        // open Notes shows "Decision" and "Open" labels; "..." menu button exists on both 240 and 340!
+        onNodeWithContentDescription("Usage, collapsed, 84k of 200k").assertExists()
+        onNodeWithContentDescription("Agent setup, collapsed, 12 skills").assertExists()
+        onNodeWithText("Decision").assertExists()
+        assertTrue(onAllNodesWithText("Open").fetchSemanticsNodes().size >= 2)
+        assertEquals(2, onAllNodesWithContentDescription("Folder actions").fetchSemanticsNodes().size)
         onNodeWithText("Open notes").assertExists()
         onNodeWithText("Account limits").assertExists()
         assertTrue(onAllNodesWithText("Opus 4.1").fetchSemanticsNodes().size >= 3)
@@ -493,7 +600,87 @@ class DetailsJoinedUiTest {
       onNodeWithText("Skills").assertExists()
     }
 
-    // Point 5 + Point 4: multiline fullCode is shown in AskBox, and missing retryTurn hides "Try again".
+    // Weak-test mend: start with THREE IDLE commands -> expand -> run 3rd -> collapse -> 3rd stays visible while running -> stop it!
+    val threeIdle = Workspace(
+      rows = workspace.rows,
+      folder = workspace.folder,
+      commands = listOf(
+        CommandRow("Test", "./test", null),
+        CommandRow("Build", "./build", null),
+        CommandRow("Lint", "./lint", null),
+      ),
+      checkoutBranch = "main",
+    )
+    var lintRunning by androidx.compose.runtime.mutableStateOf(false)
+    val ranCommands = mutableListOf<String>()
+    val stoppedCommands = mutableListOf<String>()
+    val foldMap = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+    var activeThread by androidx.compose.runtime.mutableStateOf("t-cmd-1")
+
+    runDesktopComposeUiTest(width = 360, height = 900) {
+      setContent {
+        val cmds = threeIdle.copy(
+          commands = threeIdle.commands.map { c -> if (c.name == "Lint" && lintRunning) c.copy(terminal = 42) else c },
+        )
+        val f = DetailsFacts(
+          title = "Thread", threadId = activeThread, started = true,
+          activity = ActivityHeader("Done", DotState.Idle, "Turn 2"),
+          workspace = cmds,
+          changedFiles = changedFiles,
+          work = ThreadWork(files = WorkFiles(3, 10, 2)),
+        )
+        val acts = DetailsActions(
+          groupOpen = { g, d -> foldMap["$activeThread|$g"] ?: d },
+          toggleGroup = { g, d -> val k = "$activeThread|$g"; foldMap[k] = !(foldMap[k] ?: d) },
+          runCommand = { r -> ranCommands += r.name; if (r.name == "Lint") lintRunning = true },
+          stopCommand = { r -> stoppedCommands += r.name; if (r.name == "Lint") lintRunning = false },
+        )
+        BoardFrame(KitMode.Light, "cmd-fold-check", "Commands & per-thread folds") {
+          ColumnShot("Idle commands", 340, 820, f, folded = DEFAULT_FOLDED, actions = acts)
+        }
+      }
+      // Initially 3rd idle command ("Lint") is hidden until user expands "Commands".
+      onNodeWithText("Lint").assertDoesNotExist()
+      onNodeWithText("Commands").performClick()
+      onNodeWithText("Lint").assertExists()
+      // Run 3rd command -> collapse -> still visible while running -> stop it!
+      onNodeWithText("Lint").performClick()
+      assertEquals(listOf("Lint"), ranCommands)
+      onNodeWithText(detailsText("project.hideCommands")).performClick()
+      onNodeWithText("Lint").assertExists()
+      onNodeWithText("Lint").performClick()
+      assertEquals(listOf("Lint"), stoppedCommands)
+      onNodeWithText("Lint").assertDoesNotExist()
+
+      // A15: per-thread fold state survives switching from thread A to thread B and back to A!
+      onNodeWithContentDescription("Files, collapsed").performClick()
+      onNodeWithText("DetailsJoinedView.kt").assertExists()
+      activeThread = "t-cmd-2"
+      waitForIdle()
+      onNodeWithText("DetailsJoinedView.kt").assertDoesNotExist()
+      activeThread = "t-cmd-1"
+      waitForIdle()
+      onNodeWithText("DetailsJoinedView.kt").assertExists()
+    }
+
+    // A13: expired limit (isLimited=false, outcome=LIMITED) hides "Usage limit reached" and Change agent!
+    val expiredLimit = DetailsFacts(
+      title = "Expired", threadId = "t-exp", started = true,
+      activity = ActivityHeader("Idle", DotState.Idle, "Turn 1"),
+      isLimited = false,
+      outcome = j3.threads.TurnOutcome.LIMITED,
+    )
+    runDesktopComposeUiTest(width = 360, height = 360) {
+      setContent {
+        BoardFrame(KitMode.Light, "r7-expired", "Expired limit") {
+          ColumnShot("Expired", 340, 280, expiredLimit, actions = DetailsActions(changeAgent = {}))
+        }
+      }
+      onNodeWithText("Usage limit reached", substring = true).assertDoesNotExist()
+      onNodeWithText("Change agent").assertDoesNotExist()
+    }
+
+    // Point 5 + Point 4: multiline fullCode is shown in AskBox, and failed turn never shows "Try again".
     val askFacts = DetailsFacts(
       title = "Ask", threadId = "t-ask", started = true,
       needsYou = NeedsYou("p1", "Run", "line1 --flag", "in checkout", "2s", null, null, fullCode = fullCmd),

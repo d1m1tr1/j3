@@ -130,15 +130,15 @@ class DetailsJoinedTest {
   }
 
   @Test
-  fun `detailsChangeScope matches Changes initial scope using SINCE_START when baseCommit is recorded`() {
+  fun `detailsChangeScope starts with SINCE_START in every thread matching Changes`() {
     val checkoutWithBase = thread().copy(baseCommit = "abc1234", worktreePath = null, baseBranch = null)
     assertEquals(ChangeScope.SINCE_START, detailsChangeScope(checkoutWithBase))
 
     val worktreeNoCommit = thread().copy(baseCommit = null, worktreePath = "/tmp/wt", baseBranch = "main")
-    assertEquals(ChangeScope.BRANCH, detailsChangeScope(worktreeNoCommit))
+    assertEquals(ChangeScope.SINCE_START, detailsChangeScope(worktreeNoCommit))
 
     val plainNoCommit = thread().copy(baseCommit = null, worktreePath = null, baseBranch = null)
-    assertEquals(ChangeScope.UNCOMMITTED, detailsChangeScope(plainNoCommit))
+    assertEquals(ChangeScope.SINCE_START, detailsChangeScope(plainNoCommit))
   }
 
   @Test
@@ -383,6 +383,19 @@ class DetailsJoinedTest {
 
     val review = rowMenu(thread(reviewOf = ReviewOf("t0", "Main", "Branch")), unread = false, scratch = false)
     assertFalse(review.any { it.act == RowAct.REVIEWER })
+  }
+
+  @Test
+  fun `A12 - DetailsChangesKey distinguishes folder, scope, baseCommit, and baseBranch`() {
+    val a = j3.ui.windows.DetailsChangesKey("t1", "/repo/a", ChangeScope.SINCE_START, "abc", "main")
+    val diffFolder = a.copy(folder = "/repo/b")
+    val diffBase = a.copy(baseCommit = "def")
+    val diffBranch = a.copy(baseBranch = "feat")
+    val diffScope = a.copy(scope = ChangeScope.UNCOMMITTED)
+    assertNotEquals(a, diffFolder)
+    assertNotEquals(a, diffBase)
+    assertNotEquals(a, diffBranch)
+    assertNotEquals(a, diffScope)
   }
 
   @Test

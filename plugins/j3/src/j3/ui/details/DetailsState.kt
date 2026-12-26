@@ -147,20 +147,33 @@ data class DocumentRow(val title: String, val path: String, val turn: Int, val s
  * counts of notes with something in them and the whole line of any other notes. [tip] is the whole line, with
  * `kept by the agent` after it when the agent [kept] them, which it did once there is something in them.
  */
-data class NotesRow(val fact: String, val tip: String, val kept: Boolean, val openItems: List<String> = emptyList())
+data class NotesRow(
+  val fact: String,
+  val tip: String,
+  val kept: Boolean,
+  val openItems: List<String> = emptyList(),
+  val decisionItems: List<String> = emptyList(),
+)
 
 /** The row of the notes whose text is [text] (null when they could not be read): see [j3.threads.notesLine]. */
 fun notesRow(text: String?, changedIn: Int?, told: Boolean): NotesRow {
   val items = mutableListOf<String>()
+  val decisions = mutableListOf<String>()
   val summary = text?.let {
-    j3.threads.notesSummary(it) { item ->
-      if (items.size < 3) items.add(plain(visible(j3.threads.notesDisplayText(j3.git.shownLine(item))), 180, oneLine = true))
-    }
+    j3.threads.notesSummary(
+      it,
+      onOpenItem = { item ->
+        if (items.size < 3) items.add(plain(visible(j3.threads.notesDisplayText(j3.git.shownLine(item))), 180, oneLine = true))
+      },
+      onDecisionItem = { item ->
+        if (decisions.size < 3) decisions.add(plain(visible(j3.threads.notesDisplayText(j3.git.shownLine(item))), 180, oneLine = true))
+      },
+    )
   }
   val line = j3.threads.notesLine(summary, changedIn, told)
   if (summary == null || summary.empty) return NotesRow(line, line, kept = false)
   val tip = if (summary.decisions == 0) "$line · ${detailsText("notes.countHint")}" else "$line · kept by the agent"
-  return NotesRow(j3.threads.notesCounts(summary), tip, kept = true, openItems = items)
+  return NotesRow(j3.threads.notesCounts(summary), tip, kept = true, openItems = items, decisionItems = decisions)
 }
 
 /**

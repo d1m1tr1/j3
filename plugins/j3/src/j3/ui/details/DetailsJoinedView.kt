@@ -118,8 +118,8 @@ internal fun DetailsJoinedPanel(
       ) {
         WorkCard(facts, actions, narrow, nowMs)
         ResultsCard(facts, files, actions, narrow, nowMs)
-        facts.workspace?.let { ProjectCard(it, actions, showPlaceIcons) }
-        ReferenceRows(facts, folded, actions)
+        facts.workspace?.let { ProjectCard(facts.threadId, it, actions, showPlaceIcons) }
+        ReferenceRows(facts, folded, actions, narrow)
       }
     }
     facts.footer?.let {
@@ -138,6 +138,17 @@ private fun JoinedCard(modifier: Modifier = Modifier, content: @Composable () ->
   ) {
     content()
   }
+}
+
+@Composable
+private fun rememberGroupOpen(threadId: String?, group: String, defaultOpen: Boolean, actions: DetailsActions): Pair<Boolean, () -> Unit> {
+  val externalOpen = actions.groupOpen
+  val externalToggle = actions.toggleGroup
+  if (externalOpen != null && externalToggle != null) {
+    return externalOpen(group, defaultOpen) to { externalToggle(group, defaultOpen) }
+  }
+  var local by remember(threadId, group) { mutableStateOf(defaultOpen) }
+  return local to { local = !local }
 }
 
 /** Card 1: state and turn, what needs you, current step, tasks, background, waiting messages, ended, earlier open tasks, GitHub waits. */
@@ -159,14 +170,19 @@ private fun WorkCard(
   val turnText = header.turn.replaceFirstChar { if (it.isLowerCase()) it.uppercase() else it.toString() }
   val isWorking = header.dot == DotState.Working && card == null
   val isStopped = header.label == detailsText("activity.stopped")
-  val isLimited = facts.limitNote != null || facts.outcome == j3.threads.TurnOutcome.LIMITED
+  val isLimited = facts.isLimited
   val isFailed = !isLimited && (facts.failedProblem != null || facts.outcome == j3.threads.TurnOutcome.FAILED || header.dot == DotState.Failed)
   val replyEnded = facts.live?.reply == true
+  val headerDot = when {
+    card != null -> DotState.Waiting
+    isLimited -> DotState.Waiting
+    else -> header.dot
+  }
 
   JoinedCard {
     // Header row: status dot + state word + right-aligned Turn N · elapsed
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s2)) {
-      StatusDot(if (card != null) DotState.Waiting else header.dot)
+      StatusDot(headerDot)
       Text(stateWord, color = Kit.colors.ink, style = Kit.type.bodyStrong, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
       if (turnText.isNotBlank()) {
         Text(turnText, color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false)
@@ -224,9 +240,6 @@ private fun WorkCard(
       isFailed -> {
         val msg = facts.failedProblem ?: header.detail ?: "The turn failed."
         Text(msg, color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.padding(start = S.s4))
-        actions.retryTurn?.let { retry ->
-          Box(Modifier.padding(start = S.s4)) { LinkText("Try again", small = true, onClick = retry) }
-        }
       }
       isStopped -> {
         Text("You stopped it.", color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.padding(start = S.s4))
@@ -243,7 +256,7 @@ private fun WorkCard(
     val tasks = work.tasks
     if (tasks != null && tasks.now.isNotEmpty()) {
       val defaultFolded = !isWorking && card == null || tasks.now.all { it.done }
-      TasksGroup(tasks, defaultFolded = defaultFolded, key = facts.threadId, nowMs = nowMs)
+      TasksGroup(tasks, defaultFolded = defaultFolded, key = facts.threadId, nowMs = nowMs, actions = actions)
     }
 
     // Background running group (commands & subagents, reusing live-item controls where backed by a LiveItem)
@@ -264,7 +277,7 @@ private fun WorkCard(
     // Left open in earlier turns (folded by default, with per-thread Clear cutoff)
     val leftOpen = tasks?.leftOpen.orEmpty()
     if (leftOpen.isNotEmpty()) {
-      EarlierTasksGroup(facts.threadId, leftOpen, actions.clearEarlierTasks)
+      EarlierTasksGroup(facts.threadId, leftOpen, tasks?.leftOpenOverflow ?: 0, actions)
     }
 
     // GitHub waits
@@ -329,8 +342,8 @@ private fun StepPill(text: String, command: Boolean, elapsed: String, onClick: (
 }
 
 @Composable
-private fun TasksGroup(tasks: WorkTasks, defaultFolded: Boolean, key: String?, nowMs: Long) {
-  var open by remember(key, defaultFolded) { mutableStateOf(!defaultFolded) }
+private fun TasksGroup(tasks: WorkTasks, defaultFolded: Boolean, key: String?, nowMs: Long, actions: DetailsActions) {
+  val (open, toggle) = rememberGroupOpen(key, "tasks", defaultOpen = !defaultFolded, actions = actions)
   val doneCount = tasks.now.count { it.done }
   val total = tasks.now.size
   val fraction = if (total > 0) doneCount.toFloat() / total else 0f
@@ -340,7 +353,7 @@ private fun TasksGroup(tasks: WorkTasks, defaultFolded: Boolean, key: String?, n
     Row(
       Modifier.fillMaxWidth()
         .kitFocusRing(state.partShown().ring, RoundedCornerShape(KitRadius.dp.control))
-        .kitPress(state, desc, Role.Button, true, onClick = { open = !open })
+        .kitPress(state, desc, Role.Button, true, onClick = toggle)
         .padding(vertical = S.s0_5),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(S.s1_5),
@@ -394,16 +407,15 @@ private fun BackgroundGroup(
   nowMs: Long,
   actions: DetailsActions,
 ) {
-  var localFolded by remember(threadId) { mutableStateOf(false) }
+  val (fallbackOpen, fallbackToggle) = rememberGroupOpen(threadId, "background", defaultOpen = true, actions = actions)
   val hasLiveGroup = live != null
-  val folded = if (hasLiveGroup) actions.live.groupFolded(LiveGroup.Background) else localFolded
-  val open = !folded
+  val open = if (hasLiveGroup) !actions.live.groupFolded(LiveGroup.Background) else fallbackOpen
   val liveByKey = remember(live) { live?.background.orEmpty().associateBy { it.key } }
   val focusFirst = actions.live.focusFirst
   Column(verticalArrangement = Arrangement.spacedBy(S.s1)) {
     val headMod = if (items.isEmpty() && focusFirst != null) Modifier.focusRequester(focusFirst) else Modifier
     FoldGroupHead("Background", items.size.toString(), open, headMod) {
-      if (hasLiveGroup) actions.live.toggleGroup(LiveGroup.Background) else localFolded = !localFolded
+      if (hasLiveGroup) actions.live.toggleGroup(LiveGroup.Background) else fallbackToggle()
     }
     if (open) {
       if (items.isEmpty() && live?.emptyLine == true) {
@@ -414,11 +426,11 @@ private fun BackgroundGroup(
           for ((index, item) in items.withIndex()) {
             val rowFocus = if (index == 0) focusFirst else null
             val liveItem = liveByKey[item.key]
+            val asks = item.key in waitingKeys || (liveItem != null && liveItem.toolKey in waitingKeys)
             if (liveItem != null) {
-              LiveItemRow(liveItem, open = actions.live.itemOpen(liveItem.key), act = actions.live, focus = rowFocus)
+              LiveItemRow(liveItem, open = actions.live.itemOpen(liveItem.key), act = actions.live, focus = rowFocus, waiting = asks)
             }
             else {
-              val asks = item.key in waitingKeys
               val elapsed = item.startedAt?.let { shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }.orEmpty()
               Row(
                 Modifier.fillMaxWidth()
@@ -429,7 +441,13 @@ private fun BackgroundGroup(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(S.s1_5),
               ) {
+                FoldChevron(open = false, color = Kit.colors.inkMuted)
                 MiniRing(if (asks) Kit.colors.warning else Kit.colors.success, filled = false)
+                j3.ui.chat.LineIcon(
+                  if (item.kind == BackgroundKind.COMMAND) listOf("M2.5 4.5l3.5 3.5-3.5 3.5", "M8 11.5h5.5")
+                  else listOf("M8 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5z", "M3.5 13c.8-2 2.4-3 4.5-3s3.7 1 4.5 3"),
+                  Kit.colors.inkMuted,
+                )
                 Text(
                   item.label,
                   color = Kit.colors.ink,
@@ -462,9 +480,9 @@ private fun WaitingMessagesGroup(
   nowMs: Long,
   actions: DetailsActions,
 ) {
-  var open by remember(threadId) { mutableStateOf(true) }
+  val (open, toggle) = rememberGroupOpen(threadId, "waiting", defaultOpen = true, actions = actions)
   Column(verticalArrangement = Arrangement.spacedBy(S.s1)) {
-    FoldGroupHead("Waiting messages", messages.size.toString(), open) { open = !open }
+    FoldGroupHead("Waiting messages", messages.size.toString(), open, onToggle = toggle)
     if (open) {
       Column(verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
         for (msg in messages) {
@@ -528,10 +546,10 @@ private fun WaitingMessagesGroup(
 
 @Composable
 private fun EndedGroup(threadId: String?, items: List<WorkBackground>, live: LiveGroups?, nowMs: Long, actions: DetailsActions) {
-  var open by remember(threadId) { mutableStateOf(false) }
+  val (open, toggle) = rememberGroupOpen(threadId, "ended", defaultOpen = false, actions = actions)
   val liveByKey = remember(live) { live?.ended.orEmpty().associateBy { it.key } }
   Column(verticalArrangement = Arrangement.spacedBy(S.s1)) {
-    FoldGroupHead("Ended", items.size.toString(), open) { open = !open }
+    FoldGroupHead("Ended", items.size.toString(), open, onToggle = toggle)
     if (open) {
       Column(Modifier.padding(start = S.s1), verticalArrangement = Arrangement.spacedBy(S.s1)) {
         for (item in items) {
@@ -579,17 +597,21 @@ private fun EndedGroup(threadId: String?, items: List<WorkBackground>, live: Liv
 }
 
 @Composable
-private fun EarlierTasksGroup(threadId: String?, tasks: List<j3.threads.WorkTask>, onClear: () -> Unit) {
-  var open by remember(threadId) { mutableStateOf(false) }
+private fun EarlierTasksGroup(threadId: String?, tasks: List<j3.threads.WorkTask>, overflow: Int, actions: DetailsActions) {
+  val (open, toggle) = rememberGroupOpen(threadId, "earlierTasks", defaultOpen = false, actions = actions)
+  val countLabel = if (overflow > 0) "${tasks.size + overflow}" else tasks.size.toString()
   Column(verticalArrangement = Arrangement.spacedBy(S.s1)) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
       Box(Modifier.weight(1f)) {
-        FoldGroupHead("Left open in earlier turns", tasks.size.toString(), open) { open = !open }
+        FoldGroupHead("Left open in earlier turns", countLabel, open, onToggle = toggle)
       }
-      if (open) LinkText("Clear", small = true, onClick = onClear)
+      if (open) LinkText("Clear", small = true, onClick = actions.clearEarlierTasks)
     }
     if (open) {
       Column(Modifier.padding(start = S.s1), verticalArrangement = Arrangement.spacedBy(S.s1)) {
+        if (overflow > 0) {
+          Text("+$overflow older not shown", color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum)
+        }
         for (task in tasks) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s1_5)) {
             MiniRing(Kit.colors.inkMuted, filled = false)
@@ -637,12 +659,12 @@ private fun ResultsCard(
   if (!hasChecks && !hasFiles && !hasReviewer && !hasReviews && !hasThread) return
 
   val keyW = if (narrow) KEY_W_NARROW_PX.dp else KEY_W_WIDE_PX.dp
-  var filesOpen by remember(facts.threadId) { mutableStateOf(false) }
+  val (filesOpen, toggleFiles) = rememberGroupOpen(facts.threadId, "files", defaultOpen = false, actions = actions)
 
   JoinedCard {
     work.checks?.let { check -> ChecksRow(check, keyW, nowMs, actions) }
     if (hasFiles) {
-      FilesRow(facts, threadFiles, keyW, narrow, filesOpen, onToggle = { filesOpen = !filesOpen }, actions = actions)
+      FilesRow(facts, threadFiles, keyW, narrow, filesOpen, onToggle = toggleFiles, actions = actions)
     }
     if (hasReviews) {
       val target = facts.reviewTarget!!
@@ -810,7 +832,7 @@ private fun ReviewerResultRow(
         .onGloballyPositioned { triggerBounds = it.boundsInRoot() }
         .kitFocusRing(triggerState.partShown().ring, RoundedCornerShape(KitRadius.dp.control))
         .kitPress(triggerState, "Reviewer: $agentName", Role.Button, true, onClick = { actions.pickReviewer(host(), triggerBounds) })
-        .padding(horizontal = S.s1, vertical = S.s0_5),
+        .padding(end = S.s1, top = S.s0_5, bottom = S.s0_5),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(S.s1),
     ) {
@@ -873,7 +895,7 @@ private fun KvRow(
 /** Card 3: Project on one line (square + name + branch · checkout + folder buttons) and compact commands row (J1, J4). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ProjectCard(space: Workspace, actions: DetailsActions, showIcons: Boolean) {
+private fun ProjectCard(threadId: String?, space: Workspace, actions: DetailsActions, showIcons: Boolean) {
   val project = space.rows.firstOrNull { it.name == "Project" }
   val place = space.rows.firstOrNull { it.name == "Place" }
   val folder = space.rows.firstOrNull { it.name == "Folder" }
@@ -881,7 +903,7 @@ private fun ProjectCard(space: Workspace, actions: DetailsActions, showIcons: Bo
     ?: place?.dim?.takeIf { it.startsWith("· ") }?.removePrefix("· ")
   val meta = listOfNotNull(branch, place?.value).joinToString(" · ")
   val folderTip = folder?.tip ?: space.folder
-  var menuOpen by remember(space.folder) { mutableStateOf(false) }
+  var menuOpen by remember(threadId, space.folder) { mutableStateOf(false) }
 
   JoinedCard {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s1_5)) {
@@ -899,28 +921,30 @@ private fun ProjectCard(space: Workspace, actions: DetailsActions, showIcons: Bo
       if (showIcons) {
         GlyphButton(detailsText("project.terminal"), terminalGlyph, box = IconButtonSize.Row.px.dp, onClick = actions.openTerminal)
         GlyphButton(detailsText("project.folder"), folderGlyph, box = IconButtonSize.Row.px.dp, onClick = actions.showFolder)
-        GlyphButton(detailsText("project.copy"), copyGlyph, box = IconButtonSize.Row.px.dp, onClick = actions.copyPath)
+        GlyphButton("Folder actions", moreDotsGlyph, box = IconButtonSize.Row.px.dp) { menuOpen = !menuOpen }
       }
       else {
-        GlyphButton("Folder actions", chevronDown, box = IconButtonSize.Row.px.dp) { menuOpen = !menuOpen }
+        GlyphButton("Folder actions", moreDotsGlyph, box = IconButtonSize.Row.px.dp) { menuOpen = !menuOpen }
       }
     }
-    if (!showIcons && menuOpen) {
+    if (menuOpen) {
       FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s3), verticalArrangement = Arrangement.spacedBy(S.s1)) {
-        LinkText("Terminal", small = true) { menuOpen = false; actions.openTerminal() }
-        LinkText("Show in Finder", small = true) { menuOpen = false; actions.showFolder() }
+        if (!showIcons) {
+          LinkText("Terminal", small = true) { menuOpen = false; actions.openTerminal() }
+          LinkText("Show in Finder", small = true) { menuOpen = false; actions.showFolder() }
+        }
         LinkText("Copy path", small = true) { menuOpen = false; actions.copyPath() }
       }
     }
     space.note?.let { Text(it, style = Kit.type.secondary, color = Kit.colors.warning) }
     space.problem?.let { Text(it, style = Kit.type.secondary, color = Kit.colors.danger) }
-    ProjectCommandsStrip(space, actions)
+    ProjectCommandsStrip(threadId, space, actions)
   }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ProjectCommandsStrip(space: Workspace, actions: DetailsActions) {
+private fun ProjectCommandsStrip(threadId: String?, space: Workspace, actions: DetailsActions) {
   if (space.commands.isEmpty()) {
     if (space.canSetUp && (space.commandsNote != null || space.problem != null)) {
       FlowRow(horizontalArrangement = Arrangement.spacedBy(S.s2)) {
@@ -930,7 +954,7 @@ private fun ProjectCommandsStrip(space: Workspace, actions: DetailsActions) {
     }
     return
   }
-  var expanded by remember(space.folder) { mutableStateOf(false) }
+  val (expanded, toggleExpanded) = rememberGroupOpen(threadId, "commands", defaultOpen = false, actions = actions)
   val hasMore = space.commands.size > 2
   FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalArrangement = Arrangement.spacedBy(S.s1)) {
     for ((index, row) in space.commands.withIndex()) {
@@ -957,7 +981,7 @@ private fun ProjectCommandsStrip(space: Workspace, actions: DetailsActions) {
     }
     Box(Modifier.align(Alignment.CenterVertically)) {
       if (hasMore) {
-        LinkText(detailsText(if (expanded) "project.hideCommands" else "project.commands"), small = true) { expanded = !expanded }
+        LinkText(detailsText(if (expanded) "project.hideCommands" else "project.commands"), small = true, onClick = toggleExpanded)
       }
       else {
         LinkText(detailsText("project.commands"), small = true, onClick = actions.setUpCommands)
@@ -973,33 +997,43 @@ private fun ProjectCommandsStrip(space: Workspace, actions: DetailsActions) {
 
 /** Tier 3: Quiet borderless reference rows directly on surfaceIsland (Notes, Usage, Agent setup, Snapshots, Thread info). */
 @Composable
-private fun ReferenceRows(facts: DetailsFacts, folded: Set<String>, actions: DetailsActions) {
+private fun ReferenceRows(facts: DetailsFacts, folded: Set<String>, actions: DetailsActions, narrow: Boolean) {
+  fun refOpen(id: BlockId): Boolean = actions.groupOpen?.invoke("ref:${id.name}", id.name !in folded) ?: (id.name !in folded)
+  fun toggleRef(id: BlockId) {
+    val toggle = actions.toggleGroup
+    if (toggle != null) toggle("ref:${id.name}", id.name !in folded) else actions.toggle(id)
+  }
   Column(Modifier.fillMaxWidth().padding(horizontal = S.s1), verticalArrangement = Arrangement.spacedBy(S.s0_5)) {
-    // Notes
+    // Notes: open body shows Decision and Open labels before each line, not dots.
     facts.notes?.let { notes ->
-      val open = BlockId.NOTES.name !in folded
+      val open = refOpen(BlockId.NOTES)
       val summary = if (notes.kept) notes.fact else "None yet"
-      RefRow("Notes", summary, open = open, onToggle = { actions.toggle(BlockId.NOTES) }) {
+      RefRow("Notes", summary, open = open, onToggle = { toggleRef(BlockId.NOTES) }) {
         Column(Modifier.padding(start = S.s4, bottom = S.s1), verticalArrangement = Arrangement.spacedBy(S.s1)) {
+          for (item in notes.decisionItems) {
+            SimpleKv("Decision", item)
+          }
           for (item in notes.openItems) {
-            Text("• $item", color = Kit.colors.ink, style = Kit.type.secondary)
+            SimpleKv("Open", item)
           }
           LinkText("Open notes", small = true, onClick = actions.openNotes)
         }
       }
     }
 
-    // Usage
+    // Usage: "turn 18k · 84k of 200k" at wide widths; "84k of 200k" only at 240 wide.
     facts.usage?.let { usage ->
-      val open = BlockId.USAGE.name !in folded
+      val open = refOpen(BlockId.USAGE)
       val turnVal = usage.grid.firstOrNull { it.name == "This turn" && it.value != "not reported" }?.value
-      val summary = when {
-        usage.used != null && usage.size != null -> listOfNotNull("${usage.used} ${usage.size}", turnVal?.let { "$it this turn" }).joinToString(" · ")
-        turnVal != null -> "$turnVal this turn"
-        else -> usage.summary
+      val contextPair = if (usage.used != null && usage.size != null) "${usage.used} ${usage.size}" else null
+      val summary = if (narrow) {
+        contextPair ?: turnVal?.let { "turn $it" } ?: usage.summary
+      }
+      else {
+        listOfNotNull(turnVal?.let { "turn $it" }, contextPair).joinToString(" · ").ifEmpty { usage.summary }
       }
       RefRow(
-        "Usage", summary, open = open, onToggle = { actions.toggle(BlockId.USAGE) },
+        "Usage", summary, open = open, onToggle = { toggleRef(BlockId.USAGE) },
         extraTrailing = usage.percent?.let { pct ->
           {
             Box(Modifier.size(METER_W, METER_H).clip(RoundedCornerShape(S.s0_5)).background(Kit.colors.surfaceControl)) {
@@ -1027,17 +1061,30 @@ private fun ReferenceRows(facts: DetailsFacts, folded: Set<String>, actions: Det
       }
     }
 
-    // Agent setup (reuses SetupBody for skill names, used indicators, and missing setup files)
+    // Agent setup: "Claude Code · 12 skills" (without instructions); at 240 only "12 skills". Refresh sits in head row when open.
     facts.setup?.let { setup ->
-      val open = BlockId.SETUP.name !in folded
-      val summary = listOf(setup.agent, setup.summary).filter { it.isNotBlank() }.joinToString(" · ")
-      RefRow("Agent setup", summary, open = open, onToggle = { actions.toggle(BlockId.SETUP) }) {
-        Column(Modifier.padding(start = S.s3, bottom = S.s1), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
-          Row(horizontalArrangement = Arrangement.spacedBy(S.s1)) {
-            if (setup.folder != null) GlyphButton("Open the agent's setup folder", folderGlyph, box = IconButtonSize.Row.px.dp, onClick = actions.openSetupFolder)
-            if (setup.cli != null) GlyphButton("Manage in a terminal", terminalGlyph, box = IconButtonSize.Row.px.dp, onClick = actions.manageSetup)
-            GlyphButton("Read again", againGlyph, box = IconButtonSize.Row.px.dp, onClick = actions.readSetupAgain)
+      val open = refOpen(BlockId.SETUP)
+      val skillsCount = setup.groups.firstOrNull { it.group == j3.setup.SetupGroup.SKILLS }?.count ?: 0
+      val skillsPart = if (skillsCount > 0) "$skillsCount ${if (skillsCount == 1) "skill" else "skills"}" else null
+      val summary = if (narrow) {
+        skillsPart ?: setup.agent
+      }
+      else {
+        listOfNotNull(setup.agent.takeIf { it.isNotBlank() }, skillsPart).joinToString(" · ")
+      }
+      RefRow(
+        "Agent setup", summary, open = open, onToggle = { toggleRef(BlockId.SETUP) },
+        extraTrailing = if (!open) null else {
+          {
+            Row(horizontalArrangement = Arrangement.spacedBy(S.s0_5), verticalAlignment = Alignment.CenterVertically) {
+              if (setup.folder != null) GlyphButton("Open the agent's setup folder", folderGlyph, box = IconButtonSize.Row.px.dp, onClick = actions.openSetupFolder)
+              if (setup.cli != null) GlyphButton("Manage in a terminal", terminalGlyph, box = IconButtonSize.Row.px.dp, onClick = actions.manageSetup)
+              GlyphButton("Read again", againGlyph, box = IconButtonSize.Row.px.dp, onClick = actions.readSetupAgain)
+            }
           }
+        },
+      ) {
+        Box(Modifier.padding(start = S.s3, bottom = S.s1)) {
           SetupBody(facts.threadId.orEmpty(), setup, actions)
         }
       }
@@ -1045,9 +1092,9 @@ private fun ReferenceRows(facts: DetailsFacts, folded: Set<String>, actions: Det
 
     // Snapshots (includes older snapshots in count and note)
     facts.snapshots?.takeIf { it.rows.isNotEmpty() }?.let { snaps ->
-      val open = BlockId.SNAPSHOTS.name !in folded
+      val open = refOpen(BlockId.SNAPSHOTS)
       val totalSnaps = snaps.rows.size + snaps.older
-      RefRow("Snapshots", totalSnaps.toString(), open = open, onToggle = { actions.toggle(BlockId.SNAPSHOTS) }) {
+      RefRow("Snapshots", totalSnaps.toString(), open = open, onToggle = { toggleRef(BlockId.SNAPSHOTS) }) {
         Column(Modifier.padding(start = S.s4, bottom = S.s1), verticalArrangement = Arrangement.spacedBy(S.s1)) {
           for (row in snaps.rows) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(S.s2), verticalAlignment = Alignment.CenterVertically) {
@@ -1067,11 +1114,11 @@ private fun ReferenceRows(facts: DetailsFacts, folded: Set<String>, actions: Det
     val holds = facts.workspace?.rows.orEmpty().filter { it.name == "Holds" || it.name == "Waits for" }
     val infoRows = facts.thread.filterNot { it.name == "Reviewer" } + holds
     if (infoRows.isNotEmpty()) {
-      val open = BlockId.THREAD.name !in folded
+      val open = refOpen(BlockId.THREAD)
       val summary = infoRows.firstOrNull { it.name == "Model" }?.value
         ?: infoRows.firstOrNull { it.name == "Turns" }?.let { "${it.value} turns" }
         ?: ""
-      RefRow("Thread info", summary, open = open, onToggle = { actions.toggle(BlockId.THREAD) }) {
+      RefRow("Thread info", summary, open = open, onToggle = { toggleRef(BlockId.THREAD) }) {
         Box(Modifier.padding(start = S.s4, bottom = S.s1)) {
           Facts(infoRows, onLink = { link ->
             if (link.asksAgain) actions.askAgain() else link.opens?.let(actions.openThread) ?: actions.versionLink(link)
