@@ -72,6 +72,7 @@ import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Why the path of the notes is due again, as it is kept with the thread. */
 const val NOTES_DUE_SUMMARY = "summary"
@@ -1336,14 +1337,19 @@ class ThreadSession(
   private val leftWaiting: List<j3.threads.WaitingMessage> by lazy { j3.threads.ThreadWaitingMessages.read(store, threadId) }
   @Volatile private var tookUpWaiting = false
 
-  /** One write of the messages of other threads at a time, each with what waits then. */
+  /** One write of what waits at a time, of both files, each with what waits then. A close holds it, so that none is under way when it begins. */
   private val waitingWrites = Any()
 
-  /** Whether a Stop of the user keeps [message], a message of another thread. Call under [gate]. */
-  private fun heldByUser(message: Pending): Boolean = message.takenBack || stopRequested || leftBy == QueueHold.STOPPED || heldByStop(message)
+  /** Whether a Stop keeps [message], a message of another thread, for the user. Not one with which the starter goes on after its own Stop. Call under [gate]. */
+  private fun heldByUser(message: Pending): Boolean =
+    !startsAgain(message) && (message.takenBack || stopRequested || leftBy == QueueHold.STOPPED || heldByStop(message))
 
-  /** What waits changed since it was written to disk. A close writes it before it ends. Guarded by [gate]. */
-  private var diskDue = false
+  /** How often what the files hold changed, and up to which change both are written. Guarded by [gate]. */
+  private var diskChanges = 0L
+  private var diskWritten = 0L
+
+  /** What waits changed since it was written to disk. A close writes it before it ends. Call under [gate]. */
+  private val diskDue: Boolean get() = diskWritten != diskChanges
 
   /** The messages of other threads on disk that a Stop holds, as they were written last. Guarded by [gate]. */
   private var heldWritten: Set<String> = emptySet()
@@ -1364,7 +1370,7 @@ class ThreadSession(
     if (!changed && held == heldWritten) return
     heldWritten = held
     for (each in pending) if (each.heldOnDisk) each.heldAtClose = closes.get()
-    diskDue = true
+    diskChanges++
     scope.launch(Dispatchers.IO) { syncHeldOnDisk() }
   }
 
@@ -1377,21 +1383,32 @@ class ThreadSession(
       }
     }
     finally {
-      tookUpWaiting = true
+      synchronized(gate) {
+        tookUpWaiting = true
+        if (leftWaiting.isNotEmpty()) diskChanges++
+      }
       if (leftWaiting.isNotEmpty()) syncHeldOnDisk()
     }
   }
 
+  /** A seam for tests: runs after the file of other threads' messages was written, and before that of the user's. */
+  @Volatile internal var betweenWrites: (() -> Unit)? = null
+
+  /** A seam for tests: runs before a write, on the thread that does it. */
+  @Volatile internal var beforeWrite: (() -> Unit)? = null
+
   /** Writes the messages that wait to disk ([keepWaiting]). Never called under [gate]. */
   private fun syncHeldOnDisk() {
+    beforeWrite?.invoke()
     val left = leftWaiting
     synchronized(waitingWrites) {
+      // Nothing new: another write or a close was faster. After a close what waited belongs to the next session, and must stay in the files.
+      val changes = synchronized(gate) { if (diskDue) diskChanges else null } ?: return
       // Taken before the file's own lock and the store's, which are never asked for under [gate].
       val waiting = synchronized(gate) {
         val mark = closes.get()
         if (closing || threadDeleted) null
         else {
-          diskDue = false
           val mine = (runningBatch + listOfNotNull(givingPending) + pending).distinct().filter { it.heldOnDisk && it.heldAtClose == mark && it.origin == MessageOrigin.THREAD }.mapNotNull { each ->
             val from = each.message.from ?: return@mapNotNull null
             j3.threads.WaitingMessage(each.message.id, each.message.text, from.id, from.title, from.agent, from.project, each.message.queuedAt, approvedFor = each.message.approvedFor, held = heldByUser(each))
@@ -1400,14 +1417,17 @@ class ThreadSession(
           if (tookUpWaiting) mine else left.filter { old -> mine.none { it.id == old.id } } + mine
         }
       }
-      if (waiting != null) j3.threads.ThreadWaitingMessages.change(store, threadId) { waiting }
-    }
-    HeldSteers.shared.sync(store, threadId) {
-      synchronized(gate) {
-        val mark = closes.get()
-        if (closing || threadDeleted) null
-        else (runningBatch + listOfNotNull(givingPending) + pending).distinct().filter { it.heldOnDisk && it.heldAtClose == mark && it.message.from == null }.map { it.message.toHeldSteer() }
+      val othersWritten = waiting == null || j3.threads.ThreadWaitingMessages.change(store, threadId) { waiting }
+      betweenWrites?.invoke()
+      val written = HeldSteers.shared.sync(store, threadId) {
+        synchronized(gate) {
+          val mark = closes.get()
+          if (closing || threadDeleted) null
+          else (runningBatch + listOfNotNull(givingPending) + pending).distinct().filter { it.heldOnDisk && it.heldAtClose == mark && it.message.from == null }.map { it.message.toHeldSteer() }
+        }
       }
+      // Only now: a close that comes before this writes again. So does the next write, when the disk refused one of the files.
+      if (written && othersWritten) synchronized(gate) { diskWritten = maxOf(diskWritten, changes) }
     }
   }
 
@@ -1437,8 +1457,17 @@ class ThreadSession(
 
   internal enum class HeldStep { LOOKED, JUDGED, TAKEN }
 
-  /** Counts the presses of Stop, so a message that was on its way to the agent during one waits after it. Guarded by [gate]. */
-  private var stops = 0
+  /** Counts the presses of Stop, so a message that was on its way to the agent during one waits after it. Written under [gate]. */
+  @Volatile private var stops = 0
+
+  /** How many Stops of the user are noted with the thread and do not count in [stops] yet. */
+  private val stopping = AtomicInteger()
+
+  /** Notes [change] with the thread. Memory has it also when the disk refuses, and the file gets it with the next one: what follows is not given up for that. */
+  private fun noteAnyway(change: (j3.threads.J3Thread) -> j3.threads.J3Thread) {
+    try { store.note(threadId, change) }
+    catch (e: java.io.IOException) { LOG.warn("j3: a change of the thread $threadId is not on disk yet (${e.javaClass.simpleName})") }
+  }
 
   /** [stops] as it was when the user last let the agent go on, with a message or with `Continue`. Guarded by [gate]. */
   private var goneOnAfter = -1
@@ -2141,6 +2170,7 @@ class ThreadSession(
   private fun putInPlace(id: String, sender: String, text: String): Boolean = synchronized(gate) {
     val waiting = pending.firstOrNull { it.message.id == id && it.message.from?.id == sender && !it.message.note && !it.message.durable && !it.immediate } ?: return false
     waiting.message = waiting.message.copy(text = text, approvedFor = receivedFor.get() ?: identityNow())
+    if (waiting.heldOnDisk) diskChanges++
     publishQueued()
     true
   }
@@ -2225,6 +2255,7 @@ class ThreadSession(
           it.heldOnDisk = true
           it.heldAtClose = closes.get()
           persistHeld = true
+          diskChanges++
         }
       })
       // An automatic one goes on after the user's words, not before them.
@@ -2327,19 +2358,28 @@ class ThreadSession(
     preempt = false
   }
 
-  /** The user's words went to the agent: an automatic message that was kept goes on after them, and the auto-continue count resets outside [gate]. */
-  private fun userSent() {
+  /**
+   * The user's words went to the agent: an automatic message that was kept goes on after them, and the auto-continue count resets outside [gate].
+   * [after] is [stops] as it was when the words were given: what a later Stop holds, they do not let go.
+   */
+  private fun userSent(after: Int) {
     synchronized(gate) {
-      for (message in pending) if (message.origin == MessageOrigin.AUTO) message.takenBack = false
+      if (after == stops) for (message in pending) if (message.origin == MessageOrigin.AUTO) message.takenBack = false
       publishHold()
     }
-    actsAgain()
+    actsAgain(after)
   }
 
-  /** The user acted: the count of what j3 told by itself begins anew, and what a Stop or the count held goes on. Not under [gate]. */
-  private fun actsAgain() {
-    synchronized(gate) { goneOnAfter = stops }
-    store.note(threadId) { j3.threads.resetAutoContinueOnUserAction(it) }
+  /** The user acted: the count of what j3 told by itself begins anew, and what a Stop before that or the count held goes on. Not under [gate]. */
+  private fun actsAgain(after: Int) {
+    val last = synchronized(gate) { (after == stops).also { if (it) goneOnAfter = stops } }
+    if (!last) {
+      noteAnyway { j3.threads.resetAutoContinueOnAnswers(it) }
+      synchronized(gate) { publishHold() }
+      return
+    }
+    // Looked at again in the step that writes: the note of a Stop is written before it counts.
+    noteAnyway { if (stopping.get() > 0 || stops != after) j3.threads.resetAutoContinueOnAnswers(it) else j3.threads.resetAutoContinueOnUserAction(it) }
     // The Stop that the line over the queue named is over.
     synchronized(gate) { publishHold() }
     drainDurableMessages()
@@ -2356,6 +2396,7 @@ class ThreadSession(
         if (it.heldOnDisk) {
           it.heldOnDisk = false
           hadHeld = true
+          diskChanges++
         }
       }
       publishQueued()
@@ -2455,7 +2496,7 @@ class ThreadSession(
       return
     }
     sent()
-    intoTurn(message, seen, { onAccepted(); userSent() }) {
+    intoTurn(message, seen, { onAccepted(); userSent(seen.first) }) {
       // The agent does not have it: only then is it safe to send it the ordinary way.
       // A message that is refused is told to its sender by [submit] itself. After a Stop that took it back it waits.
       val submitted = submit(message, onAccepted, onDropped, onWaiting, onNotStarted, from = null, waitsAfter = seen, steered = true)
@@ -2665,6 +2706,7 @@ class ThreadSession(
         if (it.heldOnDisk) {
           it.heldOnDisk = false
           hadHeld = true
+          diskChanges++
         }
         publishQueued()
       }
@@ -2833,8 +2875,8 @@ class ThreadSession(
             (given.pressed || next.message.from == null || next.message.durable || !waitingForUser()))
             .also { given.early = !it }
         }
-        if (next.message.from == null) intoTurn(message, given.seen, { placed = true; handedOver(next) }, may = may, notTaken = ::comesBack)
-        else intoTurn(message, given.seen, { handedOver(next) }, next.message, may = may, onGone = { placed = true }, notTaken = ::comesBack)
+        if (next.message.from == null) intoTurn(message, given.seen, { placed = true; handedOver(next, given.seen.first) }, may = may, notTaken = ::comesBack)
+        else intoTurn(message, given.seen, { handedOver(next, given.seen.first) }, next.message, may = may, onGone = { placed = true }, notTaken = ::comesBack)
       }
     }
     finally {
@@ -2857,8 +2899,8 @@ class ThreadSession(
   /** The message that is on its way to the agent now; null when none is, and for a thread that is being deleted. Call under [gate]. */
   private fun givingNow(): CompletableDeferred<Unit>? = giving?.takeIf { !it.isCompleted }
 
-  /** The agent has the message [next], or may have it: whoever sent it is told. */
-  private fun handedOver(next: Pending) {
+  /** The agent has the message [next], or may have it: whoever sent it is told. [after] is [stops] as it was when the message left the queue. */
+  private fun handedOver(next: Pending, after: Int) {
     val hadHeld = synchronized(gate) {
       if (givingPending === next) givingPending = null
       handed[next.message.id] = runningBatch.none { it === next }
@@ -2866,13 +2908,14 @@ class ThreadSession(
       runningBatch = runningBatch.filter { it !== next }
       val mine = next.heldOnDisk && next.heldAtClose == closes.get()
       next.heldOnDisk = false
+      if (mine) diskChanges++
       mine
     }
     if (hadHeld) syncHeldOnDisk()
     // A message that carries the result of a card: the card is sent for good only now, when the agent has it.
     next.message.runCard?.let { j3.threads.RunYourselfCards.of(store).handedToAgent(threadId, it.card, it.run) }
     next.onAccepted()
-    if (next.origin == MessageOrigin.USER) userSent()
+    if (next.origin == MessageOrigin.USER) userSent(after)
   }
 
   /** Says once in the conversation why the message [id] was not sent now. */
@@ -3073,6 +3116,7 @@ class ThreadSession(
         val nowWaiting = ArrayList<() -> Unit>()
         var own: OwnTurn? = null
         var ownAgent: AgentConnection? = null
+        var pickedAfter = 0
         // Read before the gate: it can read a file.
         val began = synchronized(gate) { pending.size > 1 } && store.transcript(threadId).any { j3.ui.chat.startsTurn(it) }
         val batch = transition.withLock { synchronized(gate) {
@@ -3155,6 +3199,7 @@ class ThreadSession(
             // Where the others are held for the user, only j3's own go along.
             (listOf(picked) + if (began) takeJoined(picked, ownOnly = rest) else emptyList()).also {
               runningBatch = it
+              pickedAfter = stops
               publishQueued()
             }
           }
@@ -3250,14 +3295,15 @@ class ThreadSession(
           }
           for ((bad, problem) in problems) holdOnly(bad, problem)
           val over = going.filterNot { stillGoes(it.message) }
-          if (over.isNotEmpty() && over.size < going.size) {
+          // All of them: [going] stays, and the end of this turn tells their senders.
+          if (over.size == going.size) continue
+          if (over.isNotEmpty()) {
             synchronized(gate) { going = going - over.toSet(); runningBatch = runningBatch - over.toSet() }
             for (each in over) try { each.onDropped() } catch (_: Exception) {}
           }
-          if (over.isNotEmpty() && over.size == going.size) continue
           lastEndedNormally = runTurn(going, onHeld = { later, yields -> hold(later, yields) }, onOneHeld = ::holdOnly) {
             accepted = true
-            for (next in going) handedOver(next)
+            for (next in going) handedOver(next, pickedAfter)
           } && closes.get() == closesBeforeTurn
         }
         finally {
@@ -3265,7 +3311,7 @@ class ThreadSession(
             runningBatch = emptyList()
             going.count { next ->
               (!accepted && !held && next.heldOnDisk && !closing && next.heldAtClose == closes.get()).also { if (it) next.heldOnDisk = false }
-            } > 0
+            }.also { if (it > 0) diskChanges++ } > 0
           }
           if (droppedHeld) syncHeldOnDisk()
           // The turn ended before the agent got the messages: whoever sent one gets back what it was holding for it.
@@ -7257,7 +7303,7 @@ class ThreadSession(
     if (question == null) return stop()
     if (!stopAsking.compareAndSet(false, true)) return
     try {
-      if (confirm(question)) stop(turn)
+      if (confirm(question)) stop(turn, byUser = true)
     }
     finally {
       stopAsking.set(false)
@@ -7267,7 +7313,7 @@ class ThreadSession(
   /** Whether the question of [stopAsUser] is open. */
   private val stopAsking = AtomicBoolean(false)
 
-  suspend fun stop() = stop(null)
+  suspend fun stop() = stop(null, byUser = true)
 
   /** A read-only snapshot for the starter. The stop checks again while holding the gate. */
   internal val canStopRunningTurn: Boolean get() = synchronized(gate) { stoppableUnderGate() }
@@ -7298,23 +7344,48 @@ class ThreadSession(
     return true
   }
 
-  /** Stops the turn that runs. With [only] it stops nothing when that turn is over. */
-  private suspend fun stop(only: Long?) {
+  /** Stops the turn that runs. With [only] it stops nothing when that turn is over. [byUser]: the user pressed Stop, and what other threads write waits for them. */
+  private suspend fun stop(only: Long?, byUser: Boolean = false) {
     if (only != null && synchronized(gate) { turnNumber != only || !running.get() }) return
     // The user's own Stop, and not one of j3 for a change of agent or a deletion. Noted before the mark: nothing comes between the mark and the cancel.
-    if (only == null && synchronized(gate) { workerActive && !retired }) store.note(threadId) { it.copy(userStopped = true) }
-    // A card of j3's messaging tools that waits for the user is withdrawn first: the agent's call ends, and so can the turn.
-    talk.stopped(threadId)
-    val turn = synchronized(gate) {
-      if (only != null && turnNumber != only) return
-      stops++
-      if (!workerActive) return
-      // Also when no turn is running at this instant: between two queued turns this is what keeps the next from starting.
-      stopRequested = true
-      // An explicit Stop is the last word: a send-now that has not started yet waits like any other queued message.
-      preempt = false
-      publishHold()
-      turnNumber
+    var noted = false
+    var counted = false
+    fun counts() { if (counted) stopping.decrementAndGet(); counted = false }
+    val turn = try {
+      if (byUser && synchronized(gate) { workerActive && !retired }) noteAnyway { now ->
+        noted = !now.userStopped
+        stopping.incrementAndGet()
+        counted = true
+        now.copy(userStopped = true)
+      }
+      // A card of j3's messaging tools that waits for the user is withdrawn first: the agent's call ends, and so can the turn.
+      talk.stopped(threadId)
+      synchronized(gate) {
+        if (only != null && (turnNumber != only || !running.get())) return@synchronized null
+        stops++
+        counts()
+        if (!workerActive) return
+        // Also when no turn is running at this instant: between two queued turns this is what keeps the next from starting.
+        stopRequested = true
+        // An explicit Stop is the last word: a send-now that has not started yet waits like any other queued message.
+        preempt = false
+        publishHold()
+        turnNumber
+      }
+    }
+    finally {
+      counts()
+    }
+    if (turn == null) {
+      // The turn ended in between: nothing was stopped, and nothing is held for it.
+      if (noted) noteAnyway { it.copy(userStopped = false) }
+      // The worker that ended meanwhile left what waits for the user: that is said and kept no more, and it goes.
+      val token = synchronized(gate) {
+        publishHold()
+        if (noted && !retired && !workerActive && switching == null && leftBy == null && nextToGo() >= 0) claim() else null
+      }
+      token?.let { launchWorker(it) }
+      return
     }
     // A turn that waits for its folder has no agent to cancel: its wait is ended.
     folderWait?.complete(Unit)
@@ -7377,15 +7448,26 @@ class ThreadSession(
    * ends and starts no agent: the session is out of the registry by now, and its agent would be seen by no clean-up.
    */
   fun close() {
-    // What waits is on disk before the close: nothing is written from there on.
-    if (synchronized(gate) { diskDue }) syncHeldOnDisk()
-    // Counted before the wait is ended: the turn that wakes up finds the number changed. Under the gate an agent is
-    // published under: a start sees the close, or its agent is published and taken below.
-    synchronized(gate) {
-      closing = true
-      closes.incrementAndGet()
-      browserPrompt = null
-      endOffers()
+    // What waits is on disk before the close: nothing is written from there on. A write that is under way is waited for: it is
+    // two small files, and takes the locks of the files, of the store and the gate only, which nobody holds who closes.
+    synchronized(waitingWrites) {
+      // Each change is tried once here, also when the disk refuses it.
+      var tried = -1L
+      do {
+        if (synchronized(gate) { diskDue.also { tried = diskChanges } }) syncHeldOnDisk()
+        // Counted before the wait is ended: the turn that wakes up finds the number changed. Under the gate an agent is
+        // published under: a start sees the close, or its agent is published and taken below.
+        val begun = synchronized(gate) {
+          if (diskDue && diskChanges != tried) return@synchronized false
+          // From here on the files belong to the next session: a write that was refused is not tried again after the close.
+          diskWritten = diskChanges
+          closing = true
+          closes.incrementAndGet()
+          browserPrompt = null
+          endOffers()
+          true
+        }
+      } while (!begun)
     }
     try {
       folderWait?.complete(Unit)

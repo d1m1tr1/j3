@@ -263,6 +263,23 @@ class AcpSecondPromptTest {
   }
 
   @Test
+  fun `a message that comes as the last answer is read is not given to the turn that ends`() = withAgent { c ->
+    c.secondPromptMs = 200
+    val outcomes = CopyOnWriteArrayList<SteerOutcome>()
+    val events = turn(c, "say on it;wait;end 1") { events ->
+      until { "on it" in says(events) }
+      c.answerRead = {
+        c.answerRead = null
+        outcomes += kotlinx.coroutines.runBlocking { c.steer(Message("say lost")) }
+      }
+      go()
+    }
+    assertEquals(listOf(SteerOutcome.NO_RUNNING_TURN), outcomes.toList())
+    assertEquals(listOf("end_turn"), ends(events))
+    assertEquals(1, sent("session/prompt"))
+  }
+
+  @Test
   fun `without a turn, after a Stop, and with the switch off nothing goes to the agent`() {
     var on = true
     withAgent({ on }) { c ->
