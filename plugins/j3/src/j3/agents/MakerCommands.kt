@@ -46,13 +46,13 @@ data class MakerCommand(
 private const val GEMINI_NOTE = "install.note.gemini"
 
 /** The day on which the makers' pages were read for Mac and Linux, and for npm. The window shows it. */
-const val COMMANDS_READ_ON: String = "2026-12-24"
+const val COMMANDS_READ_ON: String = "2026-12-26"
 
 /** The version of j3 for which the makers' pages were last compared with this list. */
-const val COMMANDS_CHECKED_FOR: String = "0.1.8"
+const val COMMANDS_CHECKED_FOR: String = "0.1.9"
 
 /** The day on which they were read for Windows. */
-private const val WINDOWS_READ_ON = "2026-12-25"
+private const val WINDOWS_READ_ON = "2026-12-26"
 
 private const val CLAUDE_PAGE = "https://code.claude.com/docs/en/setup"
 private const val CODEX_PAGE = "https://github.com/openai/codex"

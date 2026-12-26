@@ -122,7 +122,7 @@ class MakerCommandsTest {
     assertEquals(mapOf(MakerWay.WINGET to NotOffered.Missing("winget"), MakerWay.NPM to NotOffered.Missing("npm")), ways("claude", bare).second)
     assertEquals(mapOf(MakerWay.INSTALLER to NotOffered.Missing("PowerShell")), ways("antigravity", bare.copy(powershell = false)).second)
     assertTrue(waysFor("claude", all.copy(curl = false)).let { it.offered + it.left.map { left -> left.first } }.none { it.system == MakerSystem.WINDOWS })
-    assertEquals(setOf("2026-12-25"), MAKER_COMMANDS.values.flatten().filter { it.system == MakerSystem.WINDOWS }.map { it.readOn }.toSet())
+    assertEquals(setOf("2026-12-26"), MAKER_COMMANDS.values.flatten().filter { it.system == MakerSystem.WINDOWS }.map { it.readOn }.toSet())
   }
 
   @Test
