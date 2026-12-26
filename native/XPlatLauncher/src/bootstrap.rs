@@ -1,8 +1,8 @@
 // j3: the launcher as a library that Chromium's own `bootstrap.exe` starts on Windows.
 //
 // Since version 138 Chromium's sandbox works only when the program itself is that executable: it holds the sandbox,
-// loads the library of its own name beside it (`j3.exe` loads `j3.dll`) and hands the sandbox over. The processes of
-// pages are the same executable, started with `--type=`.
+// loads the library of its own name beside it (`j364.exe` loads `j364.dll`) and hands the sandbox over. The processes of
+// pages are the same executable, started with `--type=`. `bootstrapc.exe` is the same for a console.
 
 use std::env;
 use std::ffi::{c_int, c_void};
@@ -43,6 +43,18 @@ pub fn sandbox() -> *mut c_void {
 pub unsafe extern "C" fn RunWinMain(
     _instance: *mut c_void, _command_line: *mut u16, _show: c_int, sandbox: *mut c_void, version: *const CefVersionInfo,
 ) -> c_int {
+    run(sandbox, version)
+}
+
+#[allow(non_snake_case)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn RunConsoleMain(
+    _count: c_int, _arguments: *mut *mut i8, sandbox: *mut c_void, version: *const CefVersionInfo,
+) -> c_int {
+    run(sandbox, version)
+}
+
+fn run(sandbox: *mut c_void, version: *const CefVersionInfo) -> c_int {
     let same = !version.is_null() && {
         let version = unsafe { &*version };
         version.size >= size_of::<CefVersionInfo>() && version.cef == CEF_NUMBERS && version.chrome == CHROME_NUMBERS

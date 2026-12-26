@@ -392,13 +392,14 @@ internal class WindowsDistributionBuilder(
         copyFile(licensePath, winDistPath.resolve("license/launcher-third-party-libraries.html"))
       }
 
+      val bootstrap = j3BrowserLauncher(arch, context)
       if (customizer.includeGuiLauncher) {
         val properties = launcherProperties + ("FileDescription" to appInfo.productNameWithEdition + " (GUI launcher)")
         val targetExe = winDistPath.resolve("bin/${context.add64IfNeeded(context.productProperties.baseFileName)}.exe")
-        val bootstrap = j3BrowserLauncher(arch, context)
         patchLauncher(bootstrap?.resolve("bootstrap.exe") ?: winExe, targetExe, properties, icoPath, context)
         if (bootstrap != null) {
           copyFile(bootstrap.resolve("j3.dll"), targetExe.resolveSibling("${targetExe.nameWithoutExtension}.dll"))
+          // Both programs need it beside them.
           copyFile(bootstrap.resolve("chrome_elf.dll"), targetExe.resolveSibling("chrome_elf.dll"))
         }
       }
@@ -408,7 +409,8 @@ internal class WindowsDistributionBuilder(
         }
         val properties = launcherProperties + ("FileDescription" to appInfo.productNameWithEdition + " (console launcher)")
         val targetExe = winDistPath.resolve("bin/${context.productProperties.baseFileName}.exe")
-        patchLauncher(conExe, targetExe, properties, icoPath, context)
+        patchLauncher(bootstrap?.resolve("bootstrapc.exe") ?: conExe, targetExe, properties, icoPath, context)
+        if (bootstrap != null) copyFile(bootstrap.resolve("j3.dll"), targetExe.resolveSibling("${targetExe.nameWithoutExtension}.dll"))
       }
     }
   }
