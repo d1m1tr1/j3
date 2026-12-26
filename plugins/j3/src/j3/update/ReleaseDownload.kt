@@ -263,7 +263,19 @@ class ReleaseDownload(
     // Keep the new Windows file at this name until the separate hold has captured its identity.
     if (currentOs() == Os.WINDOWS) options.add(com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE)
     val posix = part.fileSystem.supportedFileAttributeViews().contains("posix")
-    Result.success(if (posix) FileChannel.open(part, options, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))) else FileChannel.open(part, options))
+    val made = if (posix) FileChannel.open(part, options, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))) else FileChannel.open(part, options)
+    if (currentOs() == Os.WINDOWS && j3.knowsOwners(part)) {
+      try {
+        j3.keepForOwner(part, j3.OwnKind.FILE, j3.WindowsOwnerDisk, admins = true)
+      }
+      catch (e: IOException) {
+        // Empty still, and nobody can have put another file at its name.
+        made.close()
+        runCatching { Files.deleteIfExists(part) }
+        throw e
+      }
+    }
+    Result.success(made)
   }
   catch (_: AccessDeniedException) {
     Result.failure(IOException(DOWNLOADS_REFUSED))

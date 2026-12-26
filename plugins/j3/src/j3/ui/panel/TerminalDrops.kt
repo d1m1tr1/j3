@@ -4,7 +4,6 @@ import com.intellij.ide.dnd.FileCopyPasteUtil
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.ui.AbstractPainter
 import com.intellij.openapi.util.Disposer
-import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.wm.IdeGlassPaneUtil
 import com.intellij.terminal.JBTerminalWidget
 import com.intellij.terminal.ui.TerminalWidget
@@ -55,10 +54,10 @@ internal fun quoteOpen(typed: String): Boolean {
 
 /**
  * Files dropped on the shell of [widget] are typed there as their paths, quoted. Enter is never pressed. [refused]
- * is told why nothing was typed. Not on Windows: its shells quote in other ways.
+ * is told why nothing was typed.
  */
 internal fun installTerminalDrops(widget: TerminalWidget, parent: Disposable, refused: (String) -> Unit) {
-  if (SystemInfo.isWindows || java.awt.GraphicsEnvironment.isHeadless()) return
+  if (java.awt.GraphicsEnvironment.isHeadless()) return
   val jedi = JBTerminalWidget.asJediTermWidget(widget) ?: return
   val panel = jedi.terminalPanel
   val ring = DropRing(panel, parent)
@@ -86,8 +85,14 @@ internal fun installTerminalDrops(widget: TerminalWidget, parent: Disposable, re
 
 /** Types [paths] into the shell of [jedi]; false when nothing was typed, and [refused] is told why. What the user typed on the line is as the platform reads it off the screen. */
 internal fun typePaths(jedi: JBTerminalWidget, paths: List<Path>, refused: (String) -> Unit): Boolean {
-  val typed = shellPaths(paths)
-  if (typed == null || (jedi as? ShellTerminalWidget)?.typedShellCommand?.let(::quoteOpen) == true) {
+  val shell = jedi as? ShellTerminalWidget
+  val quotes = shellQuotes(shell?.shellCommand, j3.agents.ON_WINDOWS)
+  if (quotes == null) {
+    refused(dropWord("refused.shell"))
+    return false
+  }
+  val typed = if (j3.agents.ON_WINDOWS) windowsShellPaths(paths.map { it.toString() }, quotes) else shellPaths(paths)
+  if (typed == null || shell?.typedShellCommand?.let { quoteOpen(it, quotes) } == true) {
     refused(dropWord(if (typed == null) "refused.terminal" else "refused.quote"))
     return false
   }

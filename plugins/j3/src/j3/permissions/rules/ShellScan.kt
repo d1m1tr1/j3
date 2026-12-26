@@ -92,6 +92,20 @@ internal fun withHome(text: String, home: String): String {
   return out.toString()
 }
 
+/** The names of the home folder in the shells of Windows, which take no note of case: cmd's, then PowerShell's. */
+private val WINDOWS_HOME = Regex("""%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%|\$\{(?:env:USERPROFILE|HOME)\}|\$(?:env:USERPROFILE|HOME)(?![A-Za-z0-9_])""", RegexOption.IGNORE_CASE)
+
+/**
+ * [text] with each of [WINDOWS_HOME] made [home], in quotes or not: only for a rule that refuses or asks, which may find
+ * more than a shell would read, never less. Null when it names one and [home] has a sign that would change how the
+ * line is read, as in `O'Neil`.
+ */
+internal fun withWindowsHome(text: String, home: String): String? {
+  if (!WINDOWS_HOME.containsMatchIn(text)) return text
+  if (home.any { !it.isLetterOrDigit() && it !in " /:._-@+~" }) return null
+  return WINDOWS_HOME.replace(text, Regex.escapeReplacement(home))
+}
+
 /**
  * Reads [command] once, in time in proportion to its length. Never throws. With a [home] (as [homePath] gives it),
  * a `~` that starts a word alone or before a `/`, and `$HOME` or `${HOME}` at the start of a word, are that folder,

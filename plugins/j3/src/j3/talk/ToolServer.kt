@@ -24,16 +24,15 @@ import java.nio.channels.SocketChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /*
  * The agents' messaging tools reach j3 here (plan phase 11 section 7c, ruling 19): one Unix socket per thread in
- * `<j3 home>/run/` (a folder only its user may enter, `0700`), no network port. The socket says which thread calls,
+ * `<j3 home>/run/` (a folder only its user may enter, `0700`, on Windows a list of rights with that one entry), no network port. The socket says which thread calls,
  * and a connection proves it with the secret of that thread's session as its first line (the user's ruling of
- * 2026-12-03). The agent starts the bridge `/usr/bin/nc -U <socket>` as a stdio tool server of its session, so what
+ * 2026-12-03). The agent starts the bridge `/usr/bin/nc -U <socket>` (on Windows [Bridge]) as a stdio tool server of its session, so what
  * comes over the socket is that protocol: JSON-RPC, one message a line (`initialize`, `tools/list`, `tools/call`,
  * `ping`). A tool call is answered by `toolAnswer`; what it asks of j3 (to deliver, to read) is the [TalkHost]'s.
  *
@@ -128,9 +127,42 @@ private const val BRIDGE_SCRIPT = "{ printf '%s\\n' \"\$$TALK_SECRET_ENV\"; exec
 
 /**
  * The argv of the bridge a session of thread [threadId] is given as its tool server: `/bin/sh` runs [BRIDGE_SCRIPT]
- * with the socket as its one argument. The secret goes in the environment ([TALK_SECRET_ENV]).
+ * with the socket as its one argument. The secret goes in the environment ([bridgeEnvironment]). [windows] has no such
+ * shell: there it is a small program ([windowsBridge]), and an [IOException] when [java] or the [jar] is not there.
  */
-fun bridgeCommand(home: Path, threadId: String): List<String> = listOf("/bin/sh", "-c", BRIDGE_SCRIPT, "j3-talk", talkSocket(home, threadId).toString())
+fun bridgeCommand(home: Path, threadId: String, windows: Boolean = j3.agents.ON_WINDOWS, java: Path = ownJava(), jar: Path? = if (windows) bridgeJar() else null): List<String> {
+  if (!windows) return listOf("/bin/sh", "-c", BRIDGE_SCRIPT, "j3-talk", talkSocket(home, threadId).toString())
+  if (jar == null || !Files.exists(jar) || !Files.isRegularFile(java)) throw IOException("the bridge to the tools is not there")
+  return windowsBridge(java, jar, talkSocket(home, threadId))
+}
+
+/** The Java that j3 itself runs on: it is part of j3, and no other one on the computer is looked for. */
+internal fun ownJava(): Path = Path.of(System.getProperty("java.home"), "bin", "java.exe")
+
+/** Where [Bridge] is: a jar of its own beside that of j3, which has 67 MB. */
+internal fun bridgeJar(): Path? = com.intellij.openapi.application.PathManager.getJarForClass(Bridge::class.java)
+
+/** [Bridge] as a program: small, and there quickly. */
+internal fun windowsBridge(java: Path, jar: Path, socket: Path): List<String> {
+  return smallJava(java, jar) + listOf("j3.talk.Bridge", socket.toString())
+}
+
+/** [java] for a small program of the [jar], up to its name, with [more] options. A `;` in the path of the [jar] would part it in two places to load code from. */
+internal fun smallJava(java: Path, jar: Path, more: List<String> = emptyList()): List<String> {
+  if (';' in jar.toString()) throw IOException("the folder of j3 has a semicolon in its name")
+  return listOf(java.toString(), "-Xshare:auto", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-XX:-UsePerfData", "-Xmx32m") + more + listOf("-cp", jar.toString())
+}
+
+/** What Java reads options from. A project can name variables for its agent, and an option can load code: the bridge gets them empty. */
+internal val JAVA_OPTIONS = listOf("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS")
+
+/**
+ * The environment that the bridge is given with the session's [secret]. An agent may start it with no more than this and
+ * a few names of its own: without its [root] folder Windows opens no socket.
+ */
+internal fun bridgeEnvironment(secret: String, windows: Boolean = j3.agents.ON_WINDOWS, root: String? = System.getenv("SystemRoot")): Map<String, String> =
+  if (!windows) mapOf(TALK_SECRET_ENV to secret)
+  else mapOf(TALK_SECRET_ENV to secret) + JAVA_OPTIONS.associateWith { "" } + if (root == null) emptyMap() else mapOf("SystemRoot" to root)
 
 /** A fresh secret for one session: 32 random bytes, in hex. */
 fun newSecret(): String = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
@@ -901,11 +933,11 @@ class ToolServer(
     if (Files.isSymbolicLink(dir)) throw IOException("The run folder of j3 is a link.")
     if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
       Files.createDirectories(dir.parent)
-      try { Files.createDirectory(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))) }
+      try { j3.makeForOwner(dir, folder = true) }
       catch (_: java.nio.file.FileAlreadyExistsException) {}
     }
     if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) throw IOException("The run folder of j3 is not a folder.")
-    Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"))
+    j3.keepForOwner(dir, j3.OwnKind.FOLDER)
     return dir
   }
 
@@ -931,7 +963,7 @@ class ToolServer(
     val server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
     try {
       server.bind(UnixDomainSocketAddress.of(path))
-      Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"))
+      j3.keepForOwner(path, j3.OwnKind.SOCKET)
     }
     catch (e: Exception) {
       server.close()

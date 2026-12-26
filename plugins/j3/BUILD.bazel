@@ -10,6 +10,7 @@ dev_dist_plugin(
         "intellij.j3.web",
         "intellij.libraries.kotlin.logging",
         "intellij.libraries.acp.kotlin.sdk",
+        "intellij.j3.bridge",
     ],
     descriptor = "resources/META-INF/plugin.xml",
     jars = {
@@ -23,6 +24,7 @@ dev_dist_plugin(
         ],
         "lib/j3.jar": ["intellij.j3"],
         "lib/pdfbox.jar": ["@lib//:j3-pdfbox"],
+        "lib/j3-bridge.jar": ["intellij.j3.bridge"],
     },
     main_module = "intellij.j3",
     mode_refused_content_modules = {
@@ -30,6 +32,21 @@ dev_dist_plugin(
     },
 )
 ### auto-generated section `dev intellij.j3` end
+
+### skip generation section `test intellij.j3.tests`
+jps_test(
+    name = "j3-tests_test",
+    # git starts its maintenance in the background after a commit. It writes in .git/objects while a test removes its
+    # folder, so no git of the tests starts it.
+    env = {
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "maintenance.auto",
+        "GIT_CONFIG_KEY_1": "gc.auto",
+        "GIT_CONFIG_VALUE_0": "false",
+        "GIT_CONFIG_VALUE_1": "0",
+    },
+    runtime_deps = [":j3-tests_test_lib"],
+)
 
 ### auto-generated section `build intellij.j3` start
 create_kotlinc_options(
@@ -61,6 +78,7 @@ jvm_library(
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
+        "//plugins/j3/bridge",
         "//platform/core-api:core",
         "//platform/util",
         "//platform/platform-util-io:ide-util-io",
@@ -129,6 +147,7 @@ jvm_library(
     runtime_deps = [
         # do not sort,
         ":j3",
+        "//plugins/j3/bridge:bridge_test_lib",
         "//platform/core-api:core_test_lib",
         "//platform/util:util_test_lib",
         "//platform/platform-util-io:ide-util-io_test_lib",
@@ -179,6 +198,7 @@ jvm_library(
         "//libraries/jsvg:jsvg_test_lib",
         "//libraries/commons/logging:logging_test_lib",
         "//plugins/textmate:textmate_test_lib",
+        "//platform/credential-store:credential-store_test_lib",
     ],
 )
 ### auto-generated section `build intellij.j3` end
@@ -235,6 +255,8 @@ jvm_library(
     deps = [
         # do not sort,
         "@lib//:kotlin-stdlib",
+        "//plugins/j3/bridge",
+        "//plugins/j3/bridge:bridge_test_lib",
         "//libraries/junit6",
         "//libraries/junit6:junit6_test_lib",
         "//libraries/jna",
@@ -293,18 +315,3 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 ### auto-generated section `iml intellij.j3.tests` end
-
-### skip generation section `test intellij.j3.tests`
-jps_test(
-    name = "j3-tests_test",
-    # git starts its maintenance in the background after a commit. It writes in .git/objects while a test removes its
-    # folder, so no git of the tests starts it.
-    env = {
-        "GIT_CONFIG_COUNT": "2",
-        "GIT_CONFIG_KEY_0": "maintenance.auto",
-        "GIT_CONFIG_KEY_1": "gc.auto",
-        "GIT_CONFIG_VALUE_0": "false",
-        "GIT_CONFIG_VALUE_1": "0",
-    },
-    runtime_deps = [":j3-tests_test_lib"],
-)

@@ -29,6 +29,15 @@ class J3BrowserPackagingTest {
   }
 
   @Test
+  fun `the small program between an agent and j3 is a jar of its own beside that of j3`(@TempDir root: Path) {
+    val layout = RebasedProperties(root).layoutOf("intellij.j3")
+    assertEquals(listOf("j3-bridge.jar"), layout?.includedModules?.filter { it.moduleName == "intellij.j3.bridge" }?.map { it.relativeOutputFile })
+    // The folder and the jar of the plugin keep their names.
+    assertEquals("j3", layout?.directoryName)
+    assertEquals(listOf("j3.jar"), layout?.includedModules?.filter { it.moduleName == "intellij.j3" }?.map { it.relativeOutputFile })
+  }
+
+  @Test
   fun `the Windows and Linux builds bundle their own Chromium, and the plugin says where it lies`(@TempDir root: Path) {
     for ((os, arch) in listOf(listOf(OsFamily.WINDOWS) to JvmArchitecture.x64, listOf(OsFamily.LINUX) to JvmArchitecture.aarch64, OsFamily.entries to JvmArchitecture.x64)) {
       val product = RebasedProperties(root)

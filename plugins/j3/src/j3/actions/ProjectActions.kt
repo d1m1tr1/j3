@@ -291,8 +291,10 @@ data class FolderId(val real: Path, val key: Any?)
 fun folderId(folder: String): FolderId? = runCatching {
   val real = Path.of(folder).toRealPath()
   val attributes = Files.readAttributes(real, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+  // Java knows no such name on Windows, and Windows gives a folder that is made again at once the time of the one before: Windows itself is asked.
+  val key = attributes.fileKey() ?: if (j3.agents.ON_WINDOWS) j3.ui.panel.folderIdentity(real) else null
   // A file system that has no name of its own for a folder says when the folder was made: one made again is younger.
-  if (attributes.isDirectory) FolderId(real, attributes.fileKey() ?: attributes.creationTime()) else null
+  if (attributes.isDirectory) FolderId(real, key ?: attributes.creationTime()) else null
 }.getOrNull()
 
 /** What came of changing the text of a `j3.json`: the new text, or why it was not changed. */
