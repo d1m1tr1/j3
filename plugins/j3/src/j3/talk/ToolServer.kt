@@ -24,14 +24,13 @@ import java.nio.channels.SocketChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /*
  * The agents' messaging tools reach j3 here (plan phase 11 section 7c, ruling 19): one Unix socket per thread in
- * `<j3 home>/run/` (a folder only its user may enter, `0700`), no network port. The socket says which thread calls,
+ * `<j3 home>/run/` (a folder only its user may enter, `0700`, on Windows a list of rights with that one entry), no network port. The socket says which thread calls,
  * and a connection proves it with the secret of that thread's session as its first line (the user's ruling of
  * 2026-12-03). The agent starts the bridge `/usr/bin/nc -U <socket>` (on Windows [Bridge]) as a stdio tool server of its session, so what
  * comes over the socket is that protocol: JSON-RPC, one message a line (`initialize`, `tools/list`, `tools/call`,
@@ -926,11 +925,11 @@ class ToolServer(
     if (Files.isSymbolicLink(dir)) throw IOException("The run folder of j3 is a link.")
     if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
       Files.createDirectories(dir.parent)
-      try { Files.createDirectory(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))) }
+      try { j3.makeForOwner(dir, folder = true) }
       catch (_: java.nio.file.FileAlreadyExistsException) {}
     }
     if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) throw IOException("The run folder of j3 is not a folder.")
-    Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"))
+    j3.keepForOwner(dir, j3.OwnKind.FOLDER)
     return dir
   }
 
@@ -956,7 +955,7 @@ class ToolServer(
     val server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
     try {
       server.bind(UnixDomainSocketAddress.of(path))
-      Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"))
+      j3.keepForOwner(path, j3.OwnKind.SOCKET)
     }
     catch (e: Exception) {
       server.close()
