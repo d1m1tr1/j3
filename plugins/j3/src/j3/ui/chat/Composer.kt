@@ -1083,7 +1083,7 @@ fun Composer(
           androidx.compose.runtime.SideEffect { FormSeen.at[model.threadId] = FormSeen.Said(heading, where, startable, text, boxFocused, says) }
         }
         val trailing: @Composable () -> Unit = {
-          if (controls.stop) IconBox("Stop the turn (⌘.)", onClick = { model.stop() }, ink = Kit.colors.danger) { ink -> stopGlyph(ink) }
+          if (controls.stop) IconBox("Stop the turn (${commandKey(".")})", onClick = { model.stop() }, ink = Kit.colors.danger) { ink -> stopGlyph(ink) }
           controls.steer?.let { enabled ->
             val tip = queueWords.getString("steer.tip")
             QuietButton(tip, onClick = { send(steer = true) }, enabled = enabled, modifier = Modifier.semantics { contentDescription = tip }) {
@@ -1109,7 +1109,7 @@ fun Composer(
           else when (controls.round) {
             RoundAction.SEND -> ComposerAction(RoundKind.Send, "Send (⏎)", controls.roundEnabled, onClick = { send() })
             RoundAction.QUEUE -> ComposerAction(RoundKind.Queue, "Queue: send when the turn ends (⏎)", controls.roundEnabled, onClick = { send() })
-            RoundAction.STOP -> ComposerAction(RoundKind.Stop, "Stop the turn (⌘.)", controls.roundEnabled, onClick = { model.stop() })
+            RoundAction.STOP -> ComposerAction(RoundKind.Stop, "Stop the turn (${commandKey(".")})", controls.roundEnabled, onClick = { model.stop() })
           }
         }
         ComposerToolbar(

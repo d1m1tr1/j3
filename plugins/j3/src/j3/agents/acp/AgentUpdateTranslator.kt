@@ -182,6 +182,16 @@ internal open class ClaudeAgentTranslator : BaseAgentTranslator() {
     else -> super.map(update, ctx)
   }
 
+  /** The output and the exit code of a call: of the shell tool only what the command printed ([j3.threads.shellSaid]), and not its description, which the adapter sends as content first. */
+  private fun said(toolName: String?, status: ToolCallStatus?, content: List<ToolCallContent>?, rawInput: JsonElement?, rawOutput: JsonElement?): Pair<String?, Int?> {
+    val text = output(content)
+    val code = exitCode(rawOutput)
+    if (toolName != j3.threads.CLAUDE_SHELL || text == null) return text to code
+    if (text == ((rawInput as? JsonObject)?.get("description") as? JsonPrimitive)?.takeIf { it.isString }?.content) return null to code
+    val said = j3.threads.shellSaid(text, failed = status == ToolCallStatus.FAILED)
+    return said.output to (code ?: said.exitCode)
+  }
+
   override fun mapToolCall(update: SessionUpdate.ToolCall): List<AgentEvent> {
     val id = update.toolCallId.value
     val started = AgentEvent.ToolCallStarted(
@@ -191,7 +201,7 @@ internal open class ClaudeAgentTranslator : BaseAgentTranslator() {
       description = toolDescription(update.rawInput), report = handbackReport(claudeMeta(update._meta, "toolName"), update.rawInput),
       stopsTask = stopInputId(update.rawInput), stopsField = stopInput(update.rawInput)?.first,
     )
-    val code = exitCode(update.rawOutput)
+    val (output, code) = said(started.toolName, update.status, update.content, update.rawInput, update.rawOutput)
     val asked = backgroundAsked(update.rawInput, update._meta)
     val background = backgroundStart(update.rawOutput, output(update.content)) ?: subagentStart(update._meta, output(update.content))
     val hasDetail = update.content.isNotEmpty() || (update.status != null && update.status != ToolCallStatus.PENDING) || code != null ||
@@ -199,25 +209,26 @@ internal open class ClaudeAgentTranslator : BaseAgentTranslator() {
     return if (hasDetail) listOf(
       started,
       AgentEvent.ToolCallUpdated(
-        id, status(update.status), null, output(update.content), diff(update.content), exitCode = code,
+        id, status(update.status), null, output, diff(update.content), exitCode = code,
         toolName = started.toolName, parent = started.parent,
         backgroundAsked = asked, background = background, stopsTask = started.stopsTask, stopsField = started.stopsField,
       ),
     ) else listOf(started)
   }
 
-  override fun mapToolCallUpdate(update: SessionUpdate.ToolCallUpdate): List<AgentEvent> = listOf(
-    AgentEvent.ToolCallUpdated(
-      update.toolCallId.value, status(update.status), update.title, output(update.content), diff(update.content),
+  override fun mapToolCallUpdate(update: SessionUpdate.ToolCallUpdate): List<AgentEvent> {
+    val (output, code) = said(claudeMeta(update._meta, "toolName"), update.status, update.content, update.rawInput, update.rawOutput)
+    return listOf(AgentEvent.ToolCallUpdated(
+      update.toolCallId.value, status(update.status), update.title, output, diff(update.content),
       paths(update.locations, update.content), kind = update.kind?.name?.lowercase(),
       toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
-      exitCode = exitCode(update.rawOutput), subject = toolSubject(update.rawInput), command = commandOf(update.rawInput),
+      exitCode = code, subject = toolSubject(update.rawInput), command = commandOf(update.rawInput),
       description = toolDescription(update.rawInput), report = handbackReport(claudeMeta(update._meta, "toolName"), update.rawInput),
       backgroundAsked = backgroundAsked(update.rawInput, update._meta),
       background = backgroundStart(update.rawOutput, output(update.content)) ?: subagentStart(update._meta, output(update.content)),
       stopsTask = stopInputId(update.rawInput), stopsField = stopInput(update.rawInput)?.first,
-    )
-  )
+    ))
+  }
 }
 
 /** Codex's existing readers behind [AgentUpdateTranslator], unchanged (strips shell wrapper from commands). */

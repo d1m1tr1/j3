@@ -56,7 +56,12 @@ fun placeholder(running: Boolean, canSteer: Boolean, question: Boolean, commands
 }
 
 /** The first words of the empty box: while a turn is [running] a message queues, and the key for Steer is named. */
-fun composerHint(running: Boolean): String = if (running) "Queue a message. ⌘↵ steers now" else "Ask for a change."
+fun composerHint(running: Boolean, mac: Boolean = com.intellij.openapi.util.SystemInfoRt.isMac): String =
+  if (running) "Queue a message. ${commandKey("↵", mac)} steers now" else "Ask for a change."
+
+/** [key] with the command key as this system's users know it: `⌘⏎` on a [mac], `Ctrl+Enter` elsewhere. */
+fun commandKey(key: String, mac: Boolean = com.intellij.openapi.util.SystemInfoRt.isMac): String =
+  if (mac) "⌘$key" else "Ctrl+" + if (key == "⏎" || key == "↵") "Enter" else key
 
 private const val QUEUE_HINT = "Queue a message."
 

@@ -229,7 +229,7 @@ fun openedStep(
     val permission = items.lastOrNull { it is TranscriptItem.Permission && it.resolved && it.toolCallKey == key } as? TranscriptItem.Permission
     val kind = stepKind(item.kind)
     val (files, more) = if (kind == StepKind.READ || kind == StepKind.EDIT) openedFiles(item, workDir, home, counts) else emptyList<OpenedFile>() to 0
-    OpenedStep(stepDetail(item, permission), if (kind == StepKind.COMMAND) "Copy command" else "Copy", item.title, item.output?.takeIf { it.isNotEmpty() }, item.diff?.takeIf { it.tooLarge }?.let { TOO_LARGE_TEXT },
+    OpenedStep(stepDetail(item, permission), if (kind == StepKind.COMMAND) "Copy command" else "Copy", item.title, j3.threads.shownOutput(item)?.takeIf { it.isNotEmpty() }, item.diff?.takeIf { it.tooLarge }?.let { TOO_LARGE_TEXT },
                description = item.description?.takeIf { kind == StepKind.COMMAND }?.let { shownDescription(it) }, files = files, moreFiles = more,
                titled = !saidByFiles(item.title, files, workDir, home), acts = files.isNotEmpty() && item.title.length <= OPENED_PATH && withoutAct(item.title) != item.title.trim().trim('`'),
                choice = permission?.let { permissionNote(it) } == ALLOWED_ALWAYS)

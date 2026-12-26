@@ -183,7 +183,7 @@ fun tabShows(row: NewThreadChoices?, firstSteps: Boolean, items: Int, problem: B
 fun pickerTip(shortcut: String?): String = "Agent, model and effort" + if (shortcut.isNullOrBlank()) "" else " ($shortcut)"
 
 /** The tooltip of Start. */
-const val START_TIP = "Start the thread (⌘⏎)"
+val START_TIP: String = "Start the thread (${commandKey("⏎")})"
 
 /** Every colour of words of the form on its ground, in the theme [dark]: for the states sheet and its test. */
 fun formInks(dark: Boolean): List<j3.ui.Ink> {

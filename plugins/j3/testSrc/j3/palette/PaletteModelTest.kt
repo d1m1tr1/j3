@@ -228,4 +228,12 @@ class PaletteModelTest {
     index.remove("A")
     assertTrue(index.revision.value > afterChange)
   }
+
+  @Test
+  fun `open beside has the key of the system`() {
+    assertEquals(PaletteKey.BESIDE, enterKey(meta = true, ctrl = false, alt = false, mac = true))
+    assertEquals(PaletteKey.BESIDE, enterKey(meta = false, ctrl = true, alt = false, mac = false))
+    assertEquals(PaletteKey.OPEN, enterKey(meta = false, ctrl = true, alt = false, mac = true))
+    assertEquals(PaletteKey.ADD, enterKey(meta = false, ctrl = false, alt = true, mac = false))
+  }
 }

@@ -2,6 +2,7 @@ package j3.agents.acp
 
 import com.agentclientprotocol.model.ContentBlock
 import com.agentclientprotocol.model.SessionUpdate
+import com.agentclientprotocol.model.ToolCallContent
 import com.agentclientprotocol.model.ToolCallId
 import com.agentclientprotocol.model.ToolCallStatus
 import com.agentclientprotocol.model.ToolKind
@@ -419,5 +420,46 @@ class AgentUpdateTranslatorTest {
     tr.onTurnStart()
     val end = tr.onPromptResponse(json("""{"stopReason":"end_turn","usage":{"inputTokens":4000,"outputTokens":1000}}"""), final = true, cancelled = false, ctx = ctx)
     assertEquals(listOf(AgentEvent.TurnTokens(5_000L)), end)
+  }
+
+  /** An end of a call of Claude's shell tool with [text] as its content, as 0.119.2 of the adapter sends it. */
+  private fun shellEnd(text: String, status: ToolCallStatus, tool: String = "Bash", input: String? = null): AgentEvent.ToolCallUpdated =
+    ClaudeAgentTranslator().map(
+      SessionUpdate.ToolCallUpdate(
+        toolCallId = ToolCallId("t1"), status = status, content = listOf(ToolCallContent.Content(ContentBlock.Text(text))),
+        rawInput = input?.let { json(it) }, _meta = json("""{"claudeCode":{"toolName":"$tool"}}"""),
+      ),
+      TranslatorContext(nowMs = { 1_000L }),
+    ).filterIsInstance<AgentEvent.ToolCallUpdated>().single()
+
+  @Test
+  fun `the output of Claude's shell is what the command printed, without the fence, and a failure has its exit code`() {
+    // A real answer of 2026-12-26 on Ubuntu.
+    val failed = shellEnd("```\nExit code 2\ntotal 12\nls: cannot access 'no-such-file': No such file or directory\n```", ToolCallStatus.FAILED)
+    assertEquals("total 12\nls: cannot access 'no-such-file': No such file or directory", failed.output)
+    assertEquals(2, failed.exitCode)
+    val done = shellEnd("```console\n  a\n\nExit code 7\n```", ToolCallStatus.COMPLETED)
+    assertEquals("  a\n\nExit code 7", done.output)
+    assertNull(done.exitCode, "words of the command itself are no exit code")
+    assertEquals(1 to "", shellEnd("```\nExit code 1\n```", ToolCallStatus.FAILED).let { it.exitCode to it.output })
+    // A fence in the output makes the outer one longer.
+    assertEquals("```\nx\n```", shellEnd("````console\n```\nx\n```\n````", ToolCallStatus.COMPLETED).output)
+    // What is not one whole fence stays, and so does what another tool says.
+    assertEquals("```\na\n```\nb", shellEnd("```\na\n```\nb", ToolCallStatus.COMPLETED).output)
+    assertEquals("Exit code x", shellEnd("```\nExit code x\n```", ToolCallStatus.FAILED).output)
+    assertEquals("```\nExit code 2\n```", shellEnd("```\nExit code 2\n```", ToolCallStatus.FAILED, tool = "Read").output)
+  }
+
+  @Test
+  fun `the description of a command is not its output`() {
+    val input = """{"command":"date > now.txt","description":"Write the date"}"""
+    assertNull(shellEnd("Write the date", ToolCallStatus.PENDING, input = input).output)
+    assertEquals("Write the date", shellEnd("```console\nWrite the date\n```", ToolCallStatus.COMPLETED, input = input).output)
+  }
+
+  @Test
+  fun `the start of a background command is still read from its answer`() {
+    val said = "Command running in background with ID: b1. Output is being written to: /tmp/b1.output. You will be notified."
+    assertEquals(BackgroundStart("b1", "/tmp/b1.output"), shellEnd("```console\n$said\n```", ToolCallStatus.COMPLETED).background)
   }
 }

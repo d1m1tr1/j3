@@ -385,6 +385,14 @@ class WorkLogTest {
   }
 
   @Test
+  fun `an opened command of an older thread is shown and copied without the fence`() {
+    val old = tool("1", "ls", "execute", toolName = "Bash", output = "```console\na\nb\n```")
+    assertEquals("a\nb", stepDetail(old, null).output)
+    assertEquals("a\nb", openedStep(listOf(old), old.key)?.output)
+    assertEquals("```\na\n```", stepDetail(tool("2", "x", "other", output = "```\na\n```"), null).output)
+  }
+
+  @Test
   fun `an opened step has the whole command, the last twelve lines of output and how it ended`() {
     val output = (1..58).joinToString("\n") { "line $it" } + "\n"
     val detail = stepDetail(tool("1", "ls -la;\ngit status", "execute", exit = 0, ms = 400, output = output), perm("1", "always"))

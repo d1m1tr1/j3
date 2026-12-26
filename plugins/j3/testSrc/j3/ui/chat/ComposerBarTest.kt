@@ -98,7 +98,9 @@ class ComposerBarTest {
 
   @Test
   fun `the hint says what a message does while a turn runs`() {
-    assertEquals("Queue a message. ⌘↵ steers now", composerHint(running = true))
+    assertEquals("Queue a message. ⌘↵ steers now", composerHint(running = true, mac = true))
+    assertEquals("Queue a message. Ctrl+Enter steers now", composerHint(running = true, mac = false))
+    assertEquals(listOf("⌘⏎", "Ctrl+Enter", "⌘.", "Ctrl+."), listOf(commandKey("⏎", true), commandKey("⏎", false), commandKey(".", true), commandKey(".", false)))
     assertEquals("Ask for a change.", composerHint(running = false))
   }
 

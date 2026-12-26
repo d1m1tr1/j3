@@ -590,7 +590,9 @@ class ReplayAgentTest {
     val updates = work.subList(1, work.size - 1).map { it as AgentEvent.ToolCallUpdated }
     assertEquals(listOf("wake-1"), updates.map { it.id }.distinct())
     assertEquals(listOf("echo woke > woke.txt", null, null, null), updates.map { it.title })
-    assertEquals(listOf(null, "Write a marker file", null, null), updates.map { it.output })
+    // What the command is for comes as its content too: that is not what it printed.
+    assertEquals(listOf(null, "Write a marker file", null, null), updates.map { it.description })
+    assertEquals(listOf(null, null, null, null), updates.map { it.output })
     assertEquals(listOf(null, null, null, ToolStatus.DONE), updates.map { it.status })
     assertEquals("echo woke > woke.txt", updates.first().command)
     assertEquals(AgentEvent.MessageChunk("ended"), work.last())

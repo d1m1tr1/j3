@@ -373,6 +373,10 @@ fun moveSelection(count: Int, current: Int, forward: Boolean): Int {
 /** The three keys of a row: Enter, ⌘Enter and ⌥Enter. */
 enum class PaletteKey { OPEN, BESIDE, ADD }
 
+/** What Enter does with the keys that are held: the command key is Ctrl on every system but a [mac]. */
+internal fun enterKey(meta: Boolean, ctrl: Boolean, alt: Boolean, mac: Boolean = com.intellij.openapi.util.SystemInfoRt.isMac): PaletteKey =
+  if (if (mac) meta else ctrl) PaletteKey.BESIDE else if (alt) PaletteKey.ADD else PaletteKey.OPEN
+
 /** What a key does on a row. */
 sealed interface PaletteAct {
   /** The tab of the thread; with [beside], in the column beside the tab in front. */

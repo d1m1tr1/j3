@@ -177,7 +177,7 @@ private fun agentCard(tool: TranscriptItem.ToolCall, kind: String, end: StepEnd)
   val title = j3.threads.subagentTitle(kind) ?: return null
   val ref = j3.threads.pluginOf(kind.trim())
   val failure = if (end != StepEnd.FAILED) null
-                else tool.output?.takeIf { tool.answered != false && !j3.threads.isLaunchReceipt(it) }?.take(FAILURE_SCANNED)?.lineSequence()?.firstOrNull { it.isNotBlank() }
+                else j3.threads.shownOutput(tool)?.takeIf { tool.answered != false && !j3.threads.isLaunchReceipt(it) }?.take(FAILURE_SCANNED)?.lineSequence()?.firstOrNull { it.isNotBlank() }
                        ?.let { plain(it.trim(), FAILURE_SHOWN, oneLine = true) } ?: "It did not say why."
   return AgentCard(title, ref?.takeIf { it.known }?.let { j3.ui.agentMark(it.name) }, failure, agentResult(tool, end))
 }
@@ -874,7 +874,7 @@ fun stepDetail(tool: TranscriptItem.ToolCall, permission: TranscriptItem.Permiss
   val command = plain(tool.title, DETAIL_LIMIT, oneLine = false)
   var output: String? = null
   var more = 0
-  val text = tool.output
+  val text = j3.threads.shownOutput(tool)
   if (!text.isNullOrEmpty()) {
     // Only the end of a long output is looked at. What is above that piece is not counted.
     val from = maxOf(0, text.length - TAIL_SCAN)

@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
@@ -153,7 +154,7 @@ internal fun PalettePanel(model: PaletteModel, where: PaletteWhere, icon: (Palet
               // The scope is another one, and the caret stays in the field.
               Key.Tab -> { model.scope(nextScope(model.ask.value.scope, forward = !event.isShiftPressed)); true }
               Key.Enter, Key.NumPadEnter -> {
-                val key = if (event.isMetaPressed) PaletteKey.BESIDE else if (event.isAltPressed) PaletteKey.ADD else PaletteKey.OPEN
+                val key = enterKey(event.isMetaPressed, event.isCtrlPressed, event.isAltPressed)
                 // Nothing while the rows belong to an older ask: the row under the selection is not what was asked for.
                 model.ask.value.copy(query = field.text.toString()).let { now -> model.toRun(now)?.let { press(key, it, now) } }
                 true
@@ -204,7 +205,7 @@ internal fun PalettePanel(model: PaletteModel, where: PaletteWhere, icon: (Palet
       // A row that did not open says so here, until something else is asked.
       if (line != null) Text(line, color = dim, style = Kit.type.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
       else {
-        for (word in listOf("↑↓ move", "⏎ open", "⌘⏎ open beside", "⌥⏎ add to message")) Text(word, color = dim, style = Kit.type.secondary, maxLines = 1)
+        for (word in listOf("↑↓ move", "⏎ open", "${j3.ui.chat.commandKey("⏎")} open beside", (if (com.intellij.openapi.util.SystemInfoRt.isMac) "⌥⏎" else "Alt+Enter") + " add to message")) Text(word, color = dim, style = Kit.type.secondary, maxLines = 1)
         Spacer(Modifier.weight(1f))
         Text("Tab: next scope", color = dim, style = Kit.type.secondary, maxLines = 1)
       }

@@ -100,7 +100,7 @@ class AcpOwnTurnTest {
   /** One word for each event: its sort, and what a test of the order needs of it. */
   private fun word(event: AgentEvent): String = when (event) {
     is AgentEvent.ToolCallStarted -> "call ${event.id} ${event.title}"
-    is AgentEvent.ToolCallUpdated -> "update ${event.id} ${event.status ?: event.title ?: event.output ?: "-"}"
+    is AgentEvent.ToolCallUpdated -> "update ${event.id} ${event.status ?: event.title ?: event.output ?: event.description ?: "-"}"
     is AgentEvent.MessageChunk -> "says ${event.text}"
     is AgentEvent.Usage -> "usage ${event.usage.used}"
     else -> event::class.simpleName ?: "?"
