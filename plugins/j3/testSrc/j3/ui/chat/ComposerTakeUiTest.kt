@@ -15,6 +15,7 @@ import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
@@ -86,6 +87,8 @@ class ComposerTakeUiTest {
             }
           }
           waitUntil("the suggestion is offered", 15_000) { model.state.value.let { !it.running && it.suggestionsOf != null } }
+          // The model can be ahead of the box: Tab takes what the box has drawn.
+          waitUntil("the suggestion is drawn", 15_000) { onAllNodesWithText(OFFERED, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
           waitForIdle()
           test(model, session)
         }
