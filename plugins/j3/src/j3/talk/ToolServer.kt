@@ -152,9 +152,13 @@ internal fun windowsBridge(java: Path, jar: Path, socket: Path): List<String> {
 /** What Java reads options from. A project can name variables for its agent, and an option can load code: the bridge gets them empty. */
 private val JAVA_OPTIONS = listOf("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS")
 
-/** The environment that the bridge is given with the session's [secret]. */
-internal fun bridgeEnvironment(secret: String, windows: Boolean = j3.agents.ON_WINDOWS): Map<String, String> =
-  mapOf(TALK_SECRET_ENV to secret) + if (windows) JAVA_OPTIONS.associateWith { "" } else emptyMap()
+/**
+ * The environment that the bridge is given with the session's [secret]. An agent may start it with no more than this and
+ * a few names of its own: without its [root] folder Windows opens no socket.
+ */
+internal fun bridgeEnvironment(secret: String, windows: Boolean = j3.agents.ON_WINDOWS, root: String? = System.getenv("SystemRoot")): Map<String, String> =
+  if (!windows) mapOf(TALK_SECRET_ENV to secret)
+  else mapOf(TALK_SECRET_ENV to secret) + JAVA_OPTIONS.associateWith { "" } + if (root == null) emptyMap() else mapOf("SystemRoot" to root)
 
 /** A fresh secret for one session: 32 random bytes, in hex. */
 fun newSecret(): String = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }

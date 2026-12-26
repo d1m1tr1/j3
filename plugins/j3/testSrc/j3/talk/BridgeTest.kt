@@ -139,8 +139,9 @@ class BridgeTest {
     assertEquals("/j 3/jbr/bin/java.exe", argv.first().replace('\\', '/'))
     assertEquals(listOf("-cp", "/j 3/lib/j3-bridge.jar", "j3.talk.Bridge", "/u/run/talk-a.sock"), argv.takeLast(4).map { it.replace('\\', '/') })
     assertTrue(argv.containsAll(listOf("-Xshare:auto", "-XX:TieredStopAtLevel=1", "-Xmx32m")), argv.toString())
-    assertEquals(mapOf(TALK_SECRET_ENV to secret, "JAVA_TOOL_OPTIONS" to "", "_JAVA_OPTIONS" to "", "JDK_JAVA_OPTIONS" to ""), bridgeEnvironment(secret, windows = true))
-    assertEquals(mapOf(TALK_SECRET_ENV to secret), bridgeEnvironment(secret, windows = false))
+    assertEquals(mapOf(TALK_SECRET_ENV to secret, "JAVA_TOOL_OPTIONS" to "", "_JAVA_OPTIONS" to "", "JDK_JAVA_OPTIONS" to "", "SystemRoot" to "C:\\Windows"),
+                 bridgeEnvironment(secret, windows = true, root = "C:\\Windows"))
+    assertEquals(mapOf(TALK_SECRET_ENV to secret), bridgeEnvironment(secret, windows = false, root = "C:\\Windows"))
     // `;` parts the entries of a class path: the rest of the name would be a folder of classes of its own.
     assertThrows<IOException> { windowsBridge(java, Path.of("/a;b/j3-bridge.jar"), socket) }
   }
