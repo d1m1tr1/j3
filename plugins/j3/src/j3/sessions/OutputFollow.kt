@@ -2,11 +2,9 @@ package j3.sessions
 
 import java.io.IOException
 import java.nio.ByteBuffer
-import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.nio.file.attribute.BasicFileAttributes
 
 /** The most bytes of one line that are kept: the rest of a longer line is not read into memory nor cleaned. */
 const val PART_LINE_MAX = 16 * 1024
@@ -51,7 +49,7 @@ class OutputFollow(
     if (taskPlace(outputPath, taskId, sessionId) == null) return FollowRead.Unreadable
     return try {
       val named = Path.of(outputPath)
-      val attributes = Files.readAttributes(named, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+      val attributes = j3.disk.attributesOf(named, LinkOption.NOFOLLOW_LINKS)
       if (!attributes.isRegularFile) return FollowRead.Unreadable
       val folder = named.parent?.toRealPath() ?: return FollowRead.Unreadable
       if (folder.fileName?.toString() != "tasks") return FollowRead.Unreadable

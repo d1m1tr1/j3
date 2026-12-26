@@ -226,17 +226,18 @@ private const val AGENT_MODEL_MAX = 100
  * characters, else it is empty. With no such answer, [contentText] is read as a launch receipt. The receipt counts
  * only for a call of the agent's tool for subagents: another tool can print the same words.
  */
-internal fun subagentStart(meta: JsonElement?, contentText: String?): j3.threads.BackgroundStart? {
+internal fun subagentStart(meta: JsonElement?, contentText: String?, windows: Boolean = j3.agents.ON_WINDOWS): j3.threads.BackgroundStart? {
   val response = asyncResponse(meta)
   val id = (response?.get("agentId") as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { AGENT_ID.matches(it) }
   if (response != null && id != null) {
-    val path = (response["outputFile"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.startsWith("/") && it.length <= AGENT_PATH_MAX }.orEmpty()
+    val path = (response["outputFile"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { j3.isWholePath(it, windows) && it.length <= AGENT_PATH_MAX }
+      ?.let { j3.pathForm(it, windows) }.orEmpty()
     // The model it runs, as the agent names it (`subagent.jsonl` line 22): a short plain text, or nothing.
     val model = (response["resolvedModel"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
       ?.takeIf { it.isNotEmpty() && it.length <= AGENT_MODEL_MAX && it.none { c -> c.isISOControl() } }
     return j3.threads.BackgroundStart(id, path, j3.threads.BackgroundKind.SUBAGENT, model)
   }
-  return if (claudeMeta(meta, "toolName") in j3.threads.SUBAGENT_TOOLS) j3.threads.parseSubagentStart(contentText) else null
+  return if (claudeMeta(meta, "toolName") in j3.threads.SUBAGENT_TOOLS) j3.threads.parseSubagentStart(contentText, windows) else null
 }
 
 /** How many steps of background subagents a connection knows by their ids. */

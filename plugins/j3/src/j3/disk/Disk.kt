@@ -32,6 +32,22 @@ internal fun fileKeyOf(path: Path, vararg options: LinkOption): Any? = attribute
 /** What tells the open file [channel] from every other one; null for a channel that cannot say, which is each one of the JDK. */
 internal fun fileKeyOf(channel: SeekableByteChannel): Any? = (channel as? WindowsChannel)?.attributes()?.fileKey()
 
+/**
+ * Whether [path] itself is a link, or a junction of Windows. An entry that Windows does not let j3 look at counts as
+ * one: a caller that follows no link goes no further then.
+ */
+internal fun isLink(path: Path): Boolean =
+  if (!ON_WINDOWS) Files.isSymbolicLink(path)
+  else try {
+    factsOf(path, arrayOf(LinkOption.NOFOLLOW_LINKS)).isLink
+  }
+  catch (_: java.nio.file.NoSuchFileException) {
+    false
+  }
+  catch (_: IOException) {
+    true
+  }
+
 /** How many names the file at [path] has; null when the disk does not say. */
 internal fun linksOf(path: Path, vararg options: LinkOption): Int? =
   if (ON_WINDOWS) factsOf(path, options).links else Files.getAttribute(path, "unix:nlink", *options) as? Int

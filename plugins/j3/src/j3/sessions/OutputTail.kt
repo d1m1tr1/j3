@@ -2,11 +2,9 @@ package j3.sessions
 
 import java.io.IOException
 import java.nio.ByteBuffer
-import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.nio.file.attribute.BasicFileAttributes
 
 /** What one read of the end of an output file gave. */
 sealed interface TailRead {
@@ -47,13 +45,13 @@ fun readTail(outputPath: String, taskId: String, sessionId: String?): TailRead {
   if (taskPlace(outputPath, taskId, sessionId) == null) return TailRead.Unreadable
   return try {
     val named = Path.of(outputPath)
-    if (!Files.readAttributes(named, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).isRegularFile) return TailRead.Unreadable
+    if (!j3.disk.attributesOf(named, LinkOption.NOFOLLOW_LINKS).isRegularFile) return TailRead.Unreadable
     val folder = named.parent?.toRealPath() ?: return TailRead.Unreadable
     if (folder.fileName?.toString() != TASKS) return TailRead.Unreadable
     // The real folder too is the task's: a link to another session's tasks folder gives nothing.
     if (taskPlace(folder.resolve(named.fileName).toString(), taskId, sessionId) == null) return TailRead.Unreadable
     // One name only: a second name of another session's file gives nothing.
-    if ((Files.getAttribute(named, "unix:nlink", LinkOption.NOFOLLOW_LINKS) as? Int) != 1) return TailRead.Unreadable
+    if (j3.disk.linksOf(named, LinkOption.NOFOLLOW_LINKS) != 1) return TailRead.Unreadable
     val bytes = openRecord(folder.resolve(named.fileName)).use { channel ->
       val size = channel.size()
       val start = maxOf(0L, size - TAIL_MAX_BYTES)

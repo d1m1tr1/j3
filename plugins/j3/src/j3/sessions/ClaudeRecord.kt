@@ -30,12 +30,17 @@ fun singleName(name: String): Boolean =
   name.isNotEmpty() && name.length <= NAME_MAX && name != "." && name != ".." && name.none { it == '/' || it == '\\' || it < ' ' }
 
 /**
- * The place that [outputPath] names. The path must be absolute and normal. Its last four names must be
- * `<project>/<session>/tasks/<taskId>.output`, and the session must be [sessionId]. Null in all other cases.
+ * The place that [outputPath] names. The path must be absolute and normal; on [windows] it has a drive or a share. Its
+ * last four names must be `<project>/<session>/tasks/<taskId>.output`, and the session must be [sessionId]. Null in all
+ * other cases.
  */
-fun taskPlace(outputPath: String, taskId: String, sessionId: String?): TaskPlace? {
-  if (sessionId == null || !outputPath.startsWith("/")) return null
-  val names = outputPath.substring(1).split('/')
+fun taskPlace(outputPath: String, taskId: String, sessionId: String?, windows: Boolean = j3.agents.ON_WINDOWS): TaskPlace? {
+  if (sessionId == null || !j3.isWholePath(outputPath, windows)) return null
+  val form = j3.pathForm(outputPath, windows)
+  // On Windows the drive is not a name of the path, and a share starts with two slashes.
+  val names = if (!windows) form.substring(1).split('/') else if (form.startsWith("//")) form.substring(2).split('/') else form.split('/').drop(1)
+  // A `:` in a name leads to a stream of a file.
+  if (windows && names.any { ':' in it }) return null
   // An empty name, `.` and `..` are not plain names: a path that has one is not normal.
   if (names.size < 4 || !names.all(::singleName) || !singleName(taskId)) return null
   val (project, session, folder, file) = names.takeLast(4)
@@ -53,10 +58,10 @@ fun taskFileUnlinked(path: Path): Boolean = try {
   var at: Path? = absolute
   var ok = true
   while (at != null && at.nameCount > 1) {
-    if (Files.isSymbolicLink(at)) { ok = false; break }
+    if (j3.disk.isLink(at)) { ok = false; break }
     at = at.parent
   }
-  ok && (Files.getAttribute(absolute, "unix:nlink", LinkOption.NOFOLLOW_LINKS) as? Int) == 1
+  ok && j3.disk.linksOf(absolute, LinkOption.NOFOLLOW_LINKS) == 1
 }
 catch (_: java.io.IOException) {
   false
@@ -124,7 +129,7 @@ fun recordProject(config: Path, sessionId: String, max: Int = RECORD_PROJECTS_MA
       for (folder in names) {
         if (seen++ >= max) return null
         val name = folder.fileName?.toString() ?: continue
-        if (!singleName(name) || !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS)) continue
+        if (!singleName(name) || !Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS) || j3.agents.ON_WINDOWS && j3.disk.isLink(folder)) continue
         if (Files.isRegularFile(folder.resolve("$sessionId.jsonl"), LinkOption.NOFOLLOW_LINKS)) return name
       }
     }
@@ -223,7 +228,7 @@ fun openRecord(file: Path): SeekableByteChannel {
   val top = folder?.parent ?: throw NoSuchFileException(file.toString())
   val read = setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
   try {
-    Files.newDirectoryStream(top).use { opened ->
+    j3.disk.openFolder(top).use { opened ->
       // The file system of the running app cannot open a name from an open folder. The path is checked before and after the open.
       if (opened !is SecureDirectoryStream<Path>) return openChecked(file, read)
       // The names above the two that are opened from the folder: none of them is a link.
