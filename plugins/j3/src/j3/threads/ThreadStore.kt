@@ -271,31 +271,131 @@ open class ThreadStore(
 
   /**
    * Items in the order they first appeared, each in its latest version. Lines that cannot be read are skipped.
-   * Reads the file, without the lock, only for a transcript that is not in memory yet.
+   * Reads the file, without the lock, only for a transcript that is not in memory yet. A read that runs already is
+   * waited for ([sharedRead]).
    */
   open fun transcript(id: String): List<TranscriptItem> {
     shown[id]?.let { return it }
     // Read outside the lock: the first read of a long transcript must not hold up every other thread of the store.
-    beforeFirstRead(id)
-    val noted = synchronized(lock) { touched[id] ?: 0 }
-    var read = readTranscript(id)
-    afterFirstRead(id)
+    val reading = sharedRead(id, keep = true)
     return synchronized(lock) {
       // Loaded or changed in the meantime: what the store holds is newer than the file that was read.
-      transcripts[id]?.let { return@synchronized it.values.toList() }
+      transcripts[id]?.let { return@synchronized shown[id] ?: it.values.toList() }
       if (id !in threads) return@synchronized emptyList()
       // Changed on the disk meanwhile, with nothing in memory to show it: the file is read again, now under the lock.
-      if ((touched[id] ?: 0) != noted) read = readTranscript(id)
-      if (read.undecoded.isNotEmpty()) undecoded[id] = read.undecoded
-      transcripts[id] = read.items
-      read.items.values.toList().also { shown[id] = it }
+      keep(id, reading?.file?.takeIf { (touched[id] ?: 0) == reading.revision } ?: readTranscript(id))
     }
   }
 
-  /** Called by [transcript] before it reads a file that is not in memory, outside the lock. A place for a test to hold a read. */
+  /** Puts [file] into memory as the transcript of [id]. Under [lock]. Gives its items. */
+  private fun keep(id: String, file: TranscriptFile): List<TranscriptItem> {
+    val items = file.items.values.toList()
+    if (file.undecoded.isNotEmpty()) undecoded[id] = file.undecoded
+    transcripts[id] = file.items
+    shown[id] = items
+    return items
+  }
+
+  /** Per thread, the read of its transcript file that others can wait for. Under [lock]. */
+  private val readings = HashMap<String, Reading>()
+
+  /** One read of a transcript file, begun when the transcript was at [revision] ([touched]). */
+  private class Reading(val revision: Int) {
+    private val over = java.util.concurrent.CountDownLatch(1)
+
+    /** What was read; null until the read is over, and when it failed. */
+    @Volatile var file: TranscriptFile? = null
+
+    /** Why the read failed. */
+    @Volatile var failure: Throwable? = null
+
+    /** Someone wants the transcript in memory, and not only a look at it. Under [lock]. */
+    var keep = false
+
+    fun end() = over.countDown()
+
+    /** Waits for the end of the read. An interrupt does not end the wait: the thread is interrupted after it. */
+    fun await() {
+      var interrupted = false
+      while (true) {
+        try {
+          over.await()
+          break
+        }
+        catch (_: InterruptedException) {
+          interrupted = true
+        }
+      }
+      if (interrupted) Thread.currentThread().interrupt()
+    }
+  }
+
+  /**
+   * Reads the transcript file of [id], or waits for a read of it that runs. A long transcript takes several times
+   * its size in memory while it is read, so all who want it at the same time share one read. A read from before a
+   * change of the transcript is not shared. A failed read fails for all who wait for it. With [keep], the transcript
+   * is in memory when the read is over. Null when it is in memory already.
+   */
+  private fun sharedRead(id: String, keep: Boolean): Reading? {
+    // The read of another thread needs the lock at its end: who holds the lock reads for itself.
+    if (Thread.holdsLock(lock)) return Reading(touched[id] ?: 0).also { it.file = readTranscript(id) }
+    while (true) {
+      var own = false
+      val reading = synchronized(lock) {
+        if (id in transcripts) return null
+        val revision = touched[id] ?: 0
+        val reading = readings[id]?.takeIf { it.revision == revision } ?: Reading(revision).also {
+          readings[id] = it
+          own = true
+        }
+        if (keep) reading.keep = true
+        reading
+      }
+      if (own) {
+        read(id, reading)
+        return reading
+      }
+      reading.await()
+      val failure = reading.failure ?: return reading
+      // The reader was cancelled, and the file is not at fault: read it here.
+      if (!isCancellation(failure)) throw failure
+    }
+  }
+
+  /** Does the [reading] of [id]. However it ends, an [Error] too, nobody waits for it after this. */
+  private fun read(id: String, reading: Reading) {
+    try {
+      beforeFirstRead(id)
+      val file = readTranscript(id)
+      afterFirstRead(id)
+      reading.file = file
+    }
+    catch (e: Throwable) {
+      reading.failure = e
+      throw e
+    }
+    finally {
+      try {
+        synchronized(lock) {
+          // In one step: who comes now finds the read or the transcript, and does not read once more.
+          if (readings[id] === reading) readings.remove(id)
+          val file = reading.file
+          if (file != null && reading.keep && id in threads && id !in transcripts && (touched[id] ?: 0) == reading.revision) keep(id, file)
+        }
+      }
+      finally {
+        reading.end()
+      }
+    }
+  }
+
+  private fun isCancellation(e: Throwable): Boolean =
+    e is java.util.concurrent.CancellationException || e is com.intellij.openapi.diagnostic.ControlFlowException || e is java.nio.channels.ClosedByInterruptException
+
+  /** Called before a transcript file is read that others can wait for, outside the lock. A place for a test to hold a read. */
   protected open fun beforeFirstRead(id: String) {}
 
-  /** Called by [transcript] after it read a file outside the lock, before it puts the result in. A place for a test to hold the read. */
+  /** Called after such a read, outside the lock, before its result is put in. A place for a test to hold the read. */
   protected open fun afterFirstRead(id: String) {}
 
   /** Per thread, how often its transcript was changed, in memory or on the disk. Under [lock]. [transcript] reads a file outside the lock and uses this to see that the read is old. */
@@ -330,7 +430,7 @@ open class ThreadStore(
     val read = try {
       // Whether the file is there cannot be told (its folder cannot be looked into): that is not a transcript with nothing in it.
       val file = folder(id).resolve(TRANSCRIPT)
-      if (!Files.exists(file) && !Files.notExists(file)) null else readTranscript(id).items
+      if (!Files.exists(file) && !Files.notExists(file)) null else sharedRead(id, keep = false)?.file?.items
     }
     catch (_: java.io.IOException) {
       // Deleted at this moment, or not readable.
@@ -1101,19 +1201,21 @@ open class ThreadStore(
     val items = LinkedHashMap<String, TranscriptItem>()
     val undecoded = ArrayList<Undecoded>()
     if (!file.exists()) return TranscriptFile(items, undecoded)
+    // Line by line: a long transcript must not be in memory as a whole text beside its items.
     // Decoded leniently: a crash can cut the file in the middle of a character, and that must not make it unreadable.
-    val text = String(Files.readAllBytes(file), Charsets.UTF_8)
-    for (line in text.lineSequence()) {
-      if (line.isBlank()) continue
-      val item = try {
-        json.decodeFromString(TranscriptItem.serializer(), line)
+    Files.newInputStream(file).bufferedReader(Charsets.UTF_8).use { reader ->
+      for (line in reader.lineSequence()) {
+        if (line.isBlank()) continue
+        val item = try {
+          json.decodeFromString(TranscriptItem.serializer(), line)
+        }
+        catch (e: Exception) {
+          rethrowControlFlowException(e)
+          undecoded += Undecoded(items.size, line)
+          continue
+        }
+        items[item.key] = item
       }
-      catch (e: Exception) {
-        rethrowControlFlowException(e)
-        undecoded += Undecoded(items.size, line)
-        continue
-      }
-      items[item.key] = item
     }
     return TranscriptFile(items, undecoded)
   }
