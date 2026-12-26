@@ -79,6 +79,9 @@ class WindowKeysTest {
     assertEquals(KeysStep.NOTHING, keysStep(on = true, said = true, replaced = 2))
     // Nothing was taken from anything: nothing is said, and it is not marked as said, so a later clash is news.
     assertEquals(KeysStep.NOTHING, keysStep(on = true, said = false, replaced = 0))
+    // A new installation had no keys before: no word, now or at the next start.
+    assertEquals(KeysStep.NOTHING_NEW, keysStep(on = true, said = false, replaced = 2, firstStart = true))
+    assertEquals(KeysStep.NOTHING, keysStep(on = true, said = true, replaced = 2, firstStart = true))
     // Switched off: the added keys are taken out of the keymap at every start.
     assertEquals(KeysStep.TAKE_OFF, keysStep(on = false, said = true, replaced = 0))
     assertEquals(KeysStep.TAKE_OFF, keysStep(on = false, said = false, replaced = 3))

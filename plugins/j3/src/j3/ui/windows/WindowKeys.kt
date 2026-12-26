@@ -72,6 +72,9 @@ enum class KeysStep {
   /** Say once which keys were taken, with Revert. */
   ANNOUNCE,
 
+  /** A new installation: nobody knew the keys as something else, so there is no news in them. Kept as said. */
+  NOTHING_NEW,
+
   /** The user took the keys back: they are taken out of the keymap for this run. */
   TAKE_OFF,
 }
@@ -80,8 +83,9 @@ enum class KeysStep {
  * What a start does: with the keys [on], the notice once ([said]) when [replaced] keys were something else's; with
  * the keys off, they are taken out of the keymap, which is as the plugin declares it at every start.
  */
-fun keysStep(on: Boolean, said: Boolean, replaced: Int): KeysStep = when {
+fun keysStep(on: Boolean, said: Boolean, replaced: Int, firstStart: Boolean = false): KeysStep = when {
   !on -> KeysStep.TAKE_OFF
+  !said && firstStart -> KeysStep.NOTHING_NEW
   !said && replaced > 0 -> KeysStep.ANNOUNCE
   else -> KeysStep.NOTHING
 }

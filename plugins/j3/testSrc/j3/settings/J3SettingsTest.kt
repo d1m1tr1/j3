@@ -18,6 +18,18 @@ class J3SettingsTest {
   }
 
   @Test
+  fun `a first start has neither settings nor threads`() = withTempHome { home ->
+    assertTrue(J3Settings().also { it.load() }.firstStart)
+    Files.createDirectories(home.resolve("threads"))
+    assertTrue(J3Settings().also { it.load() }.firstStart)
+    Files.createDirectories(home.resolve("threads/one"))
+    assertFalse(J3Settings().also { it.load() }.firstStart)
+    Files.delete(home.resolve("threads/one"))
+    Files.writeString(home.resolve("settings.json"), "{}")
+    assertFalse(J3Settings().also { it.load() }.firstStart)
+  }
+
+  @Test
   fun `a change is written and read back by the next start`() = withTempHome { home ->
     val changed = NotifySettings(approval = false, finished = true, failed = false, limited = true, sound = true, whileActive = true)
     J3Settings().also { it.load() }.update { changed }

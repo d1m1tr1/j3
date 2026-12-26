@@ -147,7 +147,7 @@ internal class DetailsModel(
     val agent = AgentDefinitions.byId(shown.agentId)
     val worktree = shown.worktreePath
     val missing = if (worktree == null || state.scratch || ask.setup.isEmpty()) emptyList() else missingSetupFiles(setupFilesIn(shown.projectPath), setupFilesIn(worktree))
-    val setup = if (ask.setup.isEmpty()) null else Setup(
+    val setup = if (ask.setup.isEmpty() || j3.ui.hasNoAgent(shown)) null else Setup(
       agent = detailsAgentName(agentId, AgentDefinitions.byId(agentId)?.name ?: agent?.name ?: shown.agentId), groups = ask.setup, used = usedSkills(items), missing = missing, summary = setupSummary(ask.setup),
       cli = AGENT_CLI[agentId], folder = AGENT_FOLDER[agentId]?.let { j3.setup.setupHome(System.getProperty("j3.home"), home).resolve(it) },
     )
@@ -207,7 +207,8 @@ internal class DetailsModel(
       threadTitle = { id -> thread(id)?.title },
       clearedBeforeTurn = clearedBeforeTurn(shown.id),
     )
-    val agentDisplay = detailsAgentName(shown.agentId, agent?.name ?: shown.agentId)
+    val noAgent = j3.ui.hasNoAgent(shown)
+    val agentDisplay = if (noAgent) j3.ui.noAgentName() else detailsAgentName(shown.agentId, agent?.name ?: shown.agentId)
     val nowSec = nowMs / 1000
     val isLimited = j3.usage.isLimited(shown, nowSec)
     val limitNote = if (isLimited) {
@@ -224,8 +225,8 @@ internal class DetailsModel(
     else null
     return quietFacts(DetailsFacts(
       title = state.title, threadId = shown.id,
-      agentId = shown.agentId,
-      agentName = agent?.name ?: shown.agentId,
+      agentId = if (noAgent) "" else shown.agentId,
+      agentName = if (noAgent) agentDisplay else agent?.name ?: shown.agentId,
       needsYou = card,
       activity = activityHeader(shown, turns, started, nowMs),
       lastSaid = shown.lastSaid?.lineSequence()?.firstOrNull()?.let { j3.ui.chat.visible(j3.git.shownLine(it)) }?.takeIf { it.isNotBlank() },

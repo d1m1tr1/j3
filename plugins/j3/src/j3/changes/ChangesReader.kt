@@ -210,7 +210,7 @@ class ChangesReader(
       // Said without the name: it is not a name to show either.
       if (!isBranchName(baseBranch)) return@gitTurn problem(BASE_NOT_NAMED)
       val tip = branchTip(turn, baseBranch) ?: return@gitTurn problem("The branch $baseBranch is gone, so there is nothing to compare with.")
-      val head = headNow(turn) ?: return@gitTurn problem("This repository has no commit yet, so there is nothing to compare with.")
+      val head = headNow(turn) ?: return@gitTurn problem(NO_COMMIT_YET)
       // What two commits have in common does not change: it is asked once for the two, and the folder is read each time.
       // Not in a clone without its whole history: more of the history can arrive, and the answer for the same two commits changes.
       val key = Triple(workDir, tip, head).takeIf { wholeHistory(Path.of(workDir)) }
@@ -297,6 +297,7 @@ class ChangesReader(
     try {
       // First, because it explains the other two: a folder that is not a repository has no starting commit either.
       if (!turn.isRepository) return problem("${j3.shownFullPath(workDir)} is not a git repository.")
+      if (baseCommit == null && headNow(turn) == null) return problem(NO_COMMIT_YET)
       if (baseCommit == null) return problem("This thread has no starting point recorded, so its changes cannot be listed.")
       // A commit id and nothing else: this value goes onto git's command line.
       if (!COMMIT_ID.matches(baseCommit)) return problem("This thread's starting point is not a commit id, so its changes cannot be listed.")
@@ -642,6 +643,7 @@ class ChangesReader(
     const val SUBMODULES = "--ignore-submodules=dirty"
     val QUIET_DIFF = arrayOf("--no-ext-diff", "--no-textconv", SUBMODULES)
     val OBJECT_ID = Regex("[0-9a-f]{40,64}")
+    const val NO_COMMIT_YET = "This repository has no commit yet, so there is nothing to compare with."
     const val GITLINK = "160000"
     const val LINK = "120000"
     const val PROGRAM = "100755"

@@ -445,6 +445,12 @@ class ChangesReaderTest {
   }
 
   @Test
+  fun `a repository without a commit says so`(@org.junit.jupiter.api.io.TempDir empty: java.nio.file.Path) {
+    git(empty, "init", "-q", "-b", "main")
+    assertEquals("This repository has no commit yet, so there is nothing to compare with.", reader.read(empty.toString(), null).problem)
+  }
+
+  @Test
   fun `a base commit that is gone is a problem`() = withRepo { repo, _ ->
     val changes = reader.read(repo.toString(), "0123456789abcdef0123456789abcdef01234567")
     assertEquals("The commit this thread started from (01234567) is no longer in the repository.", changes.problem)

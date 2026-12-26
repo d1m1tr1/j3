@@ -58,7 +58,7 @@ class BroadFolderTest {
 
   @Test
   fun `the question names the folder with a tilde, says what it is, and lists the limits`() {
-    val added = broadQuestion(home, Broad.HOME, home)
+    val added = broadQuestion(home, Broad.HOME, home, mac = true)
     assertEquals("~ is not a good project", added.title)
     assertTrue(added.text.startsWith("It is your whole home folder"), added.text)
     assertTrue("macOS can ask" in added.text, added.text)
@@ -69,6 +69,7 @@ class BroadFolderTest {
     assertTrue(broadQuestion("/", Broad.ROOT, home).text.startsWith("It is the whole disk"))
     assertTrue(broadQuestion("/Users", Broad.ABOVE_HOME, home).text.startsWith("It holds your home folder"))
     assertEquals("/Volumes/Backup is not a good project", broadQuestion("/Volumes/Backup", Broad.VOLUME, home).title)
+    assertFalse("macOS" in broadQuestion(home, Broad.HOME, home, mac = false).text)
     val told = broadQuestion(home, Broad.HOME, home, existing = true)
     assertEquals("~ is a project of j3", told.title)
     assertEquals("A folder inside it is a better project. j3 says this once.", told.footer)

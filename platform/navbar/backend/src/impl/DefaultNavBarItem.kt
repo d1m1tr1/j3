@@ -91,6 +91,9 @@ class ProjectNavBarItem(data: Project) : DefaultNavBarItem<Project>(data), Point
 
   override fun getIcon(): Icon = AllIcons.Nodes.Project
 
+  // j3: the name also while no extension answers, as when the project opens
+  override fun getText(forPopup: Boolean): @Nls String = data.name
+
   override fun getTextAttributes(): SimpleTextAttributes {
     val problemSolver = WolfTheProblemSolver.getInstanceIfCreated(data) ?: return REGULAR_ATTRIBUTES
     val hasProblems = ModuleManager.getInstance(data)

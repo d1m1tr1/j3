@@ -56,6 +56,9 @@ class J3SettingsService(private val scope: CoroutineScope) {
   /** In memory at once. The file follows. */
   fun change(how: (SettingsValues) -> SettingsValues) = settings.change(how)
 
+  /** Whether this run is the first of a new installation. Known once the settings were read. */
+  val firstStart: Boolean get() = settings.firstStart
+
   /** Runs [action] on the UI thread, also in a modal window, once the settings file was read. */
   fun whenLoaded(action: () -> Unit) {
     scope.launch {
@@ -99,6 +102,9 @@ class BackgroundSettings(
   @Volatile
   var lastSaveReason: String? = null
     private set
+
+  /** As [J3Settings.firstStart]. */
+  val firstStart: Boolean get() = settings.firstStart
 
   private val loading = onDisk("read") {
     beforeLoad()

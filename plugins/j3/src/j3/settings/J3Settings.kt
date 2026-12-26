@@ -175,6 +175,11 @@ class J3Settings(
   var keptAside = false
     private set
 
+  /** There were neither settings nor threads as the settings were read: a new installation. */
+  @Volatile
+  var firstStart = false
+    private set
+
   /** The file could not be read and could not be moved aside: nothing is written in this run. */
   val isBlocked: Boolean get() = blocked
 
@@ -208,6 +213,7 @@ class J3Settings(
       readHash = loaded?.hash
       // The file that was moved aside says so in the next start, when there is no other: nothing may have been saved since.
       val refused = loaded == null && (keptAside || blocked || Files.exists(asideOf(file), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+      if (loaded == null && !refused && early != null) firstStart = noThreadsBeside(file)
       synchronized(lock) {
         val before = early
         early = null
@@ -223,6 +229,13 @@ class J3Settings(
         else if (before != null && refused) put(before.fold(SettingsValues(suggestNextMessage = false, adapterFetch = false)) { values, change -> change(values) })
       }
     }
+  }
+
+  /** Whether the folder of the threads beside [file] is not there, or empty. False when it cannot be read. */
+  private fun noThreadsBeside(file: Path): Boolean {
+    val threads = file.resolveSibling("threads")
+    if (Files.notExists(threads, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return true
+    return try { Files.newDirectoryStream(threads).use { !it.iterator().hasNext() } } catch (_: java.io.IOException) { false }
   }
 
   private class Loaded(val whole: JsonObject, val values: SettingsValues, val hash: String)

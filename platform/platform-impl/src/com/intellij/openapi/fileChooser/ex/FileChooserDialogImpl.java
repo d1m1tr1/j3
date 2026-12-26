@@ -43,11 +43,13 @@ import com.intellij.openapi.util.NlsContexts;
 import com.intellij.openapi.util.NlsSafe;
 import com.intellij.openapi.util.registry.Registry;
 import com.intellij.openapi.util.text.StringUtil;
+import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.StandardFileSystems;
 import com.intellij.openapi.vfs.VfsUtil;
 import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.vfs.WatchRoots;
+import com.intellij.openapi.vfs.newvfs.RefreshQueue;
 import com.intellij.openapi.wm.IdeFocusManager;
 import com.intellij.openapi.wm.IdeFrame;
 import com.intellij.ui.ScrollPaneFactory;
@@ -465,6 +467,11 @@ public class FileChooserDialogImpl extends DialogWrapper implements FileChooserD
   private final class FileTreeExpansionListener implements TreeExpansionListener {
     @Override
     public void treeExpanded(TreeExpansionEvent event) {
+      // j3: what was made in the folder after the last look is listed too
+      VirtualFile expanded = FileSystemTreeImpl.getVirtualFile(event.getPath());
+      if (expanded != null && expanded.isDirectory()) {
+        RefreshQueue.getInstance().refresh(true, false, null, expanded);
+      }
       final Object[] path = event.getPath().getPath();
       if (path.length == 2 && path[1] instanceof DefaultMutableTreeNode) {
         // the top node has been expanded => watch disk recursively
@@ -620,11 +627,16 @@ public class FileChooserDialogImpl extends DialogWrapper implements FileChooserD
       public void run() {
         ApplicationManager.getApplication().executeOnPooledThread(() -> {
           LookupFile toFind = myPathTextField.getFile();
-          if (toFind instanceof LocalFsFinder.VfsFile && toFind.exists()) {
+          // j3: a file on the disk that the virtual file system does not know: it was made after the last look
+          if (toFind instanceof LocalFsFinder.IoFile && toFind.exists() &&
+              LocalFileSystem.getInstance().refreshAndFindFileByPath(toFind.getAbsolutePath()) != null) {
+            toFind = myPathTextField.getFile();
+          }
+          if (toFind instanceof LocalFsFinder.VfsFile found && toFind.exists()) {
             myUiUpdater.queue(new Update("treeFromPath.2") {
               @Override
               public void run() {
-                selectInTree(((LocalFsFinder.VfsFile)toFind).getFile(), text);
+                selectInTree(found.getFile(), text);
               }
             });
           }

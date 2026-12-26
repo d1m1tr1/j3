@@ -44,6 +44,21 @@ class NoAgentTest {
   }
 
   @Test
+  fun `the list, the tab and Details name no agent either`() = withTempHome {
+    val store = ThreadStore()
+    val none = store.create("/tmp", "claude", "opus", "New thread", agentStandIn = true)
+    val row = j3.ui.threadsPanelState(listOf(none), 0).groups.flatMap { it.rows }.single()
+    assertEquals(listOf("", "No agent", null), listOf(row.agentId, row.agentName, row.model))
+    assertNull(tabMarkOf(none))
+    // An agent that was picked, or that answered already, is named.
+    for (named in listOf(none.copy(agentStandIn = false), none.copy(sessionId = "s"))) {
+      assertFalse(j3.ui.hasNoAgent(named))
+      assertEquals("claude", j3.ui.threadsPanelState(listOf(named), 0).groups.flatMap { it.rows }.single().agentId)
+      assertEquals("C", tabMarkOf(named)?.letter)
+    }
+  }
+
+  @Test
   fun `Send asks for an agent, and what was typed stays`() = withTempHome {
     agentTest { scope ->
       val f = fixture(scope)

@@ -280,7 +280,7 @@ data class ReviewTargetInfo(val threadId: String, val title: String, val finding
 data class DetailsFacts(
   val title: String,
   val threadId: String? = null,
-  /** The thread's active agent id and display name for the K3 Agent card head; null when no thread is shown. */
+  /** The thread's active agent id and display name for the K3 Agent card head; null when no thread is shown. The id is empty for a draft that has no agent yet. */
   val agentId: String? = null,
   val agentName: String? = null,
   val needsYou: NeedsYou? = null,

@@ -62,7 +62,8 @@ private val tabDark = kitColors(dark = true)
 
 /** The mark of the tab of [thread], from its agent and the state its row shows at [nowMs]. */
 fun tabMarkOf(thread: J3Thread, nowMs: Long = System.currentTimeMillis()): TabMark? =
-  threadTabMark(thread.agentId, AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId, threadStatus(thread, nowMs = nowMs))
+  if (j3.ui.hasNoAgent(thread)) null
+  else threadTabMark(thread.agentId, AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId, threadStatus(thread, nowMs = nowMs))
 
 /**
  * The icon of [TabMark], 16 px: a rounded square with the letter.

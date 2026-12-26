@@ -206,7 +206,7 @@ private const val CARD_ICON = 16
 /** The most lines one line of the card wraps to. */
 private const val CARD_LINES = 3
 
-private val TALK_ICON = listOf("M3 4h10v7H7l-3 2.5V11H3z")
+internal val TALK_ICON = listOf("M3 4h10v7H7l-3 2.5V11H3z")
 private val FOLDER_ICON = listOf("M2.5 4.5h4l1.5 1.5h5.5v7h-11z")
 private val LAYERS_ICON = listOf("M8 2.5l5.5 3L8 8.5 2.5 5.5z", "M2.5 8.5L8 11.5l5.5-3", "M2.5 11L8 14l5.5-3")
 private val FILE_ICON = listOf("M4 2.5h5l3 3v8H4z", "M9 2.5v3h3")

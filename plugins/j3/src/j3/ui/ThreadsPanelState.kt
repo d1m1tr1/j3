@@ -750,6 +750,11 @@ fun isDraft(thread: J3Thread): Boolean =
   // A conversation that was cut back has no session until its next message.
   !thread.handoffDue
 
+/** Whether [thread] is a draft whose agent only stands in ([J3Thread.agentStandIn]): it is shown with [noAgentName] and no badge, as in its box. */
+fun hasNoAgent(thread: J3Thread): Boolean = thread.agentStandIn && isDraft(thread)
+
+fun noAgentName(): String = j3.ui.chat.pickerWord("noAgent")
+
 /** One entry of the menu of the list's "Group and sort" button. It has its [text]. [checked] is null, or says whether an entry that is on or off is on. */
 data class MenuEntry(val text: String, val checked: Boolean? = null)
 
@@ -1205,7 +1210,7 @@ fun threadsPanelState(
   val threads = j3.threads.listed(given) { it.archivedAt }
   fun project(thread: J3Thread) =
     if (thread.id in scratchIds) SCRATCH else thread.projectPath.trimEnd('/').substringAfterLast('/').ifEmpty { thread.projectPath }
-  fun agent(thread: J3Thread) = AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId
+  fun agent(thread: J3Thread) = if (hasNoAgent(thread)) noAgentName() else AgentDefinitions.byId(thread.agentId)?.name ?: thread.agentId
   val statuses = threads.associate { it.id to threadStatus(it, selected = it.id == selectedId, nowMs = nowMs) }
   // A starter that is archived or filtered out is still there to open; one that was deleted is not.
   val present = known.associateBy { it.id }
@@ -1246,10 +1251,10 @@ fun threadsPanelState(
       startedBy = starter(thread),
       projectLabel = if (scratch) NO_PROJECT else project(thread),
       projectMark = if (scratch) null else projectColor(project(thread)),
-      agentId = thread.agentId,
+      agentId = if (hasNoAgent(thread)) "" else thread.agentId,
       agentName = agent(thread),
       before = before(thread),
-      model = thread.modelId,
+      model = thread.modelId.takeIf { !hasNoAgent(thread) },
       pinned = thread.pinned,
       lastSaid = thread.lastSaid,
       now = j3.talk.waitRowWords(thread)?.takeIf { status == ThreadStatus.CONTINUE || (thread.state == ThreadState.IDLE && thread.liveWork == 0) }?.let { ThreadNow.OnGitHub(it) } ?: doing[thread.id],

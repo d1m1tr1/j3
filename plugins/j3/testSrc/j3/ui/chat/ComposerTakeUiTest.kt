@@ -85,7 +85,7 @@ class ComposerTakeUiTest {
               }
             }
           }
-          waitUntil("the suggestion is offered", 15_000) { !model.state.value.running }
+          waitUntil("the suggestion is offered", 15_000) { model.state.value.let { !it.running && it.suggestionsOf != null } }
           waitForIdle()
           test(model, session)
         }

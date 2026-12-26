@@ -12,6 +12,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
+import j3.ui.chat.LineIcon
 import j3.agents.AGENT_CATALOG
 
 /** The two sizes of an agent badge: Large in settings and pickers, Inline in rows and the composer's bar. */
@@ -55,10 +56,15 @@ fun badgeSide(size: BadgeSize, line: Int): Int = maxOf(size.px, line + if (size 
 
 /**
  * An agent's badge: a square of [size] in its colour, corner `radius-control`, its letter in `badge`. The only form
- * the colour of an agent takes. It says the agent's [name].
+ * the colour of an agent takes. It says the agent's [name]. With an empty [agentId] there is no agent yet: the quiet
+ * icon of a conversation stands in the same room, as on the tab of such a thread.
  */
 @Composable
 fun AgentBadge(agentId: String, name: String, modifier: Modifier = Modifier, size: BadgeSize = BadgeSize.Large) {
+  if (agentId.isEmpty()) {
+    val side = badgeSide(size, Kit.px.badge.line).dp
+    return Box(modifier.size(side).clearAndSetSemantics { contentDescription = name }, contentAlignment = Alignment.Center) { LineIcon(TALK_ICON, Kit.colors.inkMuted) }
+  }
   val look = badgeLook(agentId, Kit.colors)
   val shape = RoundedCornerShape(KitRadius.dp.control)
   Box(

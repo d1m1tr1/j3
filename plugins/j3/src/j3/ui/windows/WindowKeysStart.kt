@@ -72,8 +72,9 @@ internal object WindowKeysStart {
       val values = service.values.value
       val mac = macKeys()
       val taken = if (mac == null) emptyList() else replaced(mac)
-      when (keysStep(values.windowKeys, values.windowKeysSaid, taken.size)) {
+      when (keysStep(values.windowKeys, values.windowKeysSaid, taken.size, service.firstStart)) {
         KeysStep.NOTHING -> {}
+        KeysStep.NOTHING_NEW -> service.change { it.copy(windowKeysSaid = true) }
         KeysStep.TAKE_OFF -> set(on = false)
         KeysStep.ANNOUNCE -> {
           service.change { it.copy(windowKeysSaid = true) }

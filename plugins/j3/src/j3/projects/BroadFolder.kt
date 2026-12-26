@@ -83,7 +83,7 @@ const val KEEP_IT = "Keep It"
  * The question about [path], a folder of the kind [broad], with the home folder as `~`: when it is added, or once for
  * a project that j3 has already ([existing]).
  */
-fun broadQuestion(path: String, broad: Broad, home: String = j3.userHome(), existing: Boolean = false): BroadQuestion {
+fun broadQuestion(path: String, broad: Broad, home: String = j3.userHome(), existing: Boolean = false, mac: Boolean = com.intellij.util.system.OS.CURRENT == com.intellij.util.system.OS.macOS): BroadQuestion {
   val folder = normalPath(path)
   val shown = if (folder == normalPath(home)) "~" else shownFullPath(folder)
   val what = when (broad) {
@@ -102,8 +102,9 @@ fun broadQuestion(path: String, broad: Broad, home: String = j3.userHome(), exis
     return BroadQuestion("$shown is a project of j3", "$short j3 now looks into less of it:", "", BROAD_LIMITS, "A folder inside it is a better project. j3 says this once.")
   }
   return BroadQuestion(
-    "$shown is not a good project", "$what $BROAD_TAIL", "If you add it anyway:", BROAD_LIMITS, "A folder inside it is a better project.",
+    "$shown is not a good project", "$what ${if (mac) BROAD_TAIL_MAC else BROAD_TAIL}", "If you add it anyway:", BROAD_LIMITS, "A folder inside it is a better project.",
   )
 }
 
-private const val BROAD_TAIL = "An agent that works here can read all of it, and macOS can ask you to let j3 into Documents, Desktop and other folders."
+private const val BROAD_TAIL = "An agent that works here can read all of it."
+private const val BROAD_TAIL_MAC = "An agent that works here can read all of it, and macOS can ask you to let j3 into Documents, Desktop and other folders."

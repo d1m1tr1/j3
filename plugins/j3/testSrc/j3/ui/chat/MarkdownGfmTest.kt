@@ -384,4 +384,15 @@ class MarkdownGfmTest {
     val outer = inlines(text).filterIsInstance<HtmlSpan>().single()
     assertTrue(words(listOf(outer)).endsWith("y"), words(listOf(outer)))
   }
+
+  @Test
+  fun `a link to a drive of Windows names its file, and nothing else does`() {
+    assertEquals("C:/work/a b.txt", drivePath("C:/work/a%20b.txt#L3"))
+    assertEquals("c:/work/a.txt", drivePath("c:\\work\\a.txt"))
+    assertEquals("D:/a+b.txt", drivePath("D:/a+b.txt"))
+    for (other in listOf("C:/", "C:a.txt", "C:/a.txt:stream", "//host/share/a.txt", "\\\\host\\a.txt", "/tmp/a.txt", "https://a.b/c", "C:/a%0Ab", "C:/a?b")) {
+      assertNull(drivePath(other), other)
+    }
+    assertNull(localRevealPath("C:/work/a.txt", windows = false))
+  }
 }

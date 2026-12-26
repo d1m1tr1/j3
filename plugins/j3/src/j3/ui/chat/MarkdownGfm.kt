@@ -171,7 +171,8 @@ fun fileTarget(url: String, folder: Path, base: Path = folder): FileTarget? {
 }
 
 /** Only an absolute local path or file URI can ask to show a file outside the project. */
-internal fun localRevealPath(url: String): Path? {
+internal fun localRevealPath(url: String, windows: Boolean = j3.agents.ON_WINDOWS): Path? {
+  if (windows) drivePath(url)?.let { return runCatching { Path.of(it).normalize() }.getOrNull()?.takeIf { path -> path.isAbsolute && path.parent != null } }
   val address = when {
     url.startsWith("file:/", ignoreCase = true) -> url
     url.startsWith("/") && !url.startsWith("//") -> "file:$url"
@@ -182,6 +183,15 @@ internal fun localRevealPath(url: String): Path? {
   val decoded = uri.path ?: return null
   if (decoded.startsWith("//") || '\\' in decoded || decoded.any { it.isISOControl() }) return null
   return runCatching { Path.of(uri).normalize() }.getOrNull()?.takeIf { it.isAbsolute && it.parent != null }
+}
+
+private val DRIVE_PATH = Regex("^[A-Za-z]:/[^:]+$")
+
+/** The file on a drive of Windows that a link to [url] names as `C:/…` or `C:\…`, with `/`. Null for any other address. */
+internal fun drivePath(url: String): String? {
+  val decoded = runCatching { URLDecoder.decode(url.trim().substringBefore('#').replace("+", "%2B"), Charsets.UTF_8) }.getOrNull() ?: return null
+  if (decoded.any { it.isISOControl() || it in "?*<>|\"" }) return null
+  return decoded.replace('\\', '/').takeIf(DRIVE_PATH::matches)
 }
 
 private const val CODE_LINK_MAX = 300

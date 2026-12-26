@@ -46,7 +46,7 @@ internal data class ThreadMark(val threadId: String, val name: String, val tab: 
 
 /** Null: the thread is deleted. [selected]: the thread that the windows are about; null counts as another. */
 internal fun threadMark(thread: J3Thread?, selected: String?, works: Boolean): ThreadMark? = thread?.let {
-  val badge = threadTabMark(it.agentId, AgentDefinitions.byId(it.agentId)?.name ?: it.agentId, ThreadStatus.IDLE)
+  val badge = if (j3.ui.hasNoAgent(it)) null else threadTabMark(it.agentId, AgentDefinitions.byId(it.agentId)?.name ?: it.agentId, ThreadStatus.IDLE)
   ThreadMark(it.id, plainLine(it.title).trim().ifEmpty { "Thread" }, badge?.copy(tone = if (works) StateTone.GREEN else null), selected != it.id, works)
 }
 

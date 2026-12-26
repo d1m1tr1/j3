@@ -1077,7 +1077,7 @@ private fun ReferenceCards(facts: DetailsFacts, folded: Set<String>, actions: De
   val resolvedAgentName = facts.agentName?.takeIf { it.isNotBlank() }
     ?: facts.setup?.agent?.takeIf { it.isNotBlank() }
     ?: agentRow?.value?.takeIf { it.isNotBlank() }
-  val resolvedAgentId = facts.agentId?.takeIf { it.isNotBlank() }
+  val resolvedAgentId = facts.agentId?.takeIf { it.isNotBlank() || resolvedAgentName != null && it.isEmpty() }
     ?: agentRow?.agent?.takeIf { it.isNotBlank() }
     ?: resolvedAgentName?.lowercase().orEmpty()
   val modelRow = facts.thread.firstOrNull { it.name == "Model" && it.dim.isEmpty() && it.link == null && it.action == null }

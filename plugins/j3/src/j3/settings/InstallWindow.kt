@@ -146,6 +146,7 @@ private fun NoTools(name: String, left: List<Pair<MakerCommand, NotOffered>>, ac
           LinkText(shownPage(NODE_PAGE)) { actions.browse(NODE_PAGE) }
         }
         command.way == MakerWay.HOMEBREW && why is NotOffered.Missing -> LinkText(shownPage(BREW_PAGE)) { actions.browse(BREW_PAGE) }
+        why is NotOffered.Missing && why.tool == "curl" -> Said(versionWord("install.none.curl"))
         else -> Said(notOfferedWords(command, why, name).substringAfter(", ").replaceFirstChar(Char::uppercaseChar))
       }
     }

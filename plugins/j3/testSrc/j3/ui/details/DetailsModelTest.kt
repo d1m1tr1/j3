@@ -221,4 +221,12 @@ class DetailsModelTest {
     val before = DetailsFacts(title = "B", threadId = "b", thread = listOf(FactRow("Agent", "Codex")))
     assertEquals(before.copy(title = "Renamed"), shownFacts(before, "b", "Renamed"))
   }
+
+  @Test
+  fun `a draft whose agent only stands in says that there is none`() {
+    val none = J3Thread("a", "New thread", "/x", "claude", null, j3.threads.ThreadState.IDLE, null, 0, 0, agentStandIn = true)
+    fun of(thread: J3Thread) = model(listOf(thread)).facts(DetailsAsk(threadPanelState(thread, null, null), emptyList(), null, null))
+    assertEquals("" to "No agent", of(none).let { it.agentId to it.agentName })
+    assertEquals("claude", of(none.copy(agentStandIn = false)).agentId)
+  }
 }
