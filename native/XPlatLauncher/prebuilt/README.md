@@ -9,7 +9,7 @@ version (`j3.exe` is `bootstrapc.exe`, the one for a console), and `j364.dll` an
 |---|---|
 | `bootstrap.exe` | `cef_binary_<version>_windows64_minimal.tar.bz2` of https://cef-builds.spotifycdn.com, `Release/bootstrap.exe`, with the icon, version and manifest of the platform's `xplat-launcher.exe`: `python3 -I resources.py <bootstrap.exe> <xplat-launcher.exe> windows-x64/bootstrap.exe`. The build then puts j3's own in their place |
 | `bootstrapc.exe` | the same with `Release/bootstrapc.exe` and `xplat-launcher-win-con.exe` |
-| `chrome_elf.dll` | the JCEF archive of the platform (`jcefBuild`); `bootstrap.exe` needs it beside itself |
+| `chrome_elf.dll` | the JCEF archive of the platform (`jcefBuild`), without its signature (`python3 -I unsigned.py`); `bootstrap.exe` needs it beside itself, and takes it only when its signature is that of the program. If j3's programs are signed one day, sign this one and the `.dll` files the same way |
 | `j3.dll` | `./build.sh <folder>` from the sources in this folder |
 | `version.txt` | the JCEF build and the Chromium that the files belong to |
 
