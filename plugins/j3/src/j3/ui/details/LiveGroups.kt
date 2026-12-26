@@ -142,7 +142,13 @@ private val CHEVRON_DOWN_ICON = listOf("M4 6l4 4 4-4")
  * → opens its fold, ← shuts it, Enter toggles, a click on the row toggles; Tab goes to its buttons.
  */
 @Composable
-internal fun LiveItemRow(item: LiveItem, open: Boolean, act: LiveActions, focus: androidx.compose.ui.focus.FocusRequester? = null) {
+internal fun LiveItemRow(
+  item: LiveItem,
+  open: Boolean,
+  act: LiveActions,
+  focus: androidx.compose.ui.focus.FocusRequester? = null,
+  waiting: Boolean = false,
+) {
   val state = rememberRowShown()
   val shown = state.shown()
   val colors = Kit.colors
@@ -172,7 +178,7 @@ internal fun LiveItemRow(item: LiveItem, open: Boolean, act: LiveActions, focus:
       horizontalArrangement = Arrangement.spacedBy(KitSpace.dp.s1_5), verticalAlignment = Alignment.CenterVertically,
     ) {
       LineIcon(if (open) CHEVRON_DOWN_ICON else CHEVRON_RIGHT_ICON, colors.inkMuted, size = TRIGGER_CHEVRON.toFloat())
-      val (kind, ink) = when (item.mark) {
+      val (kind, ink) = if (waiting && !item.ended) RingKind.Live to colors.warning else when (item.mark) {
         ItemMark.Ring -> RingKind.Live to colors.inkMuted
         ItemMark.Dashed -> RingKind.Dashed to colors.inkMuted
         ItemMark.Closed -> RingKind.Closed to colors.inkMuted
@@ -192,6 +198,9 @@ internal fun LiveItemRow(item: LiveItem, open: Boolean, act: LiveActions, focus:
             IconButton(rowStopGlyph, item.stopTip, { act.stop(item) }, size = IconButtonSize.Row, enabled = look.enabled, said = item.stopSaid,
                        focusableWhenDisabled = true, danger = true, onHoverGround = shown.over)
           }
+        }
+        else if (waiting && !item.ended) {
+          BasicText("needs you", style = Kit.type.secondary.copy(color = colors.warning), maxLines = 1, softWrap = false)
         }
         else EndWords(item)
       }

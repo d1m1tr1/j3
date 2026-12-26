@@ -256,10 +256,10 @@ private val ITEM = Regex("^\\s*(?:[-*+]|\\d{1,9}[.)])\\s+\\S.*$")
  * `Open` (of any level, in whatever case; an item is a line that begins a list entry, nested ones too), and
  * whether it is empty, which is nothing but headings and blank lines. Only the text is looked at, once.
  */
-fun notesSummary(text: String): NotesSummary = notesSummary(text) {}
+fun notesSummary(text: String): NotesSummary = notesSummary(text, onOpenItem = {})
 
-/** Report open items in the same pass that counts them. */
-internal fun notesSummary(text: String, onOpenItem: (String) -> Unit): NotesSummary {
+/** Report open and decision items in the same pass that counts them. */
+internal fun notesSummary(text: String, onOpenItem: (String) -> Unit, onDecisionItem: (String) -> Unit = {}): NotesSummary {
   var decisions = 0
   var open = 0
   var empty = true
@@ -274,7 +274,10 @@ internal fun notesSummary(text: String, onOpenItem: (String) -> Unit): NotesSumm
     empty = false
     if (!ITEM.matches(line)) continue
     when (under) {
-      "decisions" -> decisions++
+      "decisions" -> {
+        decisions++
+        onDecisionItem(line.trimStart().dropWhile { !it.isWhitespace() }.trim())
+      }
       "open" -> {
         open++
         onOpenItem(line.trimStart().dropWhile { !it.isWhitespace() }.trim())

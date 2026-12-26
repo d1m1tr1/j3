@@ -76,6 +76,9 @@ data class AgentProgram(val id: String, val path: String)
 /** What happens to a thread whose turn a usage limit ends: the note asks the user, or the thread goes on at the reset. */
 enum class OnLimit(val label: String) { PAUSE("Pause and ask"), RESUME_AT_RESET("Resume at reset") }
 
+/** Where a plain click on a web link in a thread opens (#129): System browser at first while j3's browser is in beta. */
+enum class LinkOpen(val label: String) { SYSTEM("System browser"), J3("j3") }
+
 /** Everything this version knows of `settings.json`. */
 @Serializable
 data class SettingsValues(
@@ -130,6 +133,8 @@ data class SettingsValues(
   val motion: j3.ui.kit.MotionSetting = j3.ui.kit.MotionSetting.SYSTEM,
   /** Saved GitHub Projects v2 board choice per project path (#92). */
   val projectBoards: Map<String, j3.talk.ProjectBoardChoice> = emptyMap(),
+  /** Settings › Browser › Open links of a thread in (#129): System browser at first while in beta. */
+  val linkOpen: LinkOpen = LinkOpen.SYSTEM,
 )
 
 /** The version of the file this j3 writes. A file with a higher one is not read. A file without one is of version 1. */

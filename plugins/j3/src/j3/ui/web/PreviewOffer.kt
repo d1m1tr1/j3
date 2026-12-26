@@ -33,13 +33,80 @@ import kotlinx.coroutines.launch
 internal val LocalPreview = compositionLocalOf<PreviewTarget?> { null }
 
 internal class PreviewTarget(val project: Project, val threadId: String, private val scope: CoroutineScope) {
-  fun link(url: String) {
+  fun agentName(): String {
+    val agentId = runCatching { j3.sessions.ThreadSessions.getInstance().store.get(threadId)?.agentId }.getOrNull()
+    return agentId?.let { j3.agents.AgentDefinitions.byId(it)?.name } ?: "the agent"
+  }
+
+  fun link(
+    url: String,
+    button: LinkButton = LinkButton.PRIMARY,
+    modifier: Boolean = false,
+    tooltipSawLocal: Boolean? = null,
+  ) {
     val address = browserUrl(url) ?: return
     scope.launch(Dispatchers.EDT) {
-      val local = browserEnabled() && localPreview(address)
+      val enabled = browserEnabled()
+      val fresh = if (enabled) resolveLocalPreviewFresh(address) else LocalLookupState.REMOTE
       if (project.isDisposed) return@launch
-      if (local) openLocalPreview(project, threadId, address) else BrowserUtil.browse(address)
+      val setting = j3.settings.J3SettingsService.getInstance().values.value.linkOpen
+      when (decideLinkAfterFreshCheck(address, tooltipSawLocal, fresh, button, modifier, setting, enabled)) {
+        LinkTarget.J3_PREVIEW -> openLocalPreview(project, threadId, address)
+        LinkTarget.J3_USER -> openUserLink(project, threadId, address)
+        LinkTarget.SYSTEM -> BrowserUtil.browse(address)
+        LinkTarget.NOTHING -> Unit
+      }
     }
+  }
+
+  fun openMenu(url: String, setting: j3.settings.LinkOpen, anchor: MenuAnchor? = captureMenuAnchor()) {
+    val address = browserUrl(url) ?: return
+    scope.launch(Dispatchers.EDT) {
+      val enabled = browserEnabled()
+      val fresh = if (enabled) resolveLocalPreviewFresh(address) else LocalLookupState.REMOTE
+      val local = enabled && fresh == LocalLookupState.LOCAL
+      if (project.isDisposed) return@launch
+      val entries = linkMenuEntries(local, setting, enabled, agentName = agentName())
+      showThreadLinkMenu(entries, anchor) { act ->
+        when (act) {
+          LinkMenuAct.SYSTEM -> openInSystem(address)
+          LinkMenuAct.J3 -> if (local) openPreviewFreshOrSafe(address) else openUserLink(project, threadId, address)
+          LinkMenuAct.COPY -> copyAddress(address)
+        }
+      }
+    }
+  }
+
+  private fun openPreviewFreshOrSafe(address: String) {
+    scope.launch(Dispatchers.EDT) {
+      val enabled = browserEnabled()
+      val fresh = if (enabled) resolveLocalPreviewFresh(address) else LocalLookupState.REMOTE
+      if (project.isDisposed) return@launch
+      if (enabled && fresh == LocalLookupState.LOCAL) openLocalPreview(project, threadId, address)
+      else BrowserUtil.browse(address)
+    }
+  }
+
+  fun openInJ3(url: String) {
+    val address = browserUrl(url) ?: return
+    scope.launch(Dispatchers.EDT) {
+      val enabled = browserEnabled()
+      val fresh = if (enabled) resolveLocalPreviewFresh(address) else LocalLookupState.REMOTE
+      if (project.isDisposed) return@launch
+      if (!enabled) BrowserUtil.browse(address)
+      else if (fresh == LocalLookupState.LOCAL) openLocalPreview(project, threadId, address)
+      else openUserLink(project, threadId, address)
+    }
+  }
+
+  fun openInSystem(url: String) {
+    val address = browserUrl(url) ?: return
+    BrowserUtil.browse(address)
+  }
+
+  fun copyAddress(url: String) {
+    val address = browserUrl(url) ?: url
+    j3.ui.chat.copyToClipboard(address)
   }
 
   fun open(server: FoundServer) {

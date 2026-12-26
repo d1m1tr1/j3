@@ -46,6 +46,8 @@ interface WebEvents {
   fun popup(url: String, ticket: Long)
   /** Something was refused, with the [reason] for the user. [address]: the main page did not go there. */
   fun blocked(reason: String, address: String? = null)
+  /** The browser engine itself could not start or verify its sandbox/profile. Separate from page/action [blocked] notices. */
+  fun startupFailed(reason: String) { blocked(reason) }
   fun loadFailed(url: String)
   /** The certificate of the main page at [url] could not be verified, so it was not opened. Call on the event thread, before [loadFailed] of the same load. */
   fun certificateProblem(url: String) {}
@@ -98,6 +100,8 @@ interface WebPage : Disposable {
   fun download(url: String, document: Long)
   /** Clear the page history on both sides of manual control. */
   fun diagnosticsEnabled(enabled: Boolean) {}
+  /** Sets or clears a fixed page size independent of the tab size (#130). Call on the event thread. */
+  fun pageSize(size: PageSize?) {}
   /** The caller must check the session, tab and control generation in [allowed], including after suspension. */
   suspend fun perform(command: WebCommand, document: Long, allowed: () -> Boolean): WebReply
 }
@@ -111,6 +115,8 @@ sealed interface WebCommand {
   data class Press(val key: String) : WebCommand
   data class Scroll(val down: Int) : WebCommand
   data class Navigate(val url: String) : WebCommand
+  /** Set a fixed page size, or null to reset to the tab size (#130). */
+  data class Resize(val size: PageSize?) : WebCommand
 }
 
 data class WebReply(val text: String, val png: ByteArray? = null, val error: Boolean = false)

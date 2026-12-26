@@ -120,3 +120,10 @@ internal val gridGlyph: Glyph = { ink ->
   val u = size.width / 16f
   for ((x, y) in listOf(2.5f to 2.5f, 9f to 2.5f, 2.5f to 9f, 9f to 9f)) drawRoundRect(ink, Offset(x * u, y * u), Size(4.5f * u, 4.5f * u), CornerRadius(1 * u), style = Stroke(1.3f * u))
 }
+
+/** Three horizontal dots: overflow menu (`...`). */
+internal val moreDotsGlyph: Glyph = { ink ->
+  val u = size.width / 16f
+  val r = 1.25f * u
+  for (x in listOf(3.5f, 8f, 12.5f)) drawCircle(ink, radius = r, center = Offset(x * u, 8f * u))
+}

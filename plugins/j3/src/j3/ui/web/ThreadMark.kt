@@ -54,25 +54,31 @@ internal fun threadMark(thread: J3Thread?, selected: String?, works: Boolean): T
 internal fun worksHere(control: BrowserControl, actedIn: Long?, thread: J3Thread?): Boolean =
   control == BrowserControl.AGENT && actedIn != null && thread?.state == ThreadState.WORKING && thread.turnStartedAt == actedIn
 
-internal fun threadMarkTip(mark: ThreadMark?, agent: String): String {
-  if (mark == null) return browserWord("thread.gone")
+internal fun threadMarkTip(mark: ThreadMark?, agent: String, noThread: Boolean = false): String {
+  if (mark == null) return browserWord(if (noThread) "thread.none" else "thread.gone")
   return listOfNotNull(
     browserWord("thread.other").takeIf { mark.other }, (browserWord("control.works", agent) + ".").takeIf { mark.works }, browserWord("thread.go", mark.name),
   ).joinToString(" ")
 }
 
 /** What the screen reader says of the mark in the bar. */
-internal fun threadMarkSaid(mark: ThreadMark?, agent: String): String {
-  if (mark == null) return browserWord("thread.gone")
+internal fun threadMarkSaid(mark: ThreadMark?, agent: String, noThread: Boolean = false): String {
+  if (mark == null) return browserWord(if (noThread) "thread.none" else "thread.gone")
   return browserWord(if (mark.other) "thread.other.said" else "thread.said", mark.name) + if (mark.works) ", " + browserWord("control.works", agent) else ""
 }
 
 /** What the screen reader says of the tab whose page is [title]. */
-internal fun tabSaid(title: String, mark: ThreadMark?): String =
-  if (mark == null) "$title, ${browserWord("thread.gone")}" else browserWord("tab.said", title, mark.name)
+internal fun tabSaid(title: String, mark: ThreadMark?, noThread: Boolean = false): String = when {
+  mark != null -> browserWord("tab.said", title, mark.name)
+  noThread -> browserWord("tab.said.none", title)
+  else -> "$title, ${browserWord("thread.gone")}"
+}
 
 /** What a tab of the editor shows and says. It is drawn again only when this changed. [file]: the path of a page from a file. */
-internal data class TabSeen(val title: String, val address: String, val file: String?, val mark: ThreadMark?, val agent: String, val user: Boolean)
+internal data class TabSeen(
+  val title: String, val address: String, val file: String?, val mark: ThreadMark?, val agent: String, val user: Boolean,
+  val userOnly: Boolean = false, val noThread: Boolean = false,
+)
 
 private const val TIP_ADDRESS = 80
 
@@ -89,6 +95,8 @@ internal fun browserTabTip(seen: TabSeen, dark: Boolean): HtmlChunk {
     address.takeIf { it.isNotEmpty() }?.let { HtmlChunk.span(KitColor.InkMuted.said()).addText(it) },
     seen.mark?.let { HtmlChunk.fragment(badge ?: HtmlChunk.empty(), HtmlChunk.text((if (badge == null) "" else " ") + it.name)) } ?: HtmlChunk.text(browserWord("thread.none")),
     when {
+      seen.noThread -> null
+      seen.user && seen.userOnly -> HtmlChunk.text(browserWord("control.onlyYou"))
       seen.user -> HtmlChunk.text(browserWord("control.user"))
       seen.mark?.works == true -> HtmlChunk.span(KitColor.Success.said()).addText(browserWord("control.works", seen.agent))
       else -> null
@@ -123,14 +131,14 @@ internal class ThreadButton(font: Font, press: () -> Unit) : JButton() {
     addActionListener { press() }
   }
 
-  fun show(next: ThreadMark?, agent: String) {
+  fun show(next: ThreadMark?, agent: String, noThread: Boolean = false) {
     mark = next
     isEnabled = next != null
     isFocusable = next != null
-    tip = threadMarkTip(next, agent)
+    tip = threadMarkTip(next, agent, noThread)
     // A tooltip is markup: a title with tags stays what it is.
     toolTipText = HtmlChunk.text(tip).wrapWith("html").toString()
-    getAccessibleContext().accessibleName = threadMarkSaid(next, agent)
+    getAccessibleContext().accessibleName = threadMarkSaid(next, agent, noThread)
     getAccessibleContext().accessibleDescription = tip
     revalidate()
     repaint()

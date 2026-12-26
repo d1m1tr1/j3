@@ -98,6 +98,8 @@ data class J3Thread(
   val readAt: Long = 0,
   /** When the running turn started; null when none is running. */
   val turnStartedAt: Long? = null,
+  /** How long the last completed or stopped turn lasted in milliseconds; null when unknown or in an older file. */
+  val turnDurationMs: Long? = null,
   /** When the last turn ended and how. [problem] is the first line of what went wrong, for a failed one. */
   val finishedAt: Long? = null,
   val outcome: TurnOutcome? = null,
@@ -368,7 +370,7 @@ sealed interface TranscriptItem {
   ) : TranscriptItem
 
   @Serializable @SerialName("AgentMessage")
-  data class AgentMessage(override val key: String, val text: String) : TranscriptItem
+  data class AgentMessage(override val key: String, val text: String, val startedAt: Long? = null) : TranscriptItem
 
   @Serializable @SerialName("Thought")
   data class Thought(override val key: String, val text: String) : TranscriptItem

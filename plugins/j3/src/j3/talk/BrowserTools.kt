@@ -1,11 +1,19 @@
 package j3.talk
 
+import j3.browser.PAGE_SIZE_MAX
+import j3.browser.PAGE_SIZE_MIN
+import j3.browser.PageSize
+import j3.browser.SizeOwner
+import j3.browser.SizePreset
 import j3.browser.WebCommand
 import j3.browser.WebReply
+import j3.browser.pageSizeError
+import j3.browser.validPageSize
 import j3.ui.web.browserUrl
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
@@ -15,7 +23,7 @@ import java.util.Base64
 
 internal const val BROWSER_REFUSED = "Browser access is unavailable for this thread."
 internal const val BROWSER_READ_ONLY =
-  "This thread can only read browser pages. Plan and review threads cannot open, navigate, click, type, press keys or scroll."
+  "This thread can only read browser pages. Plan and review threads cannot open, navigate, click, type, press keys, scroll or resize."
 internal const val BROWSER_SITE_DENIED = "The user did not allow agent actions on this site. Ask the user before you try again."
 
 /** The tools that only read a tab. Plan and review threads can use them. */
@@ -40,7 +48,12 @@ private val tabId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 private val elementRef = Regex("[0-9a-f]{8}-[0-9a-f]{3}-[1-9][0-9]{0,2}")
 private val signature = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
 
-private class BrowserTool(val operation: String, description: String, vararg val fields: String) {
+private class BrowserTool(
+  val operation: String,
+  description: String,
+  vararg val fields: String,
+  val requiredFields: List<String> = fields.toList(),
+) {
   val name = "browser_$operation"
   val schema = buildJsonObject {
     put("name", name)
@@ -48,10 +61,17 @@ private class BrowserTool(val operation: String, description: String, vararg val
     putJsonObject("inputSchema") {
       put("type", "object")
       put("additionalProperties", false)
-      putJsonArray("required") { for (field in fields) add(field) }
+      putJsonArray("required") { for (field in requiredFields) add(field) }
       putJsonObject("properties") {
         for (field in fields) putJsonObject(field) {
-          put("type", if (field == "down") "integer" else "string")
+          put(
+            "type",
+            when (field) {
+              "down", "width", "height" -> "integer"
+              "reset" -> "boolean"
+              else -> "string"
+            },
+          )
           when (field) {
             "tab" -> put("pattern", "^" + tabId.pattern + "$")
             "ref" -> put("pattern", "^" + elementRef.pattern + "$")
@@ -59,6 +79,8 @@ private class BrowserTool(val operation: String, description: String, vararg val
             "down" -> { put("minimum", -4096); put("maximum", 4096) }
             "text" -> { put("minLength", 1); put("maxLength", 8192) }
             "url" -> { put("format", "uri"); put("maxLength", 8192) }
+            "preset" -> putJsonArray("enum") { add("phone"); add("tablet"); add("desktop") }
+            "width", "height" -> { put("minimum", PAGE_SIZE_MIN); put("maximum", PAGE_SIZE_MAX) }
           }
         }
       }
@@ -78,17 +100,24 @@ private val browserTools = listOf(
   BrowserTool("press", "Press a supported key in the tab.", "tab", "key"),
   BrowserTool("scroll", "Scroll by this many pixels. A negative distance scrolls up.", "tab", "down"),
   BrowserTool("navigate", "Open an HTTP or HTTPS address in an existing tab of this thread.", "tab", "url"),
+  BrowserTool(
+    "resize",
+    "To check a page at another screen size, never resize the window. Set preset (phone, tablet, desktop), width and height (240 to 3840), or reset: true. User-Agent stays unchanged; phone and tablet also set mobile layout and touch.",
+    "tab", "preset", "width", "height", "reset",
+    requiredFields = listOf("tab"),
+  ),
 ).associateBy { it.name }
 
 internal val browserToolNames = browserTools.keys
 internal val browserSchemas = browserTools.values.map { it.schema }
 
-internal class BrowserRequest(val operation: String, val tab: String?, val command: WebCommand?)
+internal class BrowserRequest(val operation: String, val tab: String?, val command: WebCommand?, val error: String? = null)
 
 /** Reject unknown fields, including a thread, a profile, a native node id or a script. */
 internal fun browserRequest(name: String, args: JsonObject): BrowserRequest? {
   val tool = browserTools[name] ?: return null
-  if (args.keys != tool.fields.toSet()) return null
+  if (tool.operation != "resize" && args.keys != tool.fields.toSet()) return null
+  if (tool.operation == "resize" && (!args.keys.containsAll(tool.requiredFields) || !tool.fields.toSet().containsAll(args.keys))) return null
   fun string(field: String) = (args[field] as? JsonPrimitive)?.takeIf { it.isString }?.content
   val tab = if ("tab" in args) string("tab")?.takeIf(tabId::matches) ?: return null else null
   val command = when (tool.operation) {
@@ -108,9 +137,32 @@ internal fun browserRequest(name: String, args: JsonObject): BrowserRequest? {
       if (down !in -4096..4096) return null
       WebCommand.Scroll(down)
     }
+    "resize" -> return parseResizeRequest(tab!!, args)
     else -> return null
   }
   return BrowserRequest(tool.operation, tab, command)
+}
+
+private fun parseResizeRequest(tab: String, args: JsonObject): BrowserRequest? {
+  val extra = args.keys - "tab"
+  return when (extra) {
+    setOf("reset") -> {
+      val flag = (args["reset"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+      if (flag != true) null else BrowserRequest("resize", tab, WebCommand.Resize(null))
+    }
+    setOf("preset") -> {
+      val preset = SizePreset.byKey((args["preset"] as? JsonPrimitive)?.takeIf { it.isString }?.content) ?: return null
+      BrowserRequest("resize", tab, WebCommand.Resize(PageSize(preset.width, preset.height, preset, SizeOwner.AGENT)))
+    }
+    setOf("width", "height") -> {
+      val w = (args["width"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: return null
+      val h = (args["height"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: return null
+      val err = pageSizeError(w, h)
+      if (err != null) BrowserRequest("resize", tab, null, error = err)
+      else BrowserRequest("resize", tab, WebCommand.Resize(PageSize(w, h, preset = null, owner = SizeOwner.AGENT)))
+    }
+    else -> null
+  }
 }
 
 /** Only a successful screenshot can carry image data. Never return a partial image. */

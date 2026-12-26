@@ -24,6 +24,8 @@ data class ThreadUsage(
   val limitsAt: Long? = null,
   /** What the sessions before this one cost, of the same agent in the same thread, by currency. */
   val earlier: Map<String, Double> = emptyMap(),
+  /** Tokens spent in the latest turn, summed across prompts of a steered turn when reported. */
+  val turnTokens: Long? = null,
 ) {
   /** What the sessions cost together, by currency. Costs in two currencies are not added. */
   val costs: Map<String, Double> get() = if (cost == null) earlier else added(earlier, mapOf((currency ?: "USD") to cost))
@@ -127,6 +129,7 @@ fun ThreadUsage.after(before: ThreadUsage?): ThreadUsage {
     limitsAt = if (limits.isNotEmpty()) limitsAt ?: before.limitsAt else before.limitsAt,
     currency = currency ?: before.currency,
     earlier = before.earlier,
+    turnTokens = turnTokens ?: before.turnTokens,
     limits = before.limits.filter { it.kind !in kinds }.plus(limits).sortedBy { ORDER.indexOf(it.kind).let { i -> if (i < 0) ORDER.size else i } },
   )
 }

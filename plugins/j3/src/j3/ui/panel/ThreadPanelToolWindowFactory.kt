@@ -144,6 +144,8 @@ internal class ThreadPanelController(private val project: Project, private val s
     val thisTurnIn: String? = null,
     /** The folder of the thread when all of this was read. */
     val folder: String? = null,
+    /** The baseCommit that [changes] (sinceStart) was read against. */
+    val sinceStartBase: String? = null,
     /** The branch the folder is on, read for a thread that has no branch of its own. */
     val headBranch: String? = null,
     /** The branch that the scope Branch compares with, what the thread's branch has that it lacks, and the commit the folder is at. */
@@ -1186,7 +1188,8 @@ internal class ThreadPanelController(private val project: Project, private val s
       val head = if (thread.branch != null) null else runCatching { j3.git.runGit(thread.workDir, "symbolic-ref", "--short", "-q", "HEAD").takeIf { it.ok }?.output?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
       // Asked again here, after the git commands: a window hidden meanwhile has no file read for it.
       val viewed = if (!wanted.viewed || J3Window.CHANGES !in j3.ui.windows.windowsRead(shownWindows.value, thread.id in diffTabs.value)) emptySet() else runCatching { viewedOf(thread) }.getOrDefault(emptySet())
-      FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch, snapshots, repository, thisTurn, turn?.index, turnFolder, folder = thread.workDir, headBranch = head,
+      val sinceStartBase = if (sinceStart) thread.baseCommit else null
+      FolderFacts(thread.id, actions, status, changes, uncommitted, turns, reads, branch, snapshots, repository, thisTurn, turn?.index, turnFolder, folder = thread.workDir, sinceStartBase = sinceStartBase, headBranch = head,
                   branchBase = branchBase, branchScope = branchScope, head = headCommit, viewed = viewed, repoChanges = repoChanges, repos = if (several || beside.isNotEmpty()) ofProject else emptyList(), others = others, ownPointers = ownPointers.values.toList())
     }
   }
@@ -1219,7 +1222,8 @@ internal class ThreadPanelController(private val project: Project, private val s
       }
       threadPanelState(thread, read?.actions, read?.status, read?.changes, uncommitted = read?.uncommitted, turns = read?.turns ?: 0, folderReads = read?.reads ?: 0, branchState = read?.branch,
                        snapshots = read?.snapshots, repository = read?.repository ?: true, turnSnapshot = turn, thisTurn = read?.thisTurn?.takeIf { current },
-                       headBranch = read?.headBranch, branchBase = read?.branchBase, branchScope = read?.branchScope, head = read?.head, viewed = read?.viewed.orEmpty())
+                       headBranch = read?.headBranch, branchBase = read?.branchBase, branchScope = read?.branchScope, head = read?.head, viewed = read?.viewed.orEmpty(),
+                       sinceStartBase = read?.sinceStartBase)
         ?.copy(repoChanges = read?.repoChanges, repos = read?.repos.orEmpty(), others = read?.others.orEmpty(), ownPointers = read?.ownPointers.orEmpty())
     }
   }

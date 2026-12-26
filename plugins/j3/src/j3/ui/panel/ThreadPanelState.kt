@@ -42,6 +42,8 @@ data class ThreadPanelState(
   val context: ContextMeter? = null,
   /** The changes since the thread started and the uncommitted ones, as read; each null while it is not read. */
   val sinceStart: ThreadChanges? = null,
+  /** The baseCommit that [sinceStart] was read against, so Details never pairs an older comparison with a newer baseCommit. */
+  val sinceStartBase: String? = null,
   val uncommitted: ThreadChanges? = null,
   /** What the transcript says about the snapshot from before the last turn. */
   val turnSnapshot: j3.changes.TurnSnapshot = j3.changes.TurnSnapshot.None,
@@ -152,6 +154,7 @@ fun threadPanelState(
   turnSnapshot: j3.changes.TurnSnapshot = j3.changes.TurnSnapshot.None, thisTurn: ThreadChanges? = null,
   headBranch: String? = null,
   branchBase: String? = null, branchScope: ThreadChanges? = null, head: String? = null, viewed: Set<String> = emptySet(),
+  sinceStartBase: String? = null,
 ): ThreadPanelState? {
   if (thread == null) return null
   val scratch = Scratch.isScratch(thread.projectPath)
@@ -194,6 +197,7 @@ fun threadPanelState(
     context = contextMeter(thread.usage),
     usageCommand = AgentDefinitions.byId(thread.agentId)?.usageCommand,
     sinceStart = if (scratch) null else changes,
+    sinceStartBase = if (scratch || changes == null) null else sinceStartBase,
     uncommitted = if (scratch) null else uncommitted,
     turnSnapshot = if (scratch) j3.changes.TurnSnapshot.None else turnSnapshot,
     thisTurn = if (scratch) null else thisTurn,

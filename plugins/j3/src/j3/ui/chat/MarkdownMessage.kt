@@ -250,29 +250,71 @@ private fun MarkdownBody(markdown: String, modifier: Modifier, fallback: TextSty
   }
   val place = LocalMarkdownPlace.current
   val preview = j3.ui.web.LocalPreview.current
+  val linkSetting = remember { runCatching { j3.settings.J3SettingsService.getInstance().values }.getOrNull() }?.collectAsState()?.value?.linkOpen ?: j3.settings.LinkOpen.SYSTEM
+  val linkHandler = remember(preview, linkSetting, onLink) {
+    if (onLink != null) null
+    else ThreadLinkHandler(
+      onOpen = { url, button, modifier, tooltipSawLocal ->
+        when (val act = j3.ui.linkAct(url)) {
+          is j3.ui.LinkAct.Browse -> {
+            if (preview != null) preview.link(act.url, button, modifier, tooltipSawLocal)
+            else if (j3.ui.web.decideLink(act.url, local = false, button, modifier, linkSetting, browser = false) == j3.ui.web.LinkTarget.SYSTEM) {
+              BrowserUtil.browse(act.url)
+            }
+          }
+          is j3.ui.LinkAct.Thread -> j3.ui.ThreadLinks.open(act.id)
+          j3.ui.LinkAct.Nothing -> place?.follow(url)
+        }
+      },
+      onMenu = { url ->
+        val anchor = j3.ui.web.captureMenuAnchor()
+        if (preview != null) preview.openMenu(url, linkSetting, anchor)
+        else {
+          val entries = j3.ui.web.linkMenuEntries(local = false, linkSetting, browser = false)
+          j3.ui.web.showThreadLinkMenu(entries, anchor) { act ->
+            when (act) {
+              j3.ui.web.LinkMenuAct.SYSTEM, j3.ui.web.LinkMenuAct.J3 -> BrowserUtil.browse(url)
+              j3.ui.web.LinkMenuAct.COPY -> copyToClipboard(url)
+            }
+          }
+        }
+      },
+      tooltip = { url ->
+        val enabled = preview != null && j3.ui.web.browserEnabled()
+        val local = if (!enabled) false else j3.ui.web.knownLocalPreview(url)
+        val agent = preview?.agentName() ?: "the agent"
+        j3.ui.web.linkTooltip(url, local, linkSetting, enabled, agentName = agent)
+      },
+      resolveLocal = { url ->
+        if (preview != null && j3.ui.web.browserEnabled()) j3.ui.web.resolveLocalPreviewForTooltip(url) else null
+      },
+    )
+  }
   val shown = parts
   if (shown == null) {
     Text(text, modifier, style = fallback)
     return
   }
-  Column(modifier, verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2 + KitSpace.dp.s0_5)) {
-    for (part in shown) {
-      when (part) {
-        // Follow a link only when the user clicks it.
-        is MarkdownPart.Blocks -> Markdown(part.blocks, text, onUrlClick = { url ->
-          // A caller with a rule of its own for links: the notes of a release open only https.
-          if (onLink != null) onLink(url)
-          else when (val act = j3.ui.linkAct(url)) {
-            is j3.ui.LinkAct.Browse -> if (preview == null) BrowserUtil.browse(act.url) else preview.link(act.url)
-            is j3.ui.LinkAct.Thread -> j3.ui.ThreadLinks.open(act.id)
-            j3.ui.LinkAct.Nothing -> place?.follow(url)
+  androidx.compose.runtime.CompositionLocalProvider(LocalThreadLinkHandler provides linkHandler) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s2 + KitSpace.dp.s0_5)) {
+      for (part in shown) {
+        when (part) {
+          // Follow a link only when the user clicks it.
+          is MarkdownPart.Blocks -> Markdown(part.blocks, text, onUrlClick = { url ->
+            // A caller with a rule of its own for links: the notes of a release open only https.
+            if (onLink != null) onLink(url)
+            else when (val act = j3.ui.linkAct(url)) {
+              is j3.ui.LinkAct.Browse -> if (preview == null) BrowserUtil.browse(act.url) else preview.link(act.url)
+              is j3.ui.LinkAct.Thread -> j3.ui.ThreadLinks.open(act.id)
+              j3.ui.LinkAct.Nothing -> place?.follow(url)
+            }
+          })
+          is MarkdownPart.Code -> CodeBlock(part)
+          is MarkdownPart.Unreadable -> {
+            // The text as it was written, before anything was read in it.
+            Text(markdown, style = LocalKit.current.text.code)
+            Text(UNREADABLE_MARKDOWN, color = LocalKit.current.colors.inkMuted, style = LocalKit.current.text.secondary)
           }
-        })
-        is MarkdownPart.Code -> CodeBlock(part)
-        is MarkdownPart.Unreadable -> {
-          // The text as it was written, before anything was read in it.
-          Text(markdown, style = LocalKit.current.text.code)
-          Text(UNREADABLE_MARKDOWN, color = LocalKit.current.colors.inkMuted, style = LocalKit.current.text.secondary)
         }
       }
     }

@@ -856,7 +856,7 @@ class DetailsStateTest {
 
   @Test
   fun `the fold of each block is remembered, and the setup starts folded`() {
-    assertEquals(setOf("SETUP", "THREAD", "USAGE", "SNAPSHOTS"), foldedOf(null))
+    assertEquals(setOf("NOTES", "SETUP", "THREAD", "USAGE", "SNAPSHOTS"), foldedOf(null))
     assertEquals(setOf("FILES"), foldedOf("DOCUMENTS,ARTIFACTS"))
     assertEquals(emptySet<String>(), foldedOf("DOCUMENTS"))
     assertEquals(emptySet<String>(), foldedOf(""))

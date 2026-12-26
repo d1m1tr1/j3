@@ -73,6 +73,7 @@ enum class J3Key(val actionId: String) {
   PALETTE("j3.Palette"),
   NEW_THREAD("j3.NewThread"),
   NEW_THREAD_IN_PROJECT("j3.NewThreadInProject"),
+  NEW_BROWSER_TAB("j3.NewBrowserTab"),
   SETTLE("j3.SettleThread"),
   NEXT_THREAD("j3.NextThread"),
   PREVIOUS_THREAD("j3.PreviousThread"),

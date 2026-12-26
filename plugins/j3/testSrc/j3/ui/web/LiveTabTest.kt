@@ -323,13 +323,13 @@ class LiveTabTest {
   }
 
   @Test
-  fun `a new address over a page from a file opens beside it, in the user's hands only when the first was`() = tabs {
+  fun `a new address over a page from a file opens beside it as a user-only tab with offered true`() = tabs {
     for (control in listOf(BrowserControl.NONE, BrowserControl.USER)) {
       val tab = fileTab(control)
       val file = page
       opened.clear()
       tab.navigate(shop)
-      assertEquals(listOf(NewTab(shop, agentCreated = false, takenOver = control == BrowserControl.USER, segment = 0, offered = true)), opened)
+      assertEquals(listOf(NewTab(shop, agentCreated = false, takenOver = true, segment = 0, offered = true, userOnly = true)), opened)
       assertEquals(1, file.went.size, "the first keeps its file")
       assertFalse(tab.state.value.moving)
       assertEquals(control, tab.state.value.control)
@@ -448,7 +448,7 @@ class LiveTabTest {
   fun `New tab is one of the user in the same thread, Close closes this one only, and zoom goes in steps`() = tabs {
     val tab = tab(control = BrowserControl.USER)
     tab.newTab()
-    assertEquals(listOf(NewTab("", agentCreated = false, takenOver = false, segment = 0, offered = false)), opened)
+    assertEquals(listOf(NewTab("", agentCreated = false, takenOver = true, segment = 0, offered = false, userOnly = true)), opened)
     tab.close()
     assertEquals(listOf(tab.id), closed)
     tab.zoom(1)
@@ -462,12 +462,43 @@ class LiveTabTest {
   private fun spot(link: String? = null, picture: String? = null) = WebSpot(5, 5, link, picture, picture != null, "", false, WebEdit.entries.toSet(), page.document, id = 7)
 
   @Test
-  fun `a link opens beside the tab with its profile, and in the user's hands only from a tab that is`() = tabs {
-    for (agentCreated in listOf(true, false)) for (control in BrowserControl.entries) {
-      val tab = tab(agentCreated, control)
+  fun `a link opens beside the tab with its profile, and private unless an agent actively controls it`() = tabs {
+    // Independent truth table for every (agentCreated, control, initialUserOnly) -> (expectedTakenOver, expectedUserOnly).
+    data class Case(
+      val agentCreated: Boolean,
+      val control: BrowserControl,
+      val userOnly: Boolean,
+      val expectedTakenOver: Boolean,
+      val expectedUserOnly: Boolean,
+    )
+    val cases = listOf(
+      Case(agentCreated = true, control = BrowserControl.AGENT, userOnly = false, expectedTakenOver = false, expectedUserOnly = false),
+      Case(agentCreated = true, control = BrowserControl.NONE, userOnly = false, expectedTakenOver = false, expectedUserOnly = false),
+      Case(agentCreated = true, control = BrowserControl.USER, userOnly = false, expectedTakenOver = true, expectedUserOnly = false),
+      Case(agentCreated = false, control = BrowserControl.AGENT, userOnly = false, expectedTakenOver = false, expectedUserOnly = false),
+      Case(agentCreated = false, control = BrowserControl.NONE, userOnly = false, expectedTakenOver = true, expectedUserOnly = true),
+      Case(agentCreated = false, control = BrowserControl.USER, userOnly = false, expectedTakenOver = true, expectedUserOnly = true),
+      Case(agentCreated = false, control = BrowserControl.USER, userOnly = true, expectedTakenOver = true, expectedUserOnly = true),
+    )
+    for (c in cases) {
+      val host = TabHost(talk = { talk }, open = { opened += it; true }, ui = { EmptyCoroutineContext }, close = { closed += it })
+      val tab = createBrowserView(
+        testProject(), thread, UUID.randomUUID().toString(), "", c.agentCreated,
+        takenOver = c.control == BrowserControl.USER, userOnly = c.userOnly,
+        engine = engine, segment = 0, segmentNow = { 0 }, host = host,
+      ).also(open::add)
+      page.arrives("https://tern.example/a")
+      if (c.control == BrowserControl.AGENT) {
+        assertFalse(tab.act(thread, WebCommand.Read, BrowserGate { _, _ -> true }) { true }.error)
+        assertEquals(BrowserControl.AGENT, tab.state.value.control)
+      }
       opened.clear()
       tab.openInTab("https://tern.example/b", spot())
-      assertEquals(listOf(NewTab("https://tern.example/b", agentCreated, takenOver = control == BrowserControl.USER, segment = 0, offered = false)), opened)
+      assertEquals(
+        listOf(NewTab("https://tern.example/b", c.agentCreated, takenOver = c.expectedTakenOver, segment = 0, offered = false, userOnly = c.expectedUserOnly)),
+        opened,
+        "case $c",
+      )
       Disposer.dispose(tab)
     }
   }
@@ -476,7 +507,7 @@ class LiveTabTest {
   fun `a link of a page from a file opens with a private profile too`() = tabs {
     val tab = fileTab(BrowserControl.USER)
     tab.openInTab("https://tern.example/b", spot())
-    assertEquals(listOf(NewTab("https://tern.example/b", agentCreated = true, takenOver = true, segment = 0, offered = false)), opened)
+    assertEquals(listOf(NewTab("https://tern.example/b", agentCreated = true, takenOver = true, segment = 0, offered = false, userOnly = true)), opened)
   }
 
   @Test

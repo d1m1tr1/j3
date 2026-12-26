@@ -629,6 +629,39 @@ class AcpAgentConnection(
 
   private var promptOnWire = PromptOnWire.NOT_SENT
 
+  /** Translates incoming protocol updates and prompt responses for this agent (Plan 2.4). */
+  @Volatile private var translator: AgentUpdateTranslator = ClaudeAgentTranslator()
+
+  /** The raw JSON result of the last prompt response that closed the open turn. Written with [turnLock] held. */
+  private var lastPromptResult: JsonObject? = null
+
+  /** Volatile mirror of [turn] so scheduled promotions bind to their originating turn without acquiring [turnLock] inside translator locks. */
+  @Volatile private var currentTurnSink: SendChannel<AgentEvent>? = null
+
+  private val translatorContext: TranslatorContext by lazy {
+    TranslatorContext(
+      modeAnnounced = ::modeAnnounced,
+      commands = ::commands,
+      schedule = { delayMs, action ->
+        val expectedSink = currentTurnSink
+        val job = scope.launch {
+          kotlinx.coroutines.delay(delayMs)
+          if (expectedSink != null && currentTurnSink === expectedSink) action()
+        }
+        val cancel: () -> Unit = { job.cancel() }
+        cancel
+      },
+      emitAsync = { ev ->
+        val sink = currentTurnSink
+        if (sink != null && sink.trySend(ev).isSuccess) {
+          noteToolCall(ev)
+          true
+        }
+        else false
+      },
+    )
+  }
+
   /** The prompts of the turn that the agent has not answered. Read and written with [turnLock] held. */
   private val openPrompts = OpenPrompts()
 
@@ -698,11 +731,22 @@ class AcpAgentConnection(
       if (message !is com.agentclientprotocol.rpc.JsonRpcResponse) return message
       return synchronized(turnLock) {
         val own = openPrompts.isOwn(message.id)
-        if (promptOnWire == PromptOnWire.SENT && (own || message.id == promptRequest)) openPrompts.answered(message, turnCancelled)?.also {
-          // In one step with the last open prompt: no message goes into a turn that has its end.
-          promptOnWire = PromptOnWire.RESULTED
-          suggestions.answered()
-          codex?.result(it)
+        if (promptOnWire == PromptOnWire.SENT && (own || message.id == promptRequest)) {
+          when (val reply = openPrompts.answered(message, turnCancelled)) {
+            is PromptReply.Settled -> {
+              translator.onPromptResponse(reply.result, final = false, cancelled = false, ctx = translatorContext)
+              null
+            }
+            PromptReply.Ignored -> null
+            is PromptReply.Final -> {
+              // In one step with the last open prompt: no message goes into a turn that has its end.
+              promptOnWire = PromptOnWire.RESULTED
+              lastPromptResult = (reply.response as? com.agentclientprotocol.rpc.JsonRpcSuccessResponse)?.result as? JsonObject
+              suggestions.answered()
+              codex?.result(reply.response)
+              reply.response
+            }
+          }
         }
         else message.takeUnless { own }
       }
@@ -1309,6 +1353,7 @@ class AcpAgentConnection(
       client.initialize(ClientInfo(capabilities = ClientCapabilities(elicitation = ElicitationCapabilities(form = ElicitationFormCapabilities()), _meta = WRITER_GUARD)))
     }
     implementation = agent.implementation?.let { it.name to it.version }
+    translator = translatorFor(implementation)
     val announced = steeringAnnounced(agent._meta) || steeringAnnounced(agent.capabilities._meta)
     steersByPrompt = !announced && takesSecondPrompt(implementation)
     canSteer = announced || (steersByPrompt && secondPrompts())
@@ -1504,10 +1549,13 @@ class AcpAgentConnection(
       promptOpen = true
       promptRequest = null
       promptOnWire = PromptOnWire.NOT_SENT
+      lastPromptResult = null
+      translator.onTurnStart()
       settleCalls()
       planReviews.clear()
       turnCancelled = false
       turn = this
+      currentTurnSink = this
     }
     try {
       commandsOrder.withLock { commandsOutsideTurn.getAndSet(null)?.let { send(it) } }
@@ -1524,9 +1572,12 @@ class AcpAgentConnection(
           }
           is Event.PromptResponseEvent -> {
             val reason = event.response.stopReason.name.lowercase()
-            val end = synchronized(turnLock) {
-              AgentEvent.TurnEnded(reason, codex?.takeStarts().orEmpty(), codex?.takeMissingTools().orEmpty())
+            val (tailEvents, end) = synchronized(turnLock) {
+              val tail = translator.onPromptResponse(lastPromptResult, final = true, cancelled = reason == "cancelled", ctx = translatorContext)
+              lastPromptResult = null
+              tail to AgentEvent.TurnEnded(reason, codex?.takeStarts().orEmpty(), codex?.takeMissingTools().orEmpty())
             }
+            for (tailEvent in tailEvents) send(tailEvent)
             finish(end)
           }
         }
@@ -1547,6 +1598,7 @@ class AcpAgentConnection(
         codex?.abortPending()
         openPrompts.over()
         turn = null
+        currentTurnSink = null
       }
     }
   }
@@ -1878,59 +1930,10 @@ class AcpAgentConnection(
     }
   }
 
-  /** [toolCommand], for Codex without the shell that it runs each command in ([withoutShell]). */
-  private fun commandOf(rawInput: JsonElement?): String? = toolCommand(rawInput)?.let { if (isCodex) withoutShell(it) else it }
+  /** [toolCommand] via the active [AgentUpdateTranslator]. */
+  private fun commandOf(rawInput: JsonElement?): String? = translator.commandOf(rawInput)
 
-  private fun map(update: SessionUpdate): List<AgentEvent> = when (update) {
-    is SessionUpdate.AgentMessageChunk -> text(update.content)?.let { listOf(AgentEvent.MessageChunk(it)) } ?: emptyList()
-    is SessionUpdate.UsageUpdate -> {
-      val limits = j3.usage.limitsFromMeta(limitsMeta(update._meta))
-      // The usage first, as before. Then the report of a background subagent, when the update has the mark of it.
-      listOfNotNull(
-        AgentEvent.Usage(j3.usage.ThreadUsage(
-          update.used, update.size, update.cost?.amount, update.cost?.currency, limits,
-          limitsAt = if (limits.isEmpty()) null else System.currentTimeMillis() / 1000,
-        )),
-        handBackOf(update._meta)?.let { AgentEvent.BackgroundReported(it) },
-      )
-    }
-    is SessionUpdate.AgentThoughtChunk -> text(update.content)?.let { listOf(AgentEvent.ThoughtChunk(it)) } ?: emptyList()
-    is SessionUpdate.PlanUpdate -> listOf(AgentEvent.PlanUpdated(update.entries.map { PlanEntry(it.content, it.status == PlanEntryStatus.COMPLETED) }))
-    is SessionUpdate.ToolCall -> {
-      val id = update.toolCallId.value
-      val started = AgentEvent.ToolCallStarted(
-        id, update.title, update.kind?.name?.lowercase() ?: "other", paths(update.locations, update.content),
-        toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
-        subject = toolSubject(update.rawInput), command = commandOf(update.rawInput),
-        description = toolDescription(update.rawInput), report = handbackReport(claudeMeta(update._meta, "toolName"), update.rawInput),
-        stopsTask = stopInputId(update.rawInput), stopsField = stopInput(update.rawInput)?.first,
-      )
-      val code = exitCode(update.rawOutput)
-      val asked = backgroundAsked(update.rawInput, update._meta)
-      val background = backgroundStart(update.rawOutput, output(update.content)) ?: subagentStart(update._meta, output(update.content))
-      val hasDetail = update.content.isNotEmpty() || (update.status != null && update.status != ToolCallStatus.PENDING) || code != null ||
-                      asked || background != null
-      // The update that the start carries says the tool and the parent of its start: a reader of updates alone finds them.
-      if (hasDetail) listOf(started, AgentEvent.ToolCallUpdated(id, status(update.status), null, output(update.content), diff(update.content), exitCode = code,
-                                                                toolName = started.toolName, parent = started.parent,
-                                                                backgroundAsked = asked, background = background, stopsTask = started.stopsTask, stopsField = started.stopsField))
-      else listOf(started)
-    }
-    is SessionUpdate.ToolCallUpdate -> listOf(
-      AgentEvent.ToolCallUpdated(update.toolCallId.value, status(update.status), update.title, output(update.content), diff(update.content),
-                                 paths(update.locations, update.content), kind = update.kind?.name?.lowercase(),
-                                 toolName = claudeMeta(update._meta, "toolName"), parent = claudeMeta(update._meta, "parentToolUseId"),
-                                 exitCode = exitCode(update.rawOutput), subject = toolSubject(update.rawInput), command = commandOf(update.rawInput),
-                                 description = toolDescription(update.rawInput), report = handbackReport(claudeMeta(update._meta, "toolName"), update.rawInput),
-                                 backgroundAsked = backgroundAsked(update.rawInput, update._meta),
-                                 background = backgroundStart(update.rawOutput, output(update.content)) ?: subagentStart(update._meta, output(update.content)),
-                                 stopsTask = stopInputId(update.rawInput), stopsField = stopInput(update.rawInput)?.first)
-    )
-    is SessionUpdate.AvailableCommandsUpdate -> listOf(commands(update))
-    // In either form the agent reports it: as a mode update, or as a change of its mode option.
-    is SessionUpdate.CurrentModeUpdate, is SessionUpdate.ConfigOptionUpdate -> listOfNotNull(modeAnnounced(update))
-    else -> emptyList()
-  }
+  private fun map(update: SessionUpdate): List<AgentEvent> = translator.map(update, translatorContext)
 
   private fun commands(update: SessionUpdate.AvailableCommandsUpdate) = AgentEvent.CommandsAvailable(
     update.availableCommands.map { AgentCommand(it.name, it.description, (it.input as? AvailableCommandInput.Unstructured)?.hint) }

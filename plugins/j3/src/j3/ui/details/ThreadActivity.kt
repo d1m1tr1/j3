@@ -31,7 +31,12 @@ import org.jetbrains.jewel.ui.component.Text
 data class ActivityHeader(val label: String, val dot: DotState, val turn: String, val detail: String? = null)
 
 internal fun activityHeader(thread: J3Thread, turns: Int, started: Boolean, nowMs: Long): ActivityHeader {
-  val turn = if (turns > 0) detailsText("now.turn").format(turns) else ""
+  val live = thread.state == j3.threads.ThreadState.WORKING || thread.state == j3.threads.ThreadState.WAITING
+  val elapsed = when {
+    live -> thread.turnStartedAt?.let { j3.ui.shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }
+    else -> thread.turnDurationMs?.let { j3.ui.shortElapsed((it / 1000).coerceAtLeast(0)) }
+  }
+  val turn = if (turns > 0) listOfNotNull(detailsText("now.turn").format(turns), elapsed).joinToString(" · ") else ""
   fun idle(label: String, detail: String? = null) = ActivityHeader(label, DotState.Idle, turn, detail)
   fun preview(text: String?): String? = text?.lineSequence()?.firstOrNull()?.let { visible(shownLine(it)) }?.takeIf { it.isNotBlank() }
   return when (val status = threadStatus(thread, selected = true, nowMs = nowMs)) {
@@ -42,7 +47,7 @@ internal fun activityHeader(thread: J3Thread, turns: Int, started: Boolean, nowM
       ActivityHeader(label, DotState.Working, turn)
     }
     ThreadStatus.FAILED -> ActivityHeader(status.label, DotState.Failed, turn, preview(thread.problem))
-    ThreadStatus.LIMITED -> ActivityHeader(status.label, DotState.Failed, turn)
+    ThreadStatus.LIMITED -> ActivityHeader(status.label, DotState.Waiting, turn)
     ThreadStatus.SETTLED -> idle(status.label)
     ThreadStatus.DONE_UNREAD -> idle(status.label, preview(thread.lastSaid))
     ThreadStatus.IDLE -> when (thread.outcome) {

@@ -37,7 +37,13 @@ class ThreadSessionTest {
   private val CLOSED_AT_START = "The session was closed before the agent started. Nothing was sent."
 
   /** How long a turn took is not what these tests are about, and differs from run to run. */
-  private fun List<TranscriptItem>.withoutTimes() = map { if (it is TranscriptItem.UserMessage) it.copy(seconds = null) else it }
+  private fun List<TranscriptItem>.withoutTimes() = map {
+    when (it) {
+      is TranscriptItem.UserMessage -> it.copy(seconds = null)
+      is TranscriptItem.AgentMessage -> it.copy(startedAt = null)
+      else -> it
+    }
+  }
 
   private class Fixture(val store: ThreadStore, val id: String, val session: ThreadSession)
 

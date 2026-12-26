@@ -355,7 +355,7 @@ fun searchCommands(commands: List<PaletteItem.CommandItem>, query: String, limit
  * The pieces of the top bar are not things to run, or have a command of their own already (Stop Turn, New Thread).
  * The palette does not list itself.
  */
-private val NOT_COMMANDS = setOf("j3.Project", "j3.Branch", "j3.RunWidget", "j3.StopInBar", "j3.NewThreadInBar", "j3.SearchInBar", "j3.Palette")
+private val NOT_COMMANDS = setOf("j3.Project", "j3.Branch", "j3.RunWidget", "j3.StopInBar", "j3.NewThreadInBar", "j3.SearchInBar", "j3.Palette", "j3.EditorTabsAdd")
 
 /**
  * Whether the action is listed in the palette: one of j3's own, with a name. The palette asks each action on the

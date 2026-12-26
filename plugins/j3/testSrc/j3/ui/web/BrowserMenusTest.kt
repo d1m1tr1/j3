@@ -22,13 +22,13 @@ class BrowserMenusTest {
   @Test
   fun `the rows and their order in a tab of the user, an agent's tab, a page of a file and a new tab`() {
     val own = listOf(
-      listOf(NEW_TAB, RELOAD), listOf(COPY_ADDRESS, SYSTEM_BROWSER), listOf(BOOKMARK, BOOKMARKS, HISTORY), listOf(FIND, ZOOM), listOf(COPY_SHOT, ADD_SHOT),
+      listOf(NEW_TAB, RELOAD), listOf(COPY_ADDRESS, SYSTEM_BROWSER), listOf(PAGE_SIZE), listOf(BOOKMARK, BOOKMARKS, HISTORY), listOf(FIND, ZOOM), listOf(COPY_SHOT, ADD_SHOT),
       listOf(TOOLS, CLEAR_DATA), listOf(CLOSE),
     )
     assertEquals(own, browserMenu(facts()).acts())
-    assertEquals(UNBOOKMARK, browserMenu(facts(bookmarked = true))[2][0].act)
+    assertEquals(UNBOOKMARK, browserMenu(facts(bookmarked = true))[3][0].act)
     val agents = listOf(
-      listOf(BACK, FORWARD, NEW_TAB, RELOAD), listOf(COPY_ADDRESS, SYSTEM_BROWSER), listOf(FIND, ZOOM), listOf(COPY_SHOT, ADD_SHOT), listOf(TOOLS), listOf(CLOSE),
+      listOf(BACK, FORWARD, NEW_TAB, RELOAD), listOf(COPY_ADDRESS, SYSTEM_BROWSER), listOf(PAGE_SIZE), listOf(FIND, ZOOM), listOf(COPY_SHOT, ADD_SHOT), listOf(TOOLS), listOf(CLOSE),
     )
     assertEquals(agents, browserMenu(facts(privateTab = true, width = 339)).acts())
     val file = browserMenu(facts(file = true, privateTab = true))
@@ -36,9 +36,9 @@ class BrowserMenusTest {
     assertFalse(file.row(SYSTEM_BROWSER).enabled)
     assertTrue(file.row(COPY_PATH).enabled)
     val fresh = browserMenu(facts(BrowserState(), bookmarked = null))
-    assertEquals(listOf(BOOKMARKS, HISTORY), fresh.acts()[2])
+    assertEquals(listOf(BOOKMARKS, HISTORY), fresh.acts()[3])
     assertEquals(setOf(RELOAD, COPY_ADDRESS, SYSTEM_BROWSER, FIND, COPY_SHOT, ADD_SHOT), fresh.flatten().filter { !it.enabled }.map { it.act }.toSet())
-    assertEquals(own - setOf(own[4]), browserMenu(facts(shots = false)).acts(), "no picture can be made")
+    assertEquals(own - setOf(own[5]), browserMenu(facts(shots = false)).acts(), "no picture can be made")
   }
 
   @Test
@@ -55,7 +55,7 @@ class BrowserMenusTest {
   fun `the words and the keys are the board's`() {
     val rows = browserMenu(facts(width = 256)).flatten()
     assertEquals(
-      listOf("Back", "Forward", "New tab", "Reload", "Copy address", "Open in system browser", "Bookmark this page", "Bookmarks", "History", "Find on page…", "Zoom", "Copy screenshot",
+      listOf("Back", "Forward", "New tab", "Reload", "Copy address", "Open in system browser", "Page size", "Bookmark this page", "Bookmarks", "History", "Find on page…", "Zoom", "Copy screenshot",
              "Add screenshot to message", "Developer tools", "Clear browsing data…", "Close tab"), rows.map { it.words })
     assertEquals(mapOf(RELOAD to "⌘R", FIND to "⌘F", CLOSE to "⌘W"), rows.filter { it.key.isNotEmpty() }.associate { it.act to it.key })
     assertEquals("Remove bookmark", browserMenu(facts(bookmarked = true)).row(UNBOOKMARK).words)

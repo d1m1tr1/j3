@@ -262,7 +262,7 @@ class SwitchStateTest {
       "continueAskedAt", "limitDismissed", "waitingOn", "handoffDue", "notesTold", "notesDue", "segment", "previous", "opening", "openingAs", "handoffIfNew", "agentStandIn",
     )
     val kept = setOf(
-      "id", "title", "projectPath", "state", "createdAt", "updatedAt", "wantsWorktree", "worktreePath", "branch", "baseCommit", "readAt", "turnStartedAt", "finishedAt", "lastSaid",
+      "id", "title", "projectPath", "state", "createdAt", "updatedAt", "wantsWorktree", "worktreePath", "branch", "baseCommit", "readAt", "turnStartedAt", "turnDurationMs", "finishedAt", "lastSaid",
       "baseBranch", "baseRecorded", "linesAdded", "linesRemoved", "unreadWhenLeft", "pinned", "startedBy", "firstTurnNoted", "firstOutcome", "continues", "continuesTitle", "firstPrompt",
       "subagents", "subagentsRan", "checkedBy", "label", "reviewOf", "archivedAt", "pull", "pullAsked", "reviewOfPull", "talked", "live", "backgroundFinishedAt", "turnFinishedAt",
       // Closed at the delivery, and a record of the segments before.

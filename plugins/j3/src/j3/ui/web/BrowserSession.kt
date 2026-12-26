@@ -6,6 +6,8 @@ import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.Disposer
+import j3.browser.PageSize
+import j3.browser.SizeOwner
 import j3.browser.WebCommand
 import j3.browser.WebEdit
 import j3.browser.WebEngine
@@ -13,10 +15,14 @@ import j3.browser.WebEvents
 import j3.browser.WebPage
 import j3.browser.WebReply
 import j3.browser.WebSpot
+import j3.browser.pageSizeError
+import j3.browser.validPageSize
 import j3.talk.AtResume
 import j3.talk.BrowserGate
 import j3.ui.chat.ThreadVirtualFile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -37,6 +43,12 @@ internal fun htmlBrowserEnabled(): Boolean = browserEnabled() && engines.extensi
 
 private fun webAddress(url: String) = url.length <= 8192 && browserUrl(url) != null
 
+/** Fixed owner id for a browser tab opened with no thread in front (#124). No real thread can carry this id. */
+internal const val NO_THREAD_OWNER: String = "j3:no-thread"
+
+/** Whether [threadId] belongs to a real thread rather than a no-thread browser tab. */
+internal fun hasThread(threadId: String): Boolean = threadId.isNotBlank() && threadId != NO_THREAD_OWNER
+
 /** One version per change of control. A queued action must keep its original version. */
 internal class BrowserAccess(
   private val owner: String, takenOver: Boolean = false,
@@ -50,7 +62,7 @@ internal class BrowserAccess(
   @Volatile private var paused = takenOver
   @Volatile private var closed = false
 
-  fun allows(thread: String, stamp: Long) = thread == owner && !closed && !paused && stamp == version && segment == segmentNow()
+  fun allows(thread: String, stamp: Long) = hasThread(owner) && thread == owner && !closed && !paused && stamp == version && segment == segmentNow()
 
   /** What a request of the page that begins now began under: the segment of the tab when an agent drives the page, null when the user does. */
   fun began(agentDrives: Boolean): Int? = if (agentDrives) segment else null
@@ -78,7 +90,7 @@ internal class BrowserAccess(
 }
 
 /** What the file of a tab keeps, so that the tab opens again as it was. */
-internal data class BrowserKept(val takenOver: Boolean, val segment: Int, val offered: String?)
+internal data class BrowserKept(val takenOver: Boolean, val segment: Int, val offered: String?, val userOnly: Boolean = false)
 
 /** Whether a tab opens in the user's hands: it was so before, or it is of an agent that the thread has no more. */
 internal fun startsTakenOver(takenOver: Boolean, segment: Int, now: Int): Boolean = takenOver || segment != now
@@ -86,7 +98,7 @@ internal fun startsTakenOver(takenOver: Boolean, segment: Int, now: Int): Boolea
 /** Keep observations tied to one document. An action can itself navigate the tab. */
 internal fun WebCommand.acceptsDocument(before: Long, after: Long): Boolean = when (this) {
   WebCommand.Read, WebCommand.Diagnostics, WebCommand.Screenshot -> before == after
-  is WebCommand.Click, is WebCommand.Type, is WebCommand.Press, is WebCommand.Scroll, is WebCommand.Navigate -> true
+  is WebCommand.Click, is WebCommand.Type, is WebCommand.Press, is WebCommand.Scroll, is WebCommand.Navigate, is WebCommand.Resize -> true
 }
 
 private val tabs = ConcurrentHashMap<String, LiveTab>()
@@ -113,8 +125,20 @@ internal fun popupAllowed(agentCreated: Boolean, control: BrowserControl, gestur
   return userDriven && gesture != false
 }
 
+/**
+ * Control and privacy flags for a child tab opened by a link or popup from an existing tab (#124):
+ * - A user-created tab not actively controlled by an agent (`!agentCreated && control != AGENT`) always opens private (`takenOver = true, userOnly = true`).
+ * - A tab under user control preserves `userOnly`.
+ * - A tab actively controlled by an agent stays shared as before.
+ */
+internal fun childTabFlags(agentCreated: Boolean, control: BrowserControl, userOnly: Boolean): Pair<Boolean, Boolean> = when {
+  !agentCreated && control != BrowserControl.AGENT -> true to true
+  control == BrowserControl.USER -> true to userOnly
+  else -> false to false
+}
+
 /** The segment of [thread] now: one agent's time in it. */
-internal fun threadSegment(thread: String): Int = j3.sessions.ThreadSessions.getInstance().store.get(thread)?.segment ?: 0
+internal fun threadSegment(thread: String): Int = if (!hasThread(thread)) 0 else j3.sessions.ThreadSessions.getInstance().store.get(thread)?.segment ?: 0
 
 /**
  * The user changed the agent of [thread]: each open tab of it is the user's until Resume. The pages stay as they are. The
@@ -126,8 +150,17 @@ internal fun browserAgentChanged(thread: String) {
   if (of.isNotEmpty()) com.intellij.openapi.application.ApplicationManager.getApplication()?.invokeLater { for (tab in of) tab.takeOverFromGone() }
 }
 
+/** An agent turn ended: clear any agent-set page size belonging to [turnStartedAt] (or any when null), keeping user-set page sizes (#130). */
+internal fun browserTurnEnded(thread: String, turnStartedAt: Long? = null) {
+  val of = tabs.values.filter { it.owner == thread }
+  if (of.isEmpty()) return
+  val app = com.intellij.openapi.application.ApplicationManager.getApplication()
+  if (app != null) app.invokeLater { for (tab in of) tab.clearAgentPageSize(turnStartedAt) }
+  else for (tab in of) tab.clearAgentPageSize(turnStartedAt)
+}
+
 /** A tab that is to be opened beside another one, as [openBrowserTab] takes it. */
-internal data class NewTab(val address: String, val agentCreated: Boolean, val takenOver: Boolean, val segment: Int, val offered: Boolean)
+internal data class NewTab(val address: String, val agentCreated: Boolean, val takenOver: Boolean, val segment: Int, val offered: Boolean, val userOnly: Boolean = false)
 
 /** What a tab asks of the app around it. A seam for tests. */
 internal class TabHost(
@@ -140,7 +173,7 @@ internal class TabHost(
 
 private fun appHost(project: Project, thread: String) = TabHost(
   { j3.sessions.ThreadSessions.getInstance().talk },
-  { openBrowserTab(project, thread, it.address, it.agentCreated, it.takenOver, it.segment, it.offered) != null }, { Dispatchers.EDT },
+  { openBrowserTab(project, thread, it.address, it.agentCreated, it.takenOver, it.segment, it.offered, it.userOnly) != null }, { Dispatchers.EDT },
   { id ->
     if (!project.isDisposed) FileEditorManager.getInstance(project).run { openFiles.firstOrNull { it is BrowserTabFile && it.tabId == id }?.let(::closeFile) }
   },
@@ -152,9 +185,11 @@ internal fun createBrowserView(
   project: Project, threadId: String, tabId: String, address: String, agentCreated: Boolean, local: LocalHtml? = null,
   takenOver: Boolean = false, segment: Int = threadSegment(threadId), offered: String? = null,
   engine: WebEngine? = engines.extensionList.firstOrNull(), segmentNow: () -> Int = { threadSegment(threadId) }, host: TabHost = appHost(project, threadId),
+  userOnly: Boolean = false, onStartupFailure: (() -> Unit)? = null,
   keeps: (BrowserKept) -> Unit = {},
 ): LiveTab {
-  val tab = LiveTab(project, threadId, tabId, agentCreated, engine, local, startsTakenOver(takenOver, segment, segmentNow()), segment, segmentNow, offered, host, keeps)
+  val locked = !hasThread(threadId) || startsTakenOver(takenOver, segment, segmentNow())
+  val tab = LiveTab(project, threadId, tabId, agentCreated, engine, local, locked, segment, segmentNow, offered, host, locked && (userOnly || !hasThread(threadId)), onStartupFailure, keeps)
   tab.start(address)
   return tab
 }
@@ -162,9 +197,10 @@ internal fun createBrowserView(
 /** One tab with its page of the engine. Made by [createBrowserView]. */
 internal class LiveTab(
   val project: Project, val owner: String, val id: String, val agentCreated: Boolean, val engine: WebEngine?, private val local: LocalHtml?,
-  takenOver: Boolean, segment: Int, private val segmentNow: () -> Int, private val offered: String?, private val host: TabHost, private val keeps: (BrowserKept) -> Unit,
+  takenOver: Boolean, segment: Int, private val segmentNow: () -> Int, private val offered: String?, private val host: TabHost,
+  userOnly: Boolean = false, private val onStartupFailure: (() -> Unit)? = null, private val keeps: (BrowserKept) -> Unit,
 ) : BrowserView, WebEvents {
-  override val state = MutableStateFlow(BrowserState(control = if (takenOver) BrowserControl.USER else BrowserControl.NONE))
+  override val state = MutableStateFlow(BrowserState(control = if (takenOver) BrowserControl.USER else BrowserControl.NONE, userOnly = takenOver && userOnly))
   private var page: WebPage? = null
   private val access = BrowserAccess(owner, takenOver, segment, segmentNow)
   private val serial = Mutex()
@@ -182,11 +218,11 @@ internal class LiveTab(
 
   /** Whether the page runs under an agent: one drives the tab, or made it and the user did not take it over. */
   private fun agentDrives() = state.value.control.let { it == BrowserControl.AGENT || (agentCreated && it != BrowserControl.USER) }
-  private fun keep(takenOver: Boolean = state.value.control == BrowserControl.USER) =
-    synchronized(access) { keeps(BrowserKept(takenOver, access.segment, shown.offered ?: shown.asked?.let(::browserOrigin))) }
+  private fun keep(takenOver: Boolean = state.value.control == BrowserControl.USER, userOnly: Boolean = state.value.userOnly) =
+    synchronized(access) { keeps(BrowserKept(takenOver, access.segment, shown.offered ?: shown.asked?.let(::browserOrigin), takenOver && userOnly)) }
 
   /** Whether this tab lets the agents of its thread use [address] without the question for a private address. */
-  fun isPreview(address: String): Boolean = !closed && shown.let { isPreviewOf(address, it, isWebTab, it.failed) }
+  fun isPreview(address: String): Boolean = !closed && hasThread(owner) && shown.let { isPreviewOf(address, it, isWebTab, it.failed) }
 
   /** The user pressed the offer of [address], which this tab shows or could not load. */
   fun offer(address: String) {
@@ -202,6 +238,9 @@ internal class LiveTab(
   private fun currentFolder() = local == null || (!project.isDisposed && host.workDir() == local.folder)
 
   override fun localResource(url: String) = if (closed || !currentFolder()) null else local?.read(url)?.takeIf { !closed && currentFolder() }
+
+  /** One-shot fallback for initial engine startup failure only; cleared once a page loads, fails, stops, or navigates elsewhere. */
+  @Volatile private var startupFallback: (() -> Unit)? = onStartupFailure
 
   fun start(address: String) {
     page = engine?.open(owner, agentCreated || local != null, this)
@@ -231,6 +270,8 @@ internal class LiveTab(
 
   override fun state(address: String, title: String, loading: Boolean, back: Boolean, forward: Boolean, document: Long) {
     if (closed) return
+    // Once a real page exists/reports state, initial startup succeeded; the startup fallback no longer applies.
+    startupFallback = null
     // The page is there, and it is not where the user went: a redirect to another origin, or a load that was cancelled.
     // What is told of an earlier document says nothing of the one that is on its way.
     if (!loading) show { if (document >= it.document) it.ended() else it }
@@ -244,6 +285,7 @@ internal class LiveTab(
 
   override fun loadFailed(url: String) {
     if (closed || !webAddress(url)) return
+    startupFallback = null
     show { it.failsAt(url) }
     // The same load ends with an error of its own: the certificate says more.
     state.update { it.copy(address = url, loading = false, unavailable = true, certificate = it.certificate && it.address == url) }
@@ -251,6 +293,7 @@ internal class LiveTab(
 
   override fun certificateProblem(url: String) {
     if (closed || !webAddress(url)) return
+    startupFallback = null
     show { it.copy(moving = false) }
     state.update { it.copy(address = url, loading = false, unavailable = true, certificate = true) }
   }
@@ -293,13 +336,34 @@ internal class LiveTab(
       if (url.startsWith("https://${local.host}/")) load(url)
       return
     }
-    openBeside(NewTab(url, agentCreated, takenOver = control == BrowserControl.USER, access.segment, offered = false))
+    val (takenOver, keepUserOnly) = childTabFlags(agentCreated, control, state.value.userOnly)
+    openBeside(NewTab(url, agentCreated, takenOver = takenOver, access.segment, offered = false, userOnly = keepUserOnly))
   }
 
   override fun blocked(reason: String, address: String?) {
     if (closed) return
     if (address != null) show { it.refusedAt(address) }
     state.update { it.copy(notice = reason) }
+  }
+
+  override fun startupFailed(reason: String) {
+    if (closed) return
+    val fallback = startupFallback
+    startupFallback = null
+    if (fallback != null && !state.value.loaded) {
+      fallback()
+      return
+    }
+    show { it.arrived() }
+    val asked = goal.takeIf { it.isNotEmpty() }
+    state.update {
+      it.copy(
+        address = if (!it.loaded && asked != null) asked else it.address,
+        loading = false,
+        unavailable = !it.loaded,
+        notice = reason,
+      )
+    }
   }
 
   override fun download(address: String, name: String, answer: (Path?) -> Unit) {
@@ -315,13 +379,15 @@ internal class LiveTab(
   /** The user goes to [url]: by the address, a bookmark or the history. */
   override fun navigate(url: String) {
     if (!webAddress(url)) return blocked("Enter a valid HTTP or HTTPS address.")
+    // Navigating to a user-typed address cancels any fallback bound to the initial link.
+    startupFallback = null
     if (local != null) return beside(url)
     show { it.goesBy(url) }
     load(url)
   }
 
-  /** A page from a file cannot leave its file: [url] gets a tab of its own, of the user and with their sign-ins. */
-  private fun beside(url: String) = openBeside(NewTab(url, agentCreated = false, takenOver = state.value.control == BrowserControl.USER, access.segment, offered = true))
+  /** A page from a file cannot leave its file: [url] gets a tab of its own, of the user and with their sign-ins (#124). */
+  private fun beside(url: String) = openBeside(NewTab(url, agentCreated = false, takenOver = true, access.segment, offered = true, userOnly = true))
 
   private fun openBeside(tab: NewTab) {
     if (!popupRoom(tabs.values.count { it.owner == owner })) return blocked("This thread has too many tabs. Close one first.")
@@ -352,6 +418,7 @@ internal class LiveTab(
     }
   }
   override fun stop() {
+    startupFallback = null
     show { it.arrived() }
     // Before the first page the engine may say nothing of it.
     state.update { it.copy(stopped = true, loading = it.loading && it.loaded) }
@@ -362,6 +429,37 @@ internal class LiveTab(
     val next = zoomAfter(state.value.zoom, delta)
     state.update { it.copy(zoom = next) }
     page?.zoomTo(next)
+  }
+
+  /** Monotonic revision for every page size change so concurrent agent resizes never overwrite user picks or survive Take over/Stop (#130). */
+  private val sizeRevision = java.util.concurrent.atomic.AtomicLong(0L)
+  /** Turn start timestamp of an in-flight agent resize/reset so turn cleanup also invalidates pending agent Resets (#130). */
+  @Volatile private var pendingAgentResizeTurn: Long? = null
+
+  override fun setPageSize(size: PageSize?) {
+    if (size != null && !validPageSize(size.width, size.height)) return
+    sizeRevision.incrementAndGet()
+    pendingAgentResizeTurn = null
+    state.update { it.copy(pageSize = size) }
+    page?.pageSize(size)
+  }
+
+  /** Resets an agent-set page size (and invalidates any pending agent Reset) for [turnStartedAt] while leaving user-set or newer-turn sizes intact (#130). */
+  internal fun clearAgentPageSize(turnStartedAt: Long? = null) {
+    if (closed) return
+    val current = state.value.pageSize
+    if (current != null) {
+      if (!current.byAgent) return
+      if (turnStartedAt != null && current.turnStartedAt != null && current.turnStartedAt != turnStartedAt) return
+      setPageSize(null)
+      return
+    }
+    // No visible agent size right now (e.g. an agent Reset is provisionally in flight): invalidate it so rollback never restores an old agent size.
+    val pendingTurn = pendingAgentResizeTurn ?: return
+    if (turnStartedAt == null || pendingTurn == turnStartedAt) {
+      sizeRevision.incrementAndGet()
+      pendingAgentResizeTurn = null
+    }
   }
   override var onMenu: ((WebSpot) -> Unit)? = null
   override var onLeave: ((next: Boolean) -> Unit)? = null
@@ -381,7 +479,8 @@ internal class LiveTab(
   override fun openInTab(url: String, spot: WebSpot): Boolean {
     if (!still(spot) || !webAddress(url)) return false
     // The profile of the tab: a page from a file has a private one, and its links are not followed with the user's sign-ins.
-    openBeside(NewTab(url, agentCreated || local != null, takenOver = state.value.control == BrowserControl.USER, access.segment, offered = false))
+    val (takenOver, keepUserOnly) = childTabFlags(agentCreated, state.value.control, state.value.userOnly)
+    openBeside(NewTab(url, agentCreated || local != null, takenOver = takenOver, access.segment, offered = false, userOnly = keepUserOnly))
     return true
   }
 
@@ -401,14 +500,20 @@ internal class LiveTab(
     page?.download(url, spot.document)
     return true
   }
-  override fun newTab() = openBeside(NewTab("", agentCreated = false, takenOver = false, segmentNow(), offered = false))
+  override fun newTab() = openBeside(NewTab("", agentCreated = false, takenOver = true, segmentNow(), offered = false, userOnly = true))
   override fun close() = host.close(id)
   override fun developerTools() { page?.developerTools() }
   override fun takeOver() {
     access.takeOver()
-    keep(takenOver = true)
+    val keepUserOnly = state.value.userOnly
+    keep(takenOver = true, userOnly = keepUserOnly)
     page?.diagnosticsEnabled(false)
-    state.update { it.copy(control = BrowserControl.USER, actedIn = null) }
+    // Always advance sizeRevision so an in-flight agent Reset (where provisional pageSize is already null) never rolls back to the old agent size.
+    sizeRevision.incrementAndGet()
+    pendingAgentResizeTurn = null
+    val clearAgentSize = state.value.pageSize?.byAgent == true
+    state.update { it.copy(control = BrowserControl.USER, userOnly = keepUserOnly, actedIn = null, pageSize = if (clearAgentSize) null else it.pageSize) }
+    if (clearAgentSize) page?.pageSize(null)
   }
 
   /** Where the tab is, or where it failed to go: what Resume gives. */
@@ -424,7 +529,7 @@ internal class LiveTab(
   private var resuming = false
 
   override suspend fun resume() {
-    if (resuming || closed) return
+    if (resuming || closed || !hasThread(owner)) return
     resuming = true
     try {
       if (state.value.notice == browserWord("resume.changed")) state.update { it.copy(notice = null) }
@@ -436,8 +541,8 @@ internal class LiveTab(
       fun give(): Boolean = synchronized(access) {
         if (closed || shown.moving || stands().second != before) return@synchronized false
         access.resume()
-        state.update { it.copy(control = BrowserControl.NONE) }
-        keep(takenOver = false)
+        state.update { it.copy(control = BrowserControl.NONE, userOnly = false) }
+        keep(takenOver = false, userOnly = false)
         true
       }
       val asks = resumeAsks(address, isWebTab, mayUse(address, before.segment))
@@ -479,6 +584,13 @@ internal class LiveTab(
   suspend fun act(thread: String, command: WebCommand, gate: BrowserGate, valid: () -> Boolean): WebReply {
     val stamp = access.version
     if (local != null && command.acts()) return localReadOnly()
+    if (command is WebCommand.Resize) {
+      val current = state.value.pageSize
+      if (current != null && current.owner == SizeOwner.USER) {
+        return WebReply("The user set this tab's page size (${current.width} × ${current.height}). It holds until Reset.", error = true)
+      }
+      command.size?.let { ps -> pageSizeError(ps.width, ps.height)?.let { return WebReply(it, error = true) } }
+    }
     val (revision, address) = shown
     val target = (command as? WebCommand.Navigate)?.url ?: address
     val preview = local == null && command.acts() && userPreview(thread, target)
@@ -487,6 +599,82 @@ internal class LiveTab(
     fun allowed() = access.allows(thread, stamp) && available(thread) && valid() && (!preview || userPreview(thread, target))
     return serial.withLock {
       if (!allowed() || revision != document) return@withLock refused()
+      if (command is WebCommand.Resize) {
+        val turnAt = host.turn()
+        val requested = command.size?.copy(owner = SizeOwner.AGENT, turnStartedAt = turnAt)
+        var recordedRev: Long? = null
+        var previousSize: PageSize? = null
+        var committed = false
+        try {
+          // Check ownership and record provisional ownership inside the protected region so cancellation during prep always rolls back (#130).
+          val prep = withContext(host.ui()) {
+            if (!allowed()) return@withContext null
+            val current = state.value.pageSize
+            if (current != null && current.owner == SizeOwner.USER) {
+              previousSize = current
+              return@withContext Pair<WebPage?, Long>(null, -1L)
+            }
+            val rev = sizeRevision.incrementAndGet()
+            previousSize = current
+            recordedRev = rev
+            pendingAgentResizeTurn = turnAt
+            state.update { it.copy(control = BrowserControl.AGENT, actedIn = turnAt, pageSize = requested) }
+            Pair(page, rev)
+          } ?: return@withLock refused()
+          currentCoroutineContext().ensureActive()
+          val (target, rev) = prep
+          if (rev == -1L) {
+            val u = previousSize!!
+            return@withLock WebReply("The user set this tab's page size (${u.width} × ${u.height}). It holds until Reset.", error = true)
+          }
+          if (target == null) return@withLock refused()
+          // Include sizeRevision in the resize permission check so Take over or a user size pick stops host/emulation immediately.
+          fun resizeAllowed() = allowed() && sizeRevision.get() == rev
+          val result = target.perform(WebCommand.Resize(requested), revision, ::resizeAllowed)
+          val outcome = withContext(host.ui() + kotlinx.coroutines.NonCancellable) {
+            if (pendingAgentResizeTurn == turnAt) pendingAgentResizeTurn = null
+            if (sizeRevision.get() != rev) {
+              // User changed size or Take over/Stop cleared it while Chromium processed: re-sync host to authoritative state!
+              val current = state.value.pageSize
+              page?.pageSize(current)
+              if (current != null && current.owner == SizeOwner.USER) {
+                WebReply("The user set this tab's page size (${current.width} × ${current.height}). It holds until Reset.", error = true)
+              }
+              else refused()
+            }
+            else if (allowed() && command.acceptsDocument(revision, document) && !result.error) {
+              committed = true
+              result
+            }
+            else {
+              // Failure or revocation: restore a previous agent size only while its access and turn remain valid.
+              sizeRevision.incrementAndGet()
+              val restore = if (previousSize?.byAgent == true && !allowed()) null else previousSize
+              state.update { it.copy(pageSize = restore) }
+              page?.pageSize(restore)
+              if (allowed() && command.acceptsDocument(revision, document)) result else refused()
+            }
+          }
+          return@withLock outcome
+        }
+        finally {
+          val rev = recordedRev
+          if (rev != null && !committed) {
+            withContext(host.ui() + kotlinx.coroutines.NonCancellable) {
+              if (pendingAgentResizeTurn == turnAt) pendingAgentResizeTurn = null
+              if (sizeRevision.get() == rev) {
+                sizeRevision.incrementAndGet()
+                val restore = if (previousSize?.byAgent == true && !allowed()) null else previousSize
+                state.update { it.copy(pageSize = restore) }
+                page?.pageSize(restore)
+              }
+              else {
+                page?.pageSize(state.value.pageSize)
+              }
+            }
+          }
+        }
+      }
       val target = withContext(host.ui()) {
         if (!allowed()) return@withContext null
         state.update { it.copy(control = BrowserControl.AGENT, actedIn = host.turn()) }
@@ -543,7 +731,7 @@ internal suspend fun confirmAgentSite(thread: String, origin: String, private: B
 internal suspend fun browserCall(
   thread: String, operation: String, tabId: String?, command: WebCommand?, gate: BrowserGate, valid: () -> Boolean,
 ): WebReply {
-  if (!valid() || !browserEnabled()) return refused()
+  if (!valid() || !browserEnabled() || !hasThread(thread)) return refused()
   if (operation == "list") {
     val visible = tabs.values.filter { it.available(thread) }
     val lines = visible.map { it.id + " " + it.state.value.title.take(140).replace('\n', ' ') }

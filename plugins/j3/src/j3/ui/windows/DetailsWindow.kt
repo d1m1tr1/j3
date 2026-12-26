@@ -3,6 +3,7 @@ package j3.ui.windows
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.flow.sample
+import kotlinx.coroutines.sync.withLock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -65,6 +66,57 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
       val filter by threads.projectFilter.collectAsState()
       var picked by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
       val artifactsReader = remember { ArtifactsReader(sessions.store, deleting = { sessions.isDeleting(it) }) }
+      // One cached ChangesReader per folder & scope; refreshed only on file changes, base/folder changes, or explicit refresh (never on streamed transcript writes).
+      val changesCache = remember { DetailsChangesCache() }
+      val cachedChanges = remember { java.util.concurrent.atomic.AtomicReference<Pair<DetailsChangesKey, j3.changes.ThreadChanges?>?>(null) }
+      val clearedEarlier = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
+      var clearedRevision by remember { androidx.compose.runtime.mutableStateOf(0) }
+      val currentFolder = remember { java.util.concurrent.atomic.AtomicReference<String?>(null) }
+      androidx.compose.runtime.SideEffect { currentFolder.set(state?.folder) }
+      var folderFileVersion by remember { androidx.compose.runtime.mutableStateOf(0L) }
+      var settledFileVersion by remember { androidx.compose.runtime.mutableStateOf(0L) }
+      androidx.compose.runtime.LaunchedEffect(folderFileVersion) {
+        if (folderFileVersion > 0L) {
+          kotlinx.coroutines.delay(DETAILS_CHANGES_DEBOUNCE_MS)
+          settledFileVersion = folderFileVersion
+        }
+      }
+      androidx.compose.runtime.DisposableEffect(project) {
+        val bus = project.messageBus.connect()
+        bus.subscribe(com.intellij.openapi.vfs.VirtualFileManager.VFS_CHANGES, object : com.intellij.openapi.vfs.newvfs.BulkFileListener {
+          override fun after(events: List<com.intellij.openapi.vfs.newvfs.events.VFileEvent>) {
+            val folder = currentFolder.get()?.trimEnd('/') ?: return
+            if (events.any { ev -> val p = ev.path; p == folder || p.startsWith("$folder/") }) {
+              com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
+                if (!project.isDisposed) folderFileVersion++
+              }
+            }
+          }
+        })
+        onDispose { bus.disconnect() }
+      }
+      val snapshotsKey = snapshotChangeKey(state?.snapshots)
+      val changesRead by produceState<Pair<DetailsChangesKey, j3.changes.ThreadChanges?>?>(
+        null, threadId, state?.folder, state?.baseCommit, state?.baseBranch, state?.worktree, state?.sinceStart, state?.sinceStartBase, state?.turns, snapshotsKey, settledFileVersion, again,
+      ) {
+        val id = threadId ?: run {
+          cachedChanges.set(null)
+          value = null
+          return@produceState
+        }
+        val thread = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { sessions.store.get(id) } ?: return@produceState
+        val scope = detailsChangeScope(thread)
+        val key = DetailsChangesKey(thread.id, thread.workDir, scope, thread.baseCommit, thread.baseBranch)
+        val reused = reusableSinceStart(state, thread, scope)
+        val read = reused ?: (changesCache.readCoalesced(thread, scope) ?: return@produceState)
+        // Reject stale results if folder or base changed while git ran.
+        val after = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { sessions.store.get(id) } ?: return@produceState
+        val afterKey = DetailsChangesKey(after.id, after.workDir, detailsChangeScope(after), after.baseCommit, after.baseBranch)
+        if (afterKey != key) return@produceState
+        val pair = key to read
+        cachedChanges.set(pair)
+        value = pair
+      }
       val model = remember {
         j3.ui.details.DetailsModel(
           thread = { sessions.store.get(it) }, threads = { j3.projects.shownThreads(sessions.store.list()).filter { thread -> !sessions.isDeleting(thread.id) } },
@@ -83,6 +135,11 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
           reviewer = { thread -> project.service<j3.ui.panel.ReviewerPicks>().fit(thread) },
           runs = { id -> runCatching { j3.threads.ThreadRuns.read(sessions.store, id) }.getOrDefault(emptyList()) },
           waitingFiles = { id -> runCatching { j3.threads.ThreadWaitingMessages.read(sessions.store, id) }.getOrDefault(emptyList()) },
+          changes = { thread ->
+            val wantedKey = DetailsChangesKey(thread.id, thread.workDir, detailsChangeScope(thread), thread.baseCommit, thread.baseBranch)
+            cachedChanges.get()?.takeIf { it.first == wantedKey }?.second
+          },
+          clearedBeforeTurn = { id -> clearedEarlier[id] ?: 0 },
         )
       }
       // The conversation changes many times a second while an agent writes: looked at once a second at most. A clock moves what runs.
@@ -102,7 +159,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         val session = threadId?.let { id -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { sessions.getOrNull(id) } }
         j3.ui.details.versionChanges(session).collect { value++ }
       }
-      val made by produceState<j3.ui.details.DetailsFacts?>(null, state, setup, filter, picked, revision, tick, again, spaces, pageHosts.artifactHosts, versions, pageHosts.agentVersionLook) {
+      val made by produceState<j3.ui.details.DetailsFacts?>(null, state, setup, filter, picked, revision, tick, again, spaces, pageHosts.artifactHosts, versions, pageHosts.agentVersionLook, changesRead, clearedRevision) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
           model.facts(j3.ui.details.DetailsAsk(state, setup, filter, picked, windowSpace(project)))
         }
@@ -161,9 +218,10 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
           value++
         }
       }
-      val liveFolds = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+      // One map of fold choices indexed by (threadId, group) for all collapsible groups and reference rows (A15).
+      val threadFolds = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
       // Read only for the subagents whose fold is open: the transcript is not read each second for nothing.
-      val openAgents = liveState.entries.filter { it.kind == j3.sessions.LiveKind.SUBAGENT && liveFolds["$liveThread|item|${it.key}"] == true }.map { it.toolKey }.toSet()
+      val openAgents = liveState.entries.filter { it.kind == j3.sessions.LiveKind.SUBAGENT && threadFolds["$liveThread|item|${it.key}"] == true }.map { it.toolKey }.toSet()
       val liveSteps by produceState(emptyMap<String, j3.ui.details.StepsView>(), liveThread, revision, openAgents, liveClock) {
         val id = liveThread ?: run { value = emptyMap(); return@produceState }
         val keys = openAgents
@@ -187,7 +245,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
           folded = folded - j3.ui.details.BlockId.NOW.name
           properties.setValue(FOLDED_KEY, j3.ui.details.foldedSaved(folded))
         }
-        liveFolds["$id|${j3.ui.details.LiveGroup.Background.name}"] = false
+        threadFolds["$id|${j3.ui.details.LiveGroup.Background.name}"] = false
         openedOnto = true
         revealTaken = taken.id
       }
@@ -201,10 +259,10 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         j3.ui.details.liveGroups(liveState, liveState.turnRuns, queuedNow.isNotEmpty(), session.agentConnected(), openedOnto, remember(tick, liveClock, liveState) { System.currentTimeMillis() }, session.askableOwner())
       }
       val liveActions = j3.ui.details.LiveActions(
-        groupFolded = { group -> liveFolds["$threadId|${group.name}"] ?: (group != j3.ui.details.LiveGroup.Background) },
-        toggleGroup = { group -> liveFolds["$threadId|${group.name}"] = !(liveFolds["$threadId|${group.name}"] ?: (group != j3.ui.details.LiveGroup.Background)) },
-        itemOpen = { key -> liveFolds["$threadId|item|$key"] == true },
-        toggleItem = { key -> liveFolds["$threadId|item|$key"] = liveFolds["$threadId|item|$key"] != true },
+        groupFolded = { group -> threadFolds["$threadId|${group.name}"] ?: (group != j3.ui.details.LiveGroup.Background) },
+        toggleGroup = { group -> threadFolds["$threadId|${group.name}"] = !(threadFolds["$threadId|${group.name}"] ?: (group != j3.ui.details.LiveGroup.Background)) },
+        itemOpen = { key -> threadFolds["$threadId|item|$key"] == true },
+        toggleItem = { key -> threadFolds["$threadId|item|$key"] = threadFolds["$threadId|item|$key"] != true },
         // To the thread whose session drew the item, and only while it is the one shown.
         showInChat = { item -> liveThread?.takeIf { ownsItem(liveSession, item) }?.let { showInThread(project, it, item.toolKey) } },
         stop = { item -> liveSession?.takeIf { ownsItem(it, item) }?.stopLive(listOf(item.key)) },
@@ -213,10 +271,22 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         steps = { item -> liveSteps[item.toolKey] },
         focusFirst = focusFirst,
       )
+      val forced by DetailsDev.folded.collectAsState()
       val actions = j3.ui.details.DetailsActions(
         toggle = { id ->
           folded = j3.ui.details.foldedAfter(folded, id)
           properties.setValue(FOLDED_KEY, j3.ui.details.foldedSaved(folded))
+        },
+        groupOpen = if (forced != null) null else { group, defaultOpen ->
+          val id = threadId
+          if (id == null) defaultOpen else threadFolds["$id|open|$group"] ?: defaultOpen
+        },
+        toggleGroup = if (forced != null) null else { group, defaultOpen ->
+          val id = threadId
+          if (id != null) {
+            val k = "$id|open|$group"
+            threadFolds[k] = !(threadFolds[k] ?: defaultOpen)
+          }
         },
         // To the thread whose card was drawn: a key is a thread's own, and names nothing in another thread.
         answer = { card, choice -> facts.threadId?.let { controller.answer(it, card.key, choice, card.revision) } },
@@ -245,6 +315,70 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         },
         pickLabel = { facts.threadId?.let { project.service<j3.ui.ThreadsController>().pickLabel(it) } },
         pickReviewer = { host, bounds -> facts.threadId?.let { id -> project.service<j3.ui.panel.ReviewerPicks>().pickForThread(id, host, bounds) { shownDocuments.get().first == id } } },
+        startReview = {
+          facts.threadId?.let { id ->
+            val thread = sessions.store.get(id)
+            val count = facts.work.files?.count ?: facts.changedFiles.size
+            val scope = thread?.let(::detailsChangeScope) ?: j3.ui.right.ChangeScope.SINCE_START
+            val base = thread?.baseBranch ?: state?.baseBranch
+            val label = j3.ui.right.scopeLabel(scope, base)
+            project.service<j3.ui.panel.ReviewerPicks>().review(id, scope, base, count, label, { null }, { count }, restart = false)
+          }
+        },
+        reviewAgain = {
+          facts.threadId?.let { id ->
+            val thread = sessions.store.get(id)
+            val count = facts.work.files?.count ?: facts.changedFiles.size
+            val scope = thread?.let(::detailsChangeScope) ?: j3.ui.right.ChangeScope.SINCE_START
+            val base = thread?.baseBranch ?: state?.baseBranch
+            val label = j3.ui.right.scopeLabel(scope, base)
+            project.service<j3.ui.panel.ReviewerPicks>().review(id, scope, base, count, label, { null }, { count }, restart = true)
+          }
+        },
+        stopReview = { reviewId ->
+          com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+            kotlinx.coroutines.runBlocking { sessions.getOrNull(reviewId)?.stop() }
+          }
+        },
+        signInReviewer = { _ -> j3.settings.showJ3Settings(project, j3.settings.SettingsPage.AGENTS) },
+        openChanges = {
+          com.intellij.openapi.wm.ToolWindowManager.getInstance(project).getToolWindow(j3.ui.windows.J3Window.CHANGES.id)?.activate(null)
+        },
+        sendQueuedNow = { messageId ->
+          liveSession?.sendNow(messageId)
+        },
+        clearEarlierTasks = {
+          facts.threadId?.let { id ->
+            val turnCutoff = facts.currentTurn.coerceAtLeast(1)
+            clearedEarlier[id] = maxOf(clearedEarlier[id] ?: 0, turnCutoff)
+            clearedRevision++
+          }
+        },
+        resumeAfterLimit = facts.threadId?.let { id ->
+          {
+            com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+              val thread = sessions.store.get(id) ?: return@executeOnPooledThread
+              val until = thread.limitedUntil ?: return@executeOnPooledThread
+              if (!j3.usage.isLimited(thread, System.currentTimeMillis() / 1000)) return@executeOnPooledThread
+              sessions.store.allowContinue(id)
+              sessions.store.setContinueAt(id, until, seenUpdatedAt = thread.updatedAt, unlessWithdrawn = true)
+            }
+          }
+        },
+        cancelContinue = facts.threadId?.let { id ->
+          {
+            val pressedOn = sessions.store.withdrawContinue(id)
+            com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread {
+              sessions.store.cancelContinue(id, pressedOn)
+            }
+          }
+        },
+        changeAgent = facts.threadId?.let { id ->
+          {
+            project.service<j3.ui.ThreadsController>().actions.open(id)
+            j3.ui.chat.ComposerRequests.openPicker(id)
+          }
+        },
         showFolder = { state?.folder?.let { revealFolder(java.nio.file.Path.of(it)) } },
         copyPath = { state?.folder?.let { copyText(it) } },
         runCommand = { row ->
@@ -300,8 +434,6 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
         },
         live = liveActions,
       )
-      // A dev run can fold the blocks as a board has them.
-      val forced by DetailsDev.folded.collectAsState()
       // What the thread holds and waits for, of the things only one thread may hold.
       val held by j3.actions.ResourceHolders.shared.revision.collectAsState()
       val resources = remember(held, facts.threadId) { facts.threadId?.let { j3.actions.ResourceHolders.shared.view(it) } }
@@ -482,4 +614,79 @@ internal fun windowSpace(project: com.intellij.openapi.project.Project): j3.ui.d
   val service = j3.workspaces.WorkspacesService.getInstance()
   val all = runCatching { service.all() }.getOrDefault(emptyList())
   return j3.ui.details.windowSpaceOf(id, all) { runCatching { service.projectsOf(id) }.getOrDefault(emptyList()) }
+}
+
+/** Key identifying a cached git comparison for Details so stale folder/base results are never shown. */
+internal data class DetailsChangesKey(
+  val threadId: String,
+  val folder: String,
+  val scope: j3.ui.right.ChangeScope,
+  val baseCommit: String?,
+  val baseBranch: String?,
+)
+
+/** Debounce window before reading git after a burst of VFS file changes in Details. */
+internal const val DETAILS_CHANGES_DEBOUNCE_MS: Long = 300L
+
+/** Details starts with the same comparison scope as Changes: Since start, in every thread. */
+internal fun detailsChangeScope(thread: j3.threads.J3Thread): j3.ui.right.ChangeScope = j3.ui.right.ChangeScope.SINCE_START
+
+/**
+ * Reuses [state]'s already-read Since-start comparison only when it was provably read in [thread.workDir] against
+ * [thread.baseCommit] (via [ThreadPanelState.sinceStartBase]); returns null otherwise so Details reads with its own cache.
+ */
+internal fun reusableSinceStart(
+  state: j3.ui.panel.ThreadPanelState?,
+  thread: j3.threads.J3Thread,
+  scope: j3.ui.right.ChangeScope,
+): j3.changes.ThreadChanges? {
+  if (scope != j3.ui.right.ChangeScope.SINCE_START || state == null || state.sinceStart == null) return null
+  if (state.folder != thread.workDir || state.sinceStartBase != thread.baseCommit) return null
+  return state.sinceStart
+}
+
+/** Stable snapshot key that ignores ticking age text ("now" -> "1m") and changes only when snapshots are added or removed. */
+internal fun snapshotChangeKey(snapshots: j3.ui.panel.SnapshotsSection?): Any? =
+  snapshots?.let { it.older to it.rows.map { r -> r.index } }
+
+/**
+ * Retains one [j3.changes.ChangesReader] per active folder and scope, and coalesces concurrent triggers so at most
+ * one git read runs and superseded waiters drop out instead of queueing behind a blocking lock.
+ */
+internal class DetailsChangesCache(
+  private val loader: ((j3.threads.J3Thread, j3.ui.right.ChangeScope) -> j3.changes.ThreadChanges)? = null,
+) {
+  private data class Key(val workDir: String, val scope: j3.ui.right.ChangeScope, val baseBranch: String?, val baseCommit: String?)
+  private var key: Key? = null
+  private var reader: j3.changes.ChangesReader? = null
+  private val runLock = kotlinx.coroutines.sync.Mutex()
+  private val latestTicket = java.util.concurrent.atomic.AtomicLong(0L)
+
+  suspend fun readCoalesced(thread: j3.threads.J3Thread, scope: j3.ui.right.ChangeScope = detailsChangeScope(thread)): j3.changes.ThreadChanges? {
+    val ticket = latestTicket.incrementAndGet()
+    return runLock.withLock {
+      if (latestTicket.get() != ticket) return@withLock null
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        if (latestTicket.get() != ticket) null else read(thread, scope)
+      }
+    }
+  }
+
+  @Synchronized
+  fun read(thread: j3.threads.J3Thread, scope: j3.ui.right.ChangeScope = detailsChangeScope(thread)): j3.changes.ThreadChanges {
+    if (loader != null) return loader.invoke(thread, scope)
+    if (thread.baseCommit == null && thread.sessionId == null) return j3.changes.ThreadChanges(emptyList(), null)
+    return try {
+      val wanted = Key(thread.workDir, scope, thread.baseBranch, thread.baseCommit)
+      val active = if (key == wanted && reader != null) reader!! else j3.changes.ChangesReader().also { key = wanted; reader = it }
+      when (scope) {
+        j3.ui.right.ChangeScope.SINCE_START -> active.read(thread.workDir, thread.baseCommit)
+        j3.ui.right.ChangeScope.BRANCH -> active.readBranch(thread.workDir, thread.baseBranch.orEmpty())
+        else -> active.readUncommitted(thread.workDir)
+      }
+    }
+    catch (_: Exception) {
+      j3.changes.ThreadChanges(emptyList(), "The changes could not be read.")
+    }
+  }
 }

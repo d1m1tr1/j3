@@ -61,6 +61,9 @@ interface TalkLink {
   /** The user stopped [threadId]'s turn: a card of it that waits for the user is withdrawn, and sends nothing. */
   fun stopped(threadId: String) {}
 
+  /** Turn-specific form of [stopped] so stopping an earlier turn never clears a newer turn's agent page size (#130). */
+  fun stopped(threadId: String, turnStartedAt: Long?) = stopped(threadId)
+
   /**
    * The user changed the agent of [threadId]. A card of the agent before that waits is withdrawn. The threads of
    * [waiting] each have a message in its queue that was meant for the agent before: they are told that it waits.
@@ -72,6 +75,9 @@ interface TalkLink {
 
   /** A turn of [threadId] ended with [outcome]. Touches files: not for the UI thread. */
   fun turnEnded(threadId: String, outcome: j3.threads.TurnOutcome) {}
+
+  /** A turn of [threadId] (started at [turnStartedAt]) finished: used to clear turn-scoped browser emulation (#130). */
+  fun turnFinished(threadId: String, turnStartedAt: Long? = null) {}
 
   companion object {
     val NONE: TalkLink = object : TalkLink {}
@@ -319,6 +325,8 @@ class TalkService(
   private val approveNotes: suspend (String, Long, String, String, Boolean) -> Boolean = { _, _, _, _, _ -> false },
   /** Tells the browser tabs of a thread that the user changed its agent. */
   private val browserAgentChanged: (thread: String) -> Unit = {},
+  /** Tells the browser tabs of a thread that its turn ended, clearing any agent-set page size (#130). */
+  private val browserTurnEnded: (thread: String, turnStartedAt: Long?) -> Unit = { _, _ -> },
   /** Which program an agent is now, by its id: what the user approves is approved for it. */
   private val agentIdentity: (agentId: String) -> j3.threads.AgentIdentity = { j3.threads.AgentIdentity(it) },
   /** GitHub repository (`owner/repo`) for `wait_for`, null when the project has none on GitHub. */
@@ -1148,6 +1156,7 @@ class TalkService(
     }
     if (!valid() || j3.projects.hiddenByRemoval(self.project, removedNow())) return denied()
     val request = browserRequest(name, args) ?: return toolResult("Invalid browser arguments.", true)
+    request.error?.let { return toolResult(it, true) }
     if ((review || mode == PermissionMode.PLAN) && name !in browserReadToolNames) return toolResult(BROWSER_READ_ONLY, true)
     var refusedSite = false
     val gate = BrowserGate { address, userPreview ->
@@ -1311,13 +1320,20 @@ class TalkService(
    */
   private val leases = Any()
 
-  override fun stopped(threadId: String) {
+  override fun stopped(threadId: String) = stopped(threadId, null)
+
+  override fun stopped(threadId: String, turnStartedAt: Long?) {
     val withdrawn = synchronized(lock) {
       workClaims.forget(threadId)
       stops[threadId] = (stops[threadId] ?: 0L) + 1
       asks.entries.filter { it.value.first == threadId }.mapNotNull { (key, ask) -> ask.takeIf { asks.remove(key, it) } }
     }
     for ((_, waiting) in withdrawn) waiting.cancel(false)
+    // When turnStartedAt is null the turn already ended (its own turnFinished cleans up); never pass null to browserTurnEnded.
+    if (turnStartedAt != null) {
+      try { browserTurnEnded(threadId, turnStartedAt) }
+      catch (_: Exception) {}
+    }
   }
 
   override fun agentChanged(threadId: String, waiting: Set<String>) {
@@ -1784,6 +1800,11 @@ class TalkService(
    * The first turn of a started thread ended: its starter gets one note with [outcome]. The mark comes first, in one
    * step with the look at it, so only the call that marks the thread sends; a later turn finds it marked.
    */
+  override fun turnFinished(threadId: String, turnStartedAt: Long?) {
+    try { browserTurnEnded(threadId, turnStartedAt) }
+    catch (_: Exception) {}
+  }
+
   override fun turnEnded(threadId: String, outcome: j3.threads.TurnOutcome) {
     synchronized(lock) { workClaims.forget(threadId) }
     val now = store.get(threadId) ?: return

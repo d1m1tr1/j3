@@ -168,49 +168,39 @@ class DetailsViewUiTest {
       }
     }
     capture("$prefix-main", 320)
-    val works = onNodeWithContentDescription("Works in, expanded")
-    works.assertHasClickAction().requestFocus()
-    works.performKeyInput { pressKey(Key.Enter) }
-    onNodeWithContentDescription("Works in, collapsed, j3 · main").assertHasClickAction()
-    onNodeWithContentDescription("Now, expanded").performClick()
-    onNodeWithContentDescription("Now, collapsed, 1 subagent running · 210 checks ended").assertExists()
-    onNodeWithContentDescription("Files in this thread, 42, expanded").assertExists()
-    capture("$prefix-folded", 320)
-    onNodeWithContentDescription("Show open items").performClick()
+    // Joined Details panel: Reference rows fold/expand via keyboard and click, and open Notes.
+    val notesRow = onNodeWithContentDescription("Notes, expanded", substring = true)
+    notesRow.assertHasClickAction().requestFocus()
+    notesRow.performKeyInput { pressKey(Key.Enter) }
+    onNodeWithContentDescription("Notes, collapsed", substring = true).assertHasClickAction().performClick()
     onNodeWithText("Test the signed build", substring = true).assertExists()
-    onNodeWithContentDescription("Hide open items").performClick()
-    onNodeWithText("Test the signed build", substring = true).assertDoesNotExist()
-    onNodeWithContentDescription("Thread notes", substring = true).performScrollTo().performClick()
+    onNodeWithText("Open notes").performScrollTo().performClick()
     runOnIdle { assertEquals(1, notes) }
+    capture("$prefix-folded", 320)
     runOnIdle {
       folded = emptySet()
       narrow = true
     }
     capture("$prefix-narrow", 240)
-    onNodeWithContentDescription("Works in, expanded").assertExists()
-    onNodeWithContentDescription("Thread notes", substring = true).performScrollTo()
-    val notesTitle = onNodeWithText("Thread notes", useUnmergedTree = true).getBoundsInRoot()
+    onNodeWithContentDescription("Folder actions").assertExists()
+    onNodeWithContentDescription("Notes, expanded", substring = true).performScrollTo()
+    val notesTitle = onNodeWithText("Notes", useUnmergedTree = true).getBoundsInRoot()
     capture("$prefix-notes-narrow", 240)
-    assertTrue(notesTitle.right - notesTitle.left >= 60.dp, notesTitle.toString())
+    assertTrue(notesTitle.right - notesTitle.left >= 30.dp, notesTitle.toString())
     runOnIdle { facts = waiting }
     capture("$prefix-waiting-narrow", 240)
-    fun action(name: String) = onNode((hasContentDescription(name) or hasText(name)) and hasClickAction())
-    val allow = action("Allow once")
-    val deny = action("Deny")
-    val a = allow.getBoundsInRoot()
-    val b = deny.getBoundsInRoot()
-    for (rect in listOf(a, b)) {
-      assertTrue(rect.left >= 0.dp && rect.right <= 240.dp && rect.right > rect.left && rect.bottom > rect.top, rect.toString())
-    }
-    assertTrue(a.right <= b.left || a.bottom <= b.top, "$a and $b")
-    allow.performClick()
-    deny.performClick()
+    // Joined board J2: AskBox leads to chat ("Show in chat") and does NOT offer "Allow once" inside Details.
+    onNodeWithText("Allow once").assertDoesNotExist()
+    val showInChat = onNode((hasContentDescription("Show in chat") or hasText("Show in chat")) and hasClickAction())
+    val rect = showInChat.getBoundsInRoot()
+    assertTrue(rect.left >= 0.dp && rect.right <= 240.dp && rect.right > rect.left && rect.bottom > rect.top, rect.toString())
+    showInChat.performClick()
     runOnIdle {
-      assertEquals(listOf(card to "allow", card to "reject"), answers)
+      assertEquals(listOf(card.key), jumps)
       narrow = false
     }
     capture("$prefix-waiting", 320)
-    onNodeWithText("turn 65 · 6m").assertExists()
+    onNodeWithText("Turn 65 · 6m").assertExists()
     runOnIdle { facts = project }
     capture("$prefix-project", 320)
     onNodeWithContentDescription("Project, expanded").assertHasClickAction()
@@ -230,37 +220,16 @@ class DetailsViewUiTest {
       folded = emptySet()
     }
     capture("$prefix-history", 320)
-    onNodeWithContentDescription("Snapshots, 3, expanded").assertExists()
-    onNodeWithContentDescription("Files in this thread,", substring = true).assertExists()
+    onNodeWithContentDescription("Snapshots, expanded", substring = true).assertExists()
+    onNodeWithContentDescription("Files, collapsed", substring = true).performClick()
     onNodeWithText("Details.png").assertExists()
-    runOnIdle {
-      facts = full.copy(workspace = null, needsYou = null)
-      narrow = true
-    }
-    val check = onNodeWithContentDescription("Codex check, 3 findings", substring = true)
-    check.requestFocus()
-    val copy = onNodeWithContentDescription("Copy findings")
-    copy.requestFocus()
-    copy.performKeyInput { pressKey(Key.Enter) }
-    runOnIdle {
-      assertEquals(listOf("findings"), copies)
-      assertTrue(jumps.isEmpty())
-    }
-    check.performClick()
-    runOnIdle {
-      assertEquals(listOf("c"), jumps)
-      narrow = false
-    }
     runOnIdle {
       folded = DEFAULT_FOLDED
       facts = j3.dev.threadDetailsSample()
     }
     capture("$prefix-redesign", 320)
-    onNodeWithContentDescription("Files in this thread, 5, expanded").assertExists()
-    onNodeWithContentDescription("Agent setup, collapsed, Codex").assertExists()
+    onNodeWithContentDescription("Agent setup, collapsed", substring = true).assertExists()
     onNodeWithText("Bars.png").assertExists()
-    onNodeWithContentDescription("Show all here").performClick()
-    onNodeWithText("Packaged browser checks").assertExists()
     for (sample in samples) {
       runOnIdle {
         folded = sample.folded

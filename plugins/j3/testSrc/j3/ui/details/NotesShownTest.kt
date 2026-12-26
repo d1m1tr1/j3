@@ -10,7 +10,7 @@ class NotesShownTest {
   @Test
   fun `the row of the notes says what is in them, and has its mark once something is`() {
     val text = "## Decisions\n- a\n- b\n- c\n- d\n## Open\n- x\n- y\n"
-    assertEquals(NotesRow("4 decisions · 2 open", "4 decisions · 2 open · changed in turn 6 · kept by the agent", kept = true, openItems = listOf("x", "y")), notesRow(text, 6, told = true))
+    assertEquals(NotesRow("4 decisions · 2 open", "4 decisions · 2 open · changed in turn 6 · kept by the agent", kept = true, openItems = listOf("x", "y"), decisionItems = listOf("a", "b", "c")), notesRow(text, 6, told = true))
     assertEquals(NotesRow("empty · the agent was told where they are", "empty · the agent was told where they are", kept = false), notesRow(j3.threads.notesTemplate(), null, told = true))
     assertEquals(NotesRow("not read", "not read", kept = false), notesRow(null, null, told = true))
   }
@@ -18,9 +18,9 @@ class NotesShownTest {
   @Test
   fun `P6 - the notes row has the counts as its fact and the rest in its tooltip`() {
     val text = "## Decisions\n- a\n## Open\n" + (1..30).joinToString("") { "- o$it\n" }
-    assertEquals(NotesRow("1 decision · 30 open", "1 decision · 30 open · changed in turn 7 · kept by the agent", kept = true, openItems = listOf("o1", "o2", "o3")), notesRow(text, 7, told = true))
+    assertEquals(NotesRow("1 decision · 30 open", "1 decision · 30 open · changed in turn 7 · kept by the agent", kept = true, openItems = listOf("o1", "o2", "o3"), decisionItems = listOf("a")), notesRow(text, 7, told = true))
     // Without a turn there is nothing more to say than the counts.
-    assertEquals(NotesRow("1 decision · 30 open", "1 decision · 30 open · kept by the agent", kept = true, openItems = listOf("o1", "o2", "o3")), notesRow(text, null, told = true))
+    assertEquals(NotesRow("1 decision · 30 open", "1 decision · 30 open · kept by the agent", kept = true, openItems = listOf("o1", "o2", "o3"), decisionItems = listOf("a")), notesRow(text, null, told = true))
     // Empty or unread notes keep the whole line of today as the fact, and have no mark.
     assertEquals(NotesRow("empty", "empty", kept = false), notesRow(j3.threads.notesTemplate(), null, told = false))
     assertEquals(NotesRow("not read", "not read", kept = false), notesRow(null, 3, told = true))

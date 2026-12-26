@@ -275,7 +275,11 @@ fun evidenceTime(evidence: Evidence): String {
  * The last result of one kind in a thread, as a row of Details › Now: `Test` `2,639 passing` `· 9m 41s · turn 4`.
  * A kind the project declares and the thread never ran says so ([evidence] is null).
  */
-data class EvidenceRow(val kind: CommandKind, val evidence: Evidence?, val turn: Int) {
+data class EvidenceRow(
+  val kind: CommandKind, val evidence: Evidence?, val turn: Int,
+  /** The transcript key and end time of the matching tool call; null when not run or unknown. */
+  val toolKey: String? = null, val endedAt: Long? = null,
+) {
   /** The result as the row says it: of a counted line the first number alone while nothing failed. */
   val result: String get() = when {
     evidence == null -> "not run in this thread"

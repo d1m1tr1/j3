@@ -23,7 +23,7 @@ internal val REVIEW_ALLOWED_TOOLS: Set<String> = setOf(
 /** The tools that act. Named only so that a test finds a new tool that is on neither list: whatever is not allowed is refused. */
 internal val REVIEW_REFUSED_TOOLS: Set<String> = setOf(
   TOOL_START, TOOL_STOP, TOOL_SEND, TOOL_UPDATE_NOTES, TOOL_ADD_NOTE, TOOL_CLAIM, TOOL_REPORT, TOOL_WAIT_FOR, TOOL_STOP_WAITING, TOOL_ISSUE_CHANGE, TOOL_ASK_REVIEWER,
-  "browser_open", "browser_click", "browser_type", "browser_press", "browser_scroll", "browser_navigate",
+  "browser_open", "browser_click", "browser_type", "browser_press", "browser_scroll", "browser_navigate", "browser_resize",
 )
 
 /** Why a thread that [isReview] may not use [tool]; null when it may, as far as this rule goes. */

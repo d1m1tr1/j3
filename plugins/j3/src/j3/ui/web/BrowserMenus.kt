@@ -6,7 +6,7 @@ import j3.ui.web.BrowserAct.*
 
 /** What a row of a menu of the browser does. */
 internal enum class BrowserAct {
-  BACK, FORWARD, NEW_TAB, RELOAD, COPY_ADDRESS, COPY_PATH, SYSTEM_BROWSER, BOOKMARK, UNBOOKMARK, BOOKMARKS, HISTORY, FIND, ZOOM,
+  BACK, FORWARD, NEW_TAB, RELOAD, COPY_ADDRESS, COPY_PATH, SYSTEM_BROWSER, PAGE_SIZE, BOOKMARK, UNBOOKMARK, BOOKMARKS, HISTORY, FIND, ZOOM,
   COPY_SHOT, ADD_SHOT, TOOLS, CLEAR_DATA, CLOSE, LINK_TAB, LINK_SYSTEM, COPY_LINK, ADD_LINK, PICTURE_TAB, SAVE_PICTURE, COPY_PICTURE, COPY_PICTURE_ADDRESS, ADD_PICTURE,
   COPY, ADD_TEXT, SEARCH_WEB, CUT, PASTE, SELECT_ALL
 }
@@ -29,6 +29,7 @@ internal fun browserMenu(facts: MenuFacts): List<List<BrowserRow>> = with(facts)
   listOf(
     (if (bar) emptyList() else ways(this)) + row(NEW_TAB, "menu.new", "plus") + reload(this),
     address(this),
+    listOf(row(PAGE_SIZE, "menu.size", "phone")),
     if (privateTab) emptyList() else listOfNotNull(
       bookmarked?.let { if (it) row(UNBOOKMARK, "menu.unbookmark", "bookmark") else row(BOOKMARK, "menu.bookmark", "bookmark") },
       row(BOOKMARKS, "menu.bookmarks", "bookmarks", on = hasBookmarks), row(HISTORY, "menu.history", "history", on = hasHistory)),

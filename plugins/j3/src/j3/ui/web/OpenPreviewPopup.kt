@@ -37,23 +37,33 @@ import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
 import kotlin.coroutines.resume
 
-private suspend fun resolveName(host: String): List<InetAddress> = suspendCancellableCoroutine { continuation ->
+/** Outcome of checking whether a URL's host resolves solely to loopback addresses. */
+internal enum class LocalLookupState { LOCAL, REMOTE, FAILED }
+
+private suspend fun resolveNameOrNull(host: String): List<InetAddress>? = suspendCancellableCoroutine { continuation ->
   val lookup = AppExecutorUtil.getAppExecutorService().submit {
     val addresses = try { InetAddress.getAllByName(host).toList() }
-    catch (_: UnknownHostException) { emptyList() }
-    catch (_: SecurityException) { emptyList() }
+    catch (_: UnknownHostException) { null }
+    catch (_: SecurityException) { null }
     continuation.resume(addresses)
   }
   continuation.invokeOnCancellation { lookup.cancel(true) }
 }
 
-internal suspend fun localPreview(address: String, lookup: suspend (String) -> List<InetAddress> = ::resolveName): Boolean {
-  val host = URI(browserUrl(address) ?: return false).host.removeSuffix(".")
-  if (loopbackName(host)) return true
-  if (host.isEmpty() || host.contains('%')) return false
-  val answers = withTimeoutOrNull(1000) { lookup(host) } ?: return false
-  return answers.isNotEmpty() && answers.all { it.isLoopbackAddress }
+internal suspend fun checkLocalPreview(
+  address: String,
+  lookup: suspend (String) -> List<InetAddress>? = ::resolveNameOrNull,
+): LocalLookupState {
+  val host = URI(browserUrl(address) ?: return LocalLookupState.REMOTE).host.removeSuffix(".")
+  if (loopbackName(host)) return LocalLookupState.LOCAL
+  if (host.isEmpty() || host.contains('%')) return LocalLookupState.REMOTE
+  val answers = withTimeoutOrNull(1000) { lookup(host) } ?: return LocalLookupState.FAILED
+  if (answers.isEmpty()) return LocalLookupState.FAILED
+  return if (answers.all { it.isLoopbackAddress }) LocalLookupState.LOCAL else LocalLookupState.REMOTE
 }
+
+internal suspend fun localPreview(address: String, lookup: suspend (String) -> List<InetAddress> = { resolveNameOrNull(it).orEmpty() }): Boolean =
+  checkLocalPreview(address) { host -> lookup(host).takeIf { it.isNotEmpty() } } == LocalLookupState.LOCAL
 
 /** The user opens [address]: they typed it, or pressed something that offers it. */
 internal fun openLocalPreview(project: Project, threadId: String, address: String) {

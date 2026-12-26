@@ -1378,4 +1378,206 @@ class ThreadSessionBackgroundTest {
       f.awaitUnfollowed()
     }
   }
+
+  @Test
+  fun `BackgroundEnded preserves finished state and exit code instead of marking stopped`() = withTempHome {
+    agentTest { background ->
+      val f = fixture(background) {
+        listOf(
+          AgentEvent.ToolCallStarted("bg-cmd", "sleep 1", "execute", command = "sleep 1"),
+          AgentEvent.ToolCallUpdated("bg-cmd", null, null, null, null, backgroundAsked = true, background = BackgroundStart("bg-cmd", "", BackgroundKind.COMMAND)),
+          AgentEvent.BackgroundEnded("bg-cmd", j3.threads.BackgroundState.FINISHED, exitCode = 0),
+          AgentEvent.ToolCallStarted("bg-fail", "false", "execute", command = "false"),
+          AgentEvent.ToolCallUpdated("bg-fail", null, null, null, null, backgroundAsked = true, background = BackgroundStart("bg-fail", "", BackgroundKind.COMMAND)),
+          AgentEvent.BackgroundEnded("bg-fail", j3.threads.BackgroundState.FAILED, exitCode = 2),
+          AgentEvent.TurnEnded("end_turn"),
+        )
+      }
+      f.session.send("run both")
+      val bgs = f.background()
+      assertEquals(listOf("finished", "failed"), bgs.map { it.state })
+      assertEquals(listOf<Int?>(0, 2), bgs.map { it.exit })
+    }
+  }
+
+  @Test
+  fun `TurnTokens keeps resumed context without summary trigger, clears on next turn, records turnDurationMs, and notifies talk turnFinished`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val id = store.create("/tmp", "scripted", null, "Usage test").id
+      store.update(id) {
+        it.copy(
+          sessionId = "s-1",
+          usage = j3.usage.ThreadUsage(used = 120_000L, size = 200_000L),
+          notesTold = true,
+          notesDue = null,
+        )
+      }
+      val finishedTurns = java.util.concurrent.CopyOnWriteArrayList<Long?>()
+      val talk = object : j3.talk.TalkLink {
+        override fun turnFinished(threadId: String, turnStartedAt: Long?) { finishedTurns += turnStartedAt }
+      }
+      var turnIndex = 0
+      val agent = AgentDefinition("scripted", "Scripted") {
+        object : AgentConnection {
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) =
+            SessionInfo("s-1", emptyList(), null, resumed = resumeSessionId != null)
+          override fun prompt(text: String) = flow {
+            turnIndex++
+            if (turnIndex == 1) {
+              emit(AgentEvent.TurnTokens(12_000L))
+              emit(AgentEvent.TurnEnded("end_turn"))
+            }
+            else {
+              emit(AgentEvent.Usage(j3.usage.ThreadUsage(used = 125_000L, size = 200_000L)))
+              emit(AgentEvent.TurnEnded("end_turn"))
+            }
+          }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() {}
+        }
+      }
+      val session = ThreadSession(id, store, agent, background, talk = talk)
+      session.send("turn 1")
+      val after1 = store.get(id)!!
+      assertEquals(120_000L, after1.usage?.used)
+      assertEquals(200_000L, after1.usage?.size)
+      assertEquals(12_000L, after1.usage?.turnTokens)
+      assertEquals(null, after1.notesDue)
+      assertTrue((after1.turnDurationMs ?: -1L) >= 0L)
+      assertEquals(1, finishedTurns.size)
+      assertTrue(finishedTurns[0] != null)
+
+      session.send("turn 2")
+      val after2 = store.get(id)!!
+      assertEquals(125_000L, after2.usage?.used)
+      assertEquals(null, after2.usage?.turnTokens)
+      assertEquals(2, finishedTurns.size)
+    }
+  }
+
+  @Test
+  fun `A3 A6 A7 - rollback keeps replacement session usage, own turn clears stale turnTokens, and rewind updates turnDurationMs`() = withTempHome {
+    agentTest { background ->
+      val store = ThreadStore()
+      val dir = Files.createTempDirectory("j3-a1-session")
+
+      // A3: failed resume creates replacement session s-2 (usage moved to earlier, used=0); when message rolls back before sending
+      // (yielding to an own turn right after stored()), replacement session s-2 and its usage stay intact rather than restoring discarded s-1 usage!
+      val id3 = store.create(dir.toString(), "scripted", null, "Rollback check").id
+      store.update(id3) {
+        it.copy(
+          sessionId = "s-1",
+          usage = j3.usage.ThreadUsage(used = 120_000L, size = 200_000L, cost = 1.5, currency = "USD", turnTokens = 9_000L),
+        )
+      }
+      var yieldedOnce = false
+      val a3Agent = AgentDefinition("scripted", "Scripted") {
+        object : AgentConnection {
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) =
+            SessionInfo("s-2", emptyList(), null, resumed = false)
+          override fun takeOwnTurn(): j3.agents.OwnTurn? {
+            if (yieldedOnce) return null
+            yieldedOnce = true
+            return object : j3.agents.OwnTurn {
+              override val startedAt = System.currentTimeMillis()
+              override val endedBy = "quiet"
+              override val events = flow { emit(AgentEvent.TurnEnded("end_turn")) }
+              override fun end(reason: String) {}
+            }
+          }
+          override fun prompt(text: String) = flow {
+            emit(AgentEvent.TurnEnded("end_turn"))
+          }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() {}
+        }
+      }
+      val s3 = ThreadSession(id3, store, a3Agent, background)
+      s3.send("hello")
+      val afterRollback = store.get(id3)!!
+      assertEquals("s-2", afterRollback.sessionId)
+      assertEquals(0L, afterRollback.usage?.used, "replacement session must not inherit discarded s-1 context")
+      assertEquals(1.5, afterRollback.usage?.earlier?.get("USD"))
+
+      // A6: follow a reported user turn (turnTokens=12_000) with an agent-started own turn that reports context alone -> turnTokens cleared!
+      val id6 = store.create(dir.toString(), "scripted", null, "Own turn check").id
+      store.update(id6) {
+        it.copy(sessionId = "s-own", usage = j3.usage.ThreadUsage(used = 100_000L, size = 200_000L))
+      }
+      val ownSignals = kotlinx.coroutines.channels.Channel<Unit>(4)
+      val ownQueue = java.util.ArrayDeque<j3.agents.OwnTurn>()
+      val ownDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+      val a6Agent = AgentDefinition("scripted", "Scripted") {
+        object : AgentConnection {
+          override suspend fun start(cwd: Path, resumeSessionId: String?, onStatus: (String) -> Unit) =
+            SessionInfo("s-own", emptyList(), null, resumed = true)
+          override fun prompt(text: String) = flow {
+            emit(AgentEvent.TurnTokens(12_000L))
+            emit(AgentEvent.MessageChunk("Turn 1 done"))
+            emit(AgentEvent.TurnEnded("end_turn"))
+          }
+          override val ownTurnSignals: Flow<Unit> = flow {
+            for (u in ownSignals) emit(u)
+          }
+          override fun takeOwnTurn(): j3.agents.OwnTurn? = synchronized(ownQueue) { ownQueue.pollFirst() }
+          override suspend fun answerPermission(requestId: String, choiceId: String?) {}
+          override suspend fun selectModel(modelId: String) {}
+          override suspend fun selectEffort(effortId: String) {}
+          override suspend fun selectMode(modeId: String) = true
+          override suspend fun cancel() {}
+          override fun close() {}
+        }
+      }
+      val s6 = ThreadSession(id6, store, a6Agent, background)
+      s6.send("start")
+      assertEquals(12_000L, store.get(id6)!!.usage?.turnTokens)
+      synchronized(ownQueue) {
+        ownQueue.add(object : j3.agents.OwnTurn {
+          override val startedAt = System.currentTimeMillis()
+          override val endedBy = "quiet"
+          override val events = flow {
+            emit(AgentEvent.MessageChunk("Background finished"))
+            emit(AgentEvent.Usage(j3.usage.ThreadUsage(used = 125_000L, size = 200_000L)))
+            emit(AgentEvent.TurnEnded("end_turn"))
+            ownDone.complete(Unit)
+          }
+          override fun end(reason: String) {}
+        })
+      }
+      ownSignals.send(Unit)
+      ownDone.await()
+      val waitDeadline = System.currentTimeMillis() + 5_000L
+      while (System.currentTimeMillis() < waitDeadline) {
+        val cur = store.get(id6)!!
+        if (cur.state == j3.threads.ThreadState.IDLE && cur.usage?.used == 125_000L) break
+        delay(20)
+      }
+      val afterOwn = store.get(id6)!!
+      assertEquals(125_000L, afterOwn.usage?.used)
+      assertEquals(null, afterOwn.usage?.turnTokens, "own turn reporting context alone must not keep previous turn's turnTokens")
+
+      // A7: rewind hides turn 2's 120s duration and restores turn 1's duration, and undoRewind brings it back!
+      val id7 = store.create(dir.toString(), "scripted", null, "Rewind duration").id
+      store.append(id7, TranscriptItem.UserMessage("t1-u", "first", seconds = 15, outcome = j3.threads.TurnOutcome.DONE))
+      store.append(id7, TranscriptItem.AgentMessage("t1-a", "reply 1"))
+      store.append(id7, TranscriptItem.UserMessage("t2-u", "second", seconds = 120, outcome = j3.threads.TurnOutcome.DONE))
+      store.append(id7, TranscriptItem.AgentMessage("t2-a", "reply 2"))
+      store.update(id7) { it.copy(turnDurationMs = 120_000L) }
+      val s7 = ThreadSession(id7, store, a6Agent, background)
+      s7.rewind("t2-u", restoreFiles = false)
+      assertEquals(15_000L, store.get(id7)!!.turnDurationMs, "rewind must recalculate turnDurationMs to previous visible turn")
+      val cutKey = store.transcript(id7).filterIsInstance<TranscriptItem.Cut>().last().key
+      assertTrue(s7.undoRewind(cutKey))
+      assertEquals(120_000L, store.get(id7)!!.turnDurationMs, "undoRewind must restore turnDurationMs of restored turn")
+    }
+  }
 }

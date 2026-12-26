@@ -84,6 +84,9 @@ import org.jetbrains.jewel.ui.component.Text
 /** What the Details window can do. Each is the user's click. */
 class DetailsActions(
   val toggle: (BlockId) -> Unit = {},
+  /** Per-thread fold lookup and toggle (A15): overrides local/default fold state once the user toggles a group. */
+  val groupOpen: ((group: String, defaultOpen: Boolean) -> Boolean)? = null,
+  val toggleGroup: ((group: String, defaultOpen: Boolean) -> Unit)? = null,
   /** Answers the request of this card by the choice with this id, as the card showed it: the way the thread's own row answers it. */
   val answer: (NeedsYou, String) -> Unit = { _, _ -> },
   /** Shows the line of the item with this key in the thread. */
@@ -95,6 +98,26 @@ class DetailsActions(
   val pickLabel: () -> Unit = {},
   /** Opens the list of reviewers under the value of the row, whose place in the panel is given. */
   val pickReviewer: (javax.swing.JComponent?, androidx.compose.ui.geometry.Rect?) -> Unit = { _, _ -> },
+  /** Starts a review of this thread's changes (`Review now`). */
+  val startReview: () -> Unit = {},
+  /** Starts a fresh review even when an earlier review ended (`Review again`). */
+  val reviewAgain: () -> Unit = {},
+  /** Stops the running review thread with this id. */
+  val stopReview: (String) -> Unit = {},
+  /** Opens sign-in / Settings › Agents for a reviewer that is signed out. */
+  val signInReviewer: (String) -> Unit = {},
+  /** Opens the Changes panel for Files / Checks. */
+  val openChanges: () -> Unit = {},
+  /** Sends a waiting message now (`Send now`). */
+  val sendQueuedNow: (String) -> Unit = {},
+  /** Clears open tasks from earlier turns (`Clear`). */
+  val clearEarlierTasks: () -> Unit = {},
+  /** Retries a failed turn (`Try again`); null when no retry action is available (link hidden). */
+  val retryTurn: (() -> Unit)? = null,
+  /** Schedules continuation after a usage limit (`Go on at`), cancels it, or opens agent switcher (`Change agent`); null hides the link. */
+  val resumeAfterLimit: (() -> Unit)? = null,
+  val cancelContinue: (() -> Unit)? = null,
+  val changeAgent: (() -> Unit)? = null,
   /** `Update` or `How to update` after the version of the thread. */
   val versionLink: (FactLink) -> Unit = {},
   /** Opens the page of a wait on GitHub, and stops waiting for it. */
@@ -547,7 +570,7 @@ private fun ThreadNotes(notes: NotesRow, actions: DetailsActions) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SetupBody(threadId: String, setup: Setup, actions: DetailsActions) {
+internal fun SetupBody(threadId: String, setup: Setup, actions: DetailsActions) {
   // What the user opened, closed or asked more of, for this thread.
   var toggled by remember(threadId) { mutableStateOf<Map<SetupGroup, Boolean>>(emptyMap()) }
   var expanded by remember(threadId) { mutableStateOf<Set<SetupGroup>>(emptySet()) }
@@ -714,7 +737,10 @@ private fun ThreadSection(content: @Composable () -> Unit) {
 /** Keep the scroll position and the expanded rows with their own thread. */
 @Composable
 fun DetailsView(facts: DetailsFacts, folded: Set<String>, actions: DetailsActions = DetailsActions()) {
-  androidx.compose.runtime.key(facts.threadId) { DetailsPanel(facts, folded, actions) }
+  androidx.compose.runtime.key(facts.threadId) {
+    if (facts.threadId != null) DetailsJoinedPanel(facts, folded, actions)
+    else DetailsPanel(facts, folded, actions)
+  }
 }
 
 @Composable

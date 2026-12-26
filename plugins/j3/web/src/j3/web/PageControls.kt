@@ -4,6 +4,7 @@ import com.intellij.diagnostic.rethrowControlFlowException
 import com.intellij.openapi.application.EDT
 import com.intellij.openapi.diagnostic.logger
 import j3.browser.Clip
+import j3.browser.PageSize
 import j3.browser.WebCommand
 import j3.browser.WebReply
 import j3.browser.clickPlace
@@ -67,6 +68,7 @@ internal fun outline(tree: JsonObject, token: String): Outline {
 }
 
 private class Revoked : Exception()
+private class PictureTooLarge(val bytes: Int) : Exception()
 
 /** A picture of a page: its number as the engine counts the parts of the page, and the address of what it showed when it was clicked. */
 internal class PictureNode(val node: Int, val source: String)
@@ -74,8 +76,12 @@ internal class PictureNode(val node: Int, val source: String)
 /** One serialized command stream per page. No user-provided method, script or protocol argument is accepted. */
 internal class PageControls(private val page: ChromiumPage, private val browser: CefBrowser) {
   private val lock = Mutex()
+  private val emulation = j3.browser.EmulationTracker()
   private var refs: Map<String, Int> = emptyMap()
   private var refDocument = -1L
+
+  /** Whether [size] requires CDP emulation updates or cleanup (false for untouched normal pages, #130). */
+  fun shouldReconcileEmulation(size: PageSize?): Boolean = emulation.shouldReconcile(size)
 
   suspend fun perform(command: WebCommand, document: Long, allowed: () -> Boolean): WebReply = lock.withLock {
     try {
@@ -104,6 +110,51 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
   /** What is in sight of [picture], as the page shows it. */
   suspend fun picture(document: Long, picture: PictureNode): ByteArray? = forUser(document) { picture(picture) }
 
+  /**
+   * Applies or clears all three CDP mobile/touch emulation settings without altering User-Agent (#130).
+   * Emulation is tab-level (not tied to one DOM snapshot), so document commits during reload/navigation must never
+   * abort cleanup mid-flight; instead we guard strictly on [page.usable] and [page.activePageSize] == [size].
+   */
+  suspend fun applyEmulation(size: PageSize?) = lock.withLock {
+    if (!emulation.shouldReconcile(size)) return@withLock
+    try {
+      withContext(Dispatchers.IO) {
+        suspend fun sendTab(name: String, params: JsonObject = JsonObject(emptyMap())) {
+          val result = withContext(Dispatchers.EDT) {
+            currentCoroutineContext().ensureActive()
+            if (!page.usable() || page.activePageSize != size) throw Revoked()
+            checkNotNull(browser.devToolsClient).executeDevToolsMethod(name, params.toString())
+          }
+          result.get(3, TimeUnit.SECONDS)
+        }
+        if (size != null && size.touch) {
+          emulation.beginApply(size)
+          sendTab("Emulation.setDeviceMetricsOverride", buildJsonObject {
+            put("width", size.width)
+            put("height", size.height)
+            put("deviceScaleFactor", 0)
+            put("mobile", true)
+          })
+          sendTab("Emulation.setTouchEmulationEnabled", buildJsonObject { put("enabled", true); put("maxTouchPoints", 5) })
+          sendTab("Emulation.setEmitTouchEventsForMouse", buildJsonObject { put("enabled", true) })
+        }
+        else {
+          sendTab("Emulation.clearDeviceMetricsOverride")
+          sendTab("Emulation.setTouchEmulationEnabled", buildJsonObject { put("enabled", false) })
+          sendTab("Emulation.setEmitTouchEventsForMouse", buildJsonObject { put("enabled", false) })
+          emulation.finishClear()
+        }
+      }
+    }
+    catch (_: Revoked) {
+      Unit
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      logger<PageControls>().info("j3 browser: applyEmulation failed: ${e.javaClass.simpleName}")
+    }
+  }
+
   private suspend fun <T> forUser(document: Long, action: suspend Operation.() -> T?): T? = lock.withLock {
     try {
       withContext(Dispatchers.IO) { Operation(document, { true }, byUser = true).action() }
@@ -126,20 +177,56 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
       action()
     }
 
-    private suspend fun send(name: String, params: JsonObject = JsonObject(emptyMap()), most: Int = MAX_REPLY): JsonObject {
+    private suspend fun send(
+      name: String,
+      params: JsonObject = JsonObject(emptyMap()),
+      most: Int = MAX_REPLY,
+      onTooLarge: ((Int) -> Nothing)? = null,
+    ): JsonObject {
       val result = guarded { checkNotNull(browser.devToolsClient).executeDevToolsMethod(name, params.toString()) }
       val data = result.get(3, TimeUnit.SECONDS)
       guarded { Unit }
-      check(data.length <= most)
+      if (data.length > most) {
+        if (onTooLarge != null) onTooLarge(data.length)
+        check(false)
+      }
       return Json.parseToJsonElement(data) as JsonObject
     }
 
     suspend fun shot(most: Int): ByteArray {
-      // In the reply three bytes are four letters.
-      val reply = send("Page.captureScreenshot", buildJsonObject { put("format", "png"); put("captureBeyondViewport", false) }, maxOf(MAX_REPLY, most / 3 * 4 + 1024))
+      // In the reply three bytes are four letters; map oversized responses to PictureTooLarge before generic checks (#130).
+      val limit = maxOf(MAX_REPLY, most / 3 * 4 + 1024)
+      val reply = send(
+        "Page.captureScreenshot",
+        buildJsonObject { put("format", "png"); put("captureBeyondViewport", false) },
+        limit,
+        onTooLarge = { len -> throw PictureTooLarge(len / 4 * 3) },
+      )
       val data = Base64.getDecoder().decode((reply["data"] as JsonPrimitive).content)
-      check(data.size in 8..most && data.take(8) == PNG)
+      if (data.size > most) throw PictureTooLarge(data.size)
+      check(data.size >= 8 && data.take(8) == PNG)
       return data
+    }
+
+    suspend fun emulate(size: PageSize?) {
+      if (!emulation.shouldReconcile(size)) return
+      if (size != null && size.touch) {
+        emulation.beginApply(size)
+        send("Emulation.setDeviceMetricsOverride", buildJsonObject {
+          put("width", size.width)
+          put("height", size.height)
+          put("deviceScaleFactor", 0)
+          put("mobile", true)
+        })
+        send("Emulation.setTouchEmulationEnabled", buildJsonObject { put("enabled", true); put("maxTouchPoints", 5) })
+        send("Emulation.setEmitTouchEventsForMouse", buildJsonObject { put("enabled", true) })
+      }
+      else {
+        send("Emulation.clearDeviceMetricsOverride")
+        send("Emulation.setTouchEmulationEnabled", buildJsonObject { put("enabled", false) })
+        send("Emulation.setEmitTouchEventsForMouse", buildJsonObject { put("enabled", false) })
+        emulation.finishClear()
+      }
     }
 
     /** What is in sight, in px of the page, with its place in the page and its zoom. */
@@ -203,10 +290,27 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
           val viewport = metrics["cssLayoutViewport"] as? JsonObject ?: throw Revoked()
           val width = (viewport["clientWidth"] as? JsonPrimitive)?.intOrNull ?: throw Revoked()
           val height = (viewport["clientHeight"] as? JsonPrimitive)?.intOrNull ?: throw Revoked()
-          val report = page.diagnostics.snapshot(generation, width, height) ?: throw Revoked()
+          val report = page.diagnostics.snapshot(generation, width, height, page.activePageSize) ?: throw Revoked()
           WebReply(report)
         }
-        WebCommand.Screenshot -> WebReply("Current page", shot(AGENT_PICTURE))
+        WebCommand.Screenshot -> try {
+          WebReply("Current page", shot(AGENT_PICTURE))
+        }
+        catch (_: PictureTooLarge) {
+          WebReply("The screenshot is larger than 3 MB. Try a smaller page size.", error = true)
+        }
+        is WebCommand.Resize -> {
+          guarded { Unit }
+          if (!page.applyHostPageSize(command.size, allowed)) throw Revoked()
+          emulate(command.size)
+          kotlinx.coroutines.delay(60)
+          val metrics = send("Page.getLayoutMetrics")
+          val viewport = metrics["cssLayoutViewport"] as? JsonObject ?: throw Revoked()
+          val width = (viewport["clientWidth"] as? JsonPrimitive)?.intOrNull ?: throw Revoked()
+          val height = (viewport["clientHeight"] as? JsonPrimitive)?.intOrNull ?: throw Revoked()
+          val verb = if (command.size == null) "reset" else "set"
+          WebReply("Page size $verb to $width × $height.")
+        }
         is WebCommand.Click -> click(command.ref)
         is WebCommand.Type -> {
           if (command.text.length !in 1..8_192) return WebReply("Type between 1 and 8192 characters.", error = true)

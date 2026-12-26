@@ -1,6 +1,7 @@
 package j3.ui.web
 
 import com.intellij.openapi.Disposable
+import j3.browser.PageSize
 import j3.browser.WebEdit
 import j3.browser.WebSpot
 import kotlinx.coroutines.flow.StateFlow
@@ -28,8 +29,12 @@ internal data class BrowserState(
   /** In percent, one of [ZOOM_STEPS]. */
   val zoom: Int = 100,
   val control: BrowserControl = BrowserControl.NONE,
+  /** True while this tab was opened by the user and has never been shared with an agent (#124). */
+  val userOnly: Boolean = false,
   /** The start of the turn in which the agent used the tab last; null when it did not, or since the user took the tab over. */
   val actedIn: Long? = null,
+  /** Active fixed page size override independent of the tab size; null means "As the tab" (#130). */
+  val pageSize: PageSize? = null,
 )
 
 /** What a tab shows whose engine has no address yet: the one that it wants ([address]), as a page on its way. */
@@ -49,6 +54,8 @@ internal interface BrowserView : Disposable {
   fun find(text: String, forward: Boolean = true)
   /** One step up or down by the sign of [delta]; 0 is 100 %. */
   fun zoom(delta: Int)
+  /** Sets or clears a fixed page size independent of the tab size (#130). */
+  fun setPageSize(size: PageSize?) {}
   /** A new tab of the user in the same thread. */
   fun newTab()
   /** Called for a right click in the page. */

@@ -40,8 +40,8 @@ class ReviewerPickerTest {
   @Test
   fun `the hint says that the agent can ask, only in a thread and only while it can`() {
     fun hint(what: PickFor, asks: Boolean) = reviewerChoices(what, "claude", null, agents, emptySet(), allReady, { null }, agentAsks = asks).hint
-    assertEquals("Read-only. It runs when you press Review in Changes, or when this thread's agent asks for it.", hint(PickFor.Thread, true))
-    assertEquals("Read-only. It runs when you press Review in Changes.", hint(PickFor.Thread, false))
+    assertEquals("It only reads, in a session of its own.", hint(PickFor.Thread, true))
+    assertEquals("It only reads, in a session of its own.", hint(PickFor.Thread, false))
     assertEquals("The review starts when you pick. The pick is kept for this thread.", hint(PickFor.Changes(2), true))
   }
 
@@ -49,7 +49,7 @@ class ReviewerPickerTest {
   fun `the picker of Details - None first, the thread's own after the others, then those that cannot be kept to reading`() {
     val picker = choices()
     assertEquals(listOf("None*", "Codex", "My agent", "Claude Code", "(Gemini CLI)"), picker.listed())
-    assertEquals("Reviewer" to "Read-only. It runs when you press Review in Changes.", picker.title to picker.hint)
+    assertEquals("Reviewer" to "It only reads, in a session of its own.", picker.title to picker.hint)
     assertEquals(false, picker.asks)
     assertEquals("This thread's agent. It reviews in a new session.", picker.rows[3].note)
     assertEquals("j3 has not tested yet whether Gemini CLI asks before it changes a file, so Gemini CLI cannot review.", picker.rows[4].note)

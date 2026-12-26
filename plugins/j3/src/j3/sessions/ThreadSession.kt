@@ -3719,7 +3719,8 @@ class ThreadSession(
       else it.nameToSend
       it.copy(
         state = ThreadState.WORKING, title = nextTitle, ownName = nextOwn, nameToSend = nextNameToSend,
-        turnStartedAt = System.currentTimeMillis(), outcome = null, problem = null, question = false,
+        turnStartedAt = System.currentTimeMillis(), turnDurationMs = null, outcome = null, problem = null, question = false,
+        usage = it.usage?.copy(turnTokens = null),
         subagents = it.subagents.filter { child -> child.liveChild }, subagentsRan = 0,
         // A new turn is the user acting: what was noted about a limit that ended the last one is over.
         limitedUntil = null, continueAt = null, continueAskedAt = null, limitDismissed = false,
@@ -4704,8 +4705,14 @@ class ThreadSession(
       }
       else -> old.nameToSend
     }
+    // Restore only turnTokens when the session ID did not change; preserve replacement session usage otherwise.
+    val restoredUsage = if (now.sessionId == old.sessionId) {
+      now.usage?.copy(turnTokens = old.usage?.turnTokens) ?: old.usage
+    }
+    else now.usage
     return now.copy(
       state = if (now.state == ThreadState.SETTLED) ThreadState.SETTLED else old.state, title = restoredTitle, ownName = restoredOwn, nameToSend = restoredSend, turnStartedAt = old.turnStartedAt,
+      turnDurationMs = old.turnDurationMs, usage = restoredUsage,
       outcome = old.outcome, problem = old.problem, question = old.question, subagents = old.subagents.filter { !it.liveChild } + now.subagents.filter { it.liveChild }, subagentsRan = old.subagentsRan,
       limitedUntil = old.limitedUntil, continueAt = old.continueAt, continueAskedAt = old.continueAskedAt, limitDismissed = old.limitDismissed,
       firstPrompt = old.firstPrompt,
@@ -4788,7 +4795,9 @@ class ThreadSession(
       store.update(threadId) {
         j3.threads.turnWithoutUser(it).copy(
           state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.WORKING,
-          turnStartedAt = own.startedAt, outcome = null, problem = null, question = false, subagents = it.subagents.filter { child -> child.liveChild }, subagentsRan = 0,
+          turnStartedAt = own.startedAt, turnDurationMs = null, outcome = null, problem = null, question = false,
+          usage = it.usage?.copy(turnTokens = null),
+          subagents = it.subagents.filter { child -> child.liveChild }, subagentsRan = 0,
         )
       }
       // It is of the last message of a review: the folder is looked at once more after it.
@@ -5070,11 +5079,21 @@ class ThreadSession(
           // Agents repeat themselves; an update that changes nothing is not written to disk again.
           if (merged != store.get(threadId)?.usage) store.update(threadId) { it.copy(usage = merged) }
         }
+        is AgentEvent.TurnTokens -> {
+          // Token-only turn update: never replaces context usage or invokes the summary detector.
+          val before = store.get(threadId)?.usage
+          val next = before?.copy(turnTokens = event.tokens) ?: j3.usage.ThreadUsage(0L, 0L, turnTokens = event.tokens)
+          if (next != before) store.update(threadId) { it.copy(usage = next) }
+        }
         is AgentEvent.CommandsAvailable -> _commands.value = event.commands
         // The agent took the report of a subagent: the subagent is over. The record tells the same end, and it
         // alone knows a failure and a stop. The first of the two counts. A command ends by the record only.
         is AgentEvent.BackgroundReported -> if (event.taskId in followedTasks && followsSubagent(event.taskId) && synchronized(transcriptOrder) { codexOwner !== connection }) {
           backgroundEnded(event.taskId, j3.threads.BackgroundState.FINISHED, null, System.currentTimeMillis(), by = EndedBy.SUBAGENT_RECORD, from = connection)
+        }
+        is AgentEvent.BackgroundEnded -> if (event.taskId in followedTasks) {
+          val by = if (followsSubagent(event.taskId)) EndedBy.SUBAGENT_RECORD else EndedBy.RECORD
+          backgroundEnded(event.taskId, event.state, event.exitCode, System.currentTimeMillis(), by = by, from = connection)
         }
         is AgentEvent.Failed -> {
           sawEnd = true
@@ -5233,7 +5252,9 @@ class ThreadSession(
           subagents = kept + it.subagents.filter { child -> child.liveChild }, subagentsRan = ran, checkedBy = if (turnPrefix != null && hadSubagents) j3.threads.checkedWith(it.checkedBy, store.transcript(threadId), turnPrefix) else it.checkedBy,
           // A thread the user settled stays settled.
           state = if (it.state == ThreadState.SETTLED) ThreadState.SETTLED else ThreadState.IDLE,
-          turnStartedAt = null, finishedAt = if (holds) it.finishedAt else endedAt, turnFinishedAt = endedAt,
+          turnStartedAt = null,
+          turnDurationMs = started?.let { s -> (endedAt - s).coerceAtLeast(0L) } ?: it.turnDurationMs,
+          finishedAt = if (holds) it.finishedAt else endedAt, turnFinishedAt = endedAt,
           outcome = outcome, lastSaid = if (part == 0 && controlTurn == turn) it.lastSaid else j3.ui.lastSaidOf(items, turn, outcome),
           problem = if (outcome == TurnOutcome.FAILED) (broken ?: error?.text)?.lineSequence()?.firstOrNull()?.take(200) else null, question = false,
           // With several windows reached the thread can go on when the last of them has reset; one without a time makes that unknown.
@@ -5250,6 +5271,7 @@ class ThreadSession(
     // The first turn of a thread that a thread started: its starter hears how it ended, once. Not a turn whose
     // message never reached the agent: its sender is told that the message was not taken ([Pending.onDropped]).
     if (handed) try { talk.turnEnded(threadId, outcome) } catch (_: Exception) {}
+    try { talk.turnFinished(threadId, started) } catch (_: Exception) {}
     countChangedLines()
     if (snapshot) snapshotAfter(turn, beforeCheckpoint = beforeCheckpoint, turnStartMs = turnStartMs)
     // What j3 has to tell goes on after the turn. After a Stop it waits for the user, but for a Stop that only makes room for a message of theirs.
@@ -7669,7 +7691,8 @@ class ThreadSession(
       publishHold()
       turnNumber
     }
-    talk.stopped(threadId)
+    val started = store.get(threadId)?.turnStartedAt
+    talk.stopped(threadId, started)
     folderWait?.complete(Unit)
     scope.launch { cancelTurn(turn) }
     return true
@@ -7690,7 +7713,8 @@ class ThreadSession(
         now.copy(userStopped = true)
       }
       // A card of j3's messaging tools that waits for the user is withdrawn first: the agent's call ends, and so can the turn.
-      talk.stopped(threadId)
+      val started = store.get(threadId)?.turnStartedAt
+      talk.stopped(threadId, started)
       synchronized(gate) {
         if (only != null && (turnNumber != only || !running.get())) return@synchronized null
         stops++
@@ -8934,9 +8958,14 @@ class ThreadSession(
    */
   private fun showLastWords() {
     val items = visibleItems(store.transcript(threadId))
-    val turn = items.lastOrNull { j3.ui.chat.startsTurn(it) && !(it is TranscriptItem.UserMessage && it.stop) }?.let { j3.threads.turnNumberOf(it.key) }
+    val starter = items.lastOrNull { j3.ui.chat.startsTurn(it) && !(it is TranscriptItem.UserMessage && it.stop) }
+    val turn = starter?.let { j3.threads.turnNumberOf(it.key) }
     val said = turn?.let { j3.threads.outcomeOfTurn(items, it) }?.let { j3.ui.lastSaidOf(items, turn, it) }
-    store.update(threadId) { if (it.lastSaid == said) it else it.copy(lastSaid = said) }
+    val durationMs = (starter as? TranscriptItem.UserMessage)?.seconds?.let { it * 1_000L }
+    store.update(threadId) {
+      if (it.lastSaid == said && it.turnDurationMs == durationMs) it
+      else it.copy(lastSaid = said, turnDurationMs = durationMs)
+    }
   }
 
   /**

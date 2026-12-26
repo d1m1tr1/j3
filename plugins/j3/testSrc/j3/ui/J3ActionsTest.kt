@@ -116,7 +116,7 @@ class J3ActionsTest {
 
   @Test
   fun `a j3 key is promoted only while its action can run, and in an editor, a terminal or a diff only the palette and layout keys`() {
-    assertEquals(19, J3Key.entries.size)
+    assertEquals(20, J3Key.entries.size)
     for (key in J3Key.entries) {
       for (focus in FocusKind.entries) {
         // A j3 action that cannot run now never takes the key from the platform.

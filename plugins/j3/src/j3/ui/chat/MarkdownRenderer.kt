@@ -40,9 +40,37 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isMetaPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.round
+import androidx.compose.ui.window.Popup
+import com.intellij.openapi.util.SystemInfoRt
+import j3.ui.kit.TOOLTIP_DELAY_MS
+import j3.ui.kit.TOOLTIP_OFFSET
+import j3.ui.kit.TipPlace
+import j3.ui.kit.kitPopupFrame
+import kotlinx.coroutines.delay
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
@@ -122,6 +150,76 @@ private fun withFullLeading(styling: MarkdownStyling.Paragraph): MarkdownStyling
   )
 }
 
+/** Handles modified clicks, middle clicks, right-click menus and two-line tooltips on web links in a thread (#129). */
+internal class ThreadLinkHandler(
+  val onOpen: (url: String, button: j3.ui.web.LinkButton, modifier: Boolean, tooltipSawLocal: Boolean?) -> Unit,
+  val onMenu: (url: String) -> Unit,
+  val tooltip: (url: String) -> j3.ui.web.LinkTooltip?,
+  val resolveLocal: suspend (url: String) -> Boolean? = { null },
+)
+
+internal val LocalThreadLinkHandler = androidx.compose.runtime.compositionLocalOf<ThreadLinkHandler?> { null }
+
+/**
+ * Returns the web link URL strictly under [position]. Checks character boxes on both sides of the caret offset
+ * (on the same visual line) so trailing halves, final glyphs, wrapped lines and RTL runs all hit accurately while
+ * blank space outside the glyphs still returns null.
+ */
+internal fun webLinkAt(layout: TextLayoutResult?, position: Offset): String? {
+  if (layout == null) return null
+  if (position.x < 0f || position.y < 0f || position.x > layout.size.width || position.y > layout.size.height) return null
+  val line = layout.getLineForVerticalPosition(position.y)
+  if (position.y < layout.getLineTop(line) || position.y > layout.getLineBottom(line)) return null
+  if (position.x < layout.getLineLeft(line) || position.x > layout.getLineRight(line)) return null
+  val text = layout.layoutInput.text
+  if (text.isEmpty()) return null
+  fun boxContains(index: Int): Boolean {
+    if (index !in 0 until text.length || layout.getLineForOffset(index) != line) return false
+    val box = layout.getBoundingBox(index)
+    val minX = minOf(box.left, box.right)
+    val maxX = maxOf(box.left, box.right)
+    val minY = minOf(box.top, box.bottom)
+    val maxY = maxOf(box.top, box.bottom)
+    return position.x in minX..maxX && position.y in minY..maxY
+  }
+  fun linkAt(index: Int): String? {
+    val link = text.getLinkAnnotations(index, index + 1).firstOrNull { index in it.start until it.end }?.item as? LinkAnnotation.Clickable ?: return null
+    return link.tag.takeIf { opensInBrowser(it) }
+  }
+  val offset = layout.getOffsetForPosition(position)
+  for (candidate in intArrayOf(offset, offset - 1)) {
+    if (boxContains(candidate)) return linkAt(candidate)
+  }
+  // Bidi run boundaries can jump across an RTL run: inspect link glyph boxes on this visual line only.
+  val lineStart = layout.getLineStart(line)
+  val lineEnd = layout.getLineEnd(line, visibleEnd = true)
+  for (ann in text.getLinkAnnotations(lineStart, lineEnd)) {
+    val clickable = ann.item as? LinkAnnotation.Clickable ?: continue
+    if (!opensInBrowser(clickable.tag)) continue
+    val from = maxOf(ann.start, lineStart)
+    val until = minOf(ann.end, lineEnd)
+    for (i in from until until) {
+      if (boxContains(i)) return clickable.tag
+    }
+  }
+  return null
+}
+
+private const val LINK_TOOLTIP_MAX_W = 360
+
+@Composable
+internal fun LinkTooltipCard(tip: j3.ui.web.LinkTooltip) {
+  Column(
+    Modifier.widthIn(max = LINK_TOOLTIP_MAX_W.dp).kitPopupFrame().padding(horizontal = KitSpace.dp.s2, vertical = KitSpace.dp.s1),
+    verticalArrangement = Arrangement.spacedBy(KitSpace.dp.s0_5),
+  ) {
+    androidx.compose.foundation.text.BasicText(tip.address, style = Kit.type.secondary.copy(color = Kit.colors.ink), softWrap = true)
+    if (tip.ways.isNotEmpty()) {
+      androidx.compose.foundation.text.BasicText(tip.ways, style = Kit.type.secondary.copy(color = Kit.colors.inkMuted), softWrap = true)
+    }
+  }
+}
+
 /**
  * The renderer of Markdown in j3, in a message, a card, a plan and a page. It is the platform's renderer with four
  * changes. A heading has a link icon. A task list has real boxes. A fenced block is j3's own code block.
@@ -150,38 +248,149 @@ internal open class J3BlockRenderer(
     var layout by remember(block) { mutableStateOf<TextLayoutResult?>(null) }
     val frame = Kit.colors.borderStrong
     val inItem = LocalInListItem.current
-    RenderParagraph(
-      block = block, styling = if (inItem) remember(styling) { withFullLeading(styling) } else styling, enabled = enabled, onUrlClick = onUrlClick, onTextLayout = { layout = it },
-      modifier = modifier.drawBehind {
-        val drawn = layout ?: return@drawBehind
-        val text = drawn.layoutInput.text
-        val ground = codeGround
-        val codes = if (ground == null) emptyList() else codeRanges(text, ground)
-        val keys = text.getStringAnnotations(KBD_TAG, 0, text.length).map { it.start until it.end }
-        if (codes.isEmpty() && keys.isEmpty()) return@drawBehind
-        val lines = (0 until drawn.lineCount).map { drawn.getLineStart(it) until drawn.getLineEnd(it, visibleEnd = true) }
-        fun pieces(ranges: List<IntRange>, draw: (Float, Float, Float, Float) -> Unit) {
-          for (range in ranges) for (piece in linePieces(range, lines)) {
-            val line = drawn.getLineForOffset(piece.first)
-            val left = drawn.getHorizontalPosition(piece.first, usePrimaryDirection = true)
-            val right = if (piece.last + 1 >= lines[line].last + 1) drawn.getLineRight(line) else drawn.getHorizontalPosition(piece.last + 1, usePrimaryDirection = true)
-            draw(minOf(left, right), kotlin.math.abs(right - left), drawn.getLineTop(line), drawn.getLineBottom(line))
+    val linkHandler = LocalThreadLinkHandler.current
+    var hoveredUrl by remember(block) { mutableStateOf<String?>(null) }
+    var hoverPos by remember(block) { mutableStateOf(Offset.Zero) }
+    var showTip by remember(block) { mutableStateOf(false) }
+    var tipVersion by remember(block) { mutableStateOf(0) }
+    var tooltipShownLocal by remember(block) { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var heldEnterMod by remember(block) { mutableStateOf<Boolean?>(null) }
+    var activeEnterMod by remember(block) { mutableStateOf<Boolean?>(null) }
+    androidx.compose.runtime.LaunchedEffect(hoveredUrl, linkHandler) {
+      showTip = false
+      tooltipShownLocal = null
+      val url = hoveredUrl
+      if (url != null) {
+        delay(TOOLTIP_DELAY_MS.toLong())
+        showTip = true
+        if (linkHandler != null) {
+          val known = j3.ui.web.knownLocalPreview(url)
+          if (known != null) tooltipShownLocal = url to known
+          val resolved = linkHandler.resolveLocal(url)
+          if (resolved != null) tooltipShownLocal = url to resolved
+          tipVersion++
+        }
+      }
+    }
+    fun tooltipSaw(url: String): Boolean? = tooltipShownLocal?.takeIf { it.first == url }?.second
+    val wrappedOnUrlClick: (String) -> Unit = { url ->
+      val keyMod = activeEnterMod
+      activeEnterMod = null
+      if (linkHandler != null) {
+        linkHandler.onOpen(url, j3.ui.web.LinkButton.PRIMARY, keyMod == true, tooltipSaw(url))
+      }
+      else {
+        onUrlClick(url)
+      }
+    }
+    val linkMod = if (linkHandler == null) Modifier else Modifier
+      .onFocusChanged { if (!it.hasFocus) { heldEnterMod = null; activeEnterMod = null } }
+      .pointerInput(linkHandler, block) {
+        awaitPointerEventScope {
+          while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val pos = event.changes.firstOrNull()?.position
+            when (event.type) {
+              PointerEventType.Move, PointerEventType.Enter -> {
+                if (pos != null) {
+                  hoverPos = pos
+                  hoveredUrl = webLinkAt(layout, pos)
+                }
+              }
+              PointerEventType.Exit -> hoveredUrl = null
+              PointerEventType.Press -> {
+                // Any pointer press clears keyboard activation state so an unconsumed Cmd+Enter never leaks to a click.
+                heldEnterMod = null
+                activeEnterMod = null
+                val url = pos?.let { webLinkAt(layout, it) } ?: continue
+                val mod = if (SystemInfoRt.isMac) event.keyboardModifiers.isMetaPressed else event.keyboardModifiers.isCtrlPressed
+                when {
+                  event.buttons.isSecondaryPressed -> {
+                    event.changes.forEach { it.consume() }
+                    hoveredUrl = null
+                    linkHandler.onMenu(url)
+                  }
+                  event.buttons.isTertiaryPressed -> {
+                    event.changes.forEach { it.consume() }
+                    linkHandler.onOpen(url, j3.ui.web.LinkButton.MIDDLE, false, tooltipSaw(url))
+                  }
+                  event.buttons.isPrimaryPressed && mod -> {
+                    event.changes.forEach { it.consume() }
+                    linkHandler.onOpen(url, j3.ui.web.LinkButton.PRIMARY, true, tooltipSaw(url))
+                  }
+                }
+              }
+              else -> {}
+            }
           }
         }
-        val beside = KitSpace.dp.s0_5.toPx()
-        if (ground != null) pieces(codes) { x, width, top, bottom ->
-          drawRoundRect(ground, Offset(x - beside, top), Size(width + beside * 2, bottom - top), CornerRadius(KitRadius.dp.control.toPx()))
+      }
+      .onPreviewKeyEvent { event ->
+        // Keyboard Enter / Cmd+Enter binds its modifier directly to the synchronous key activation without any timer.
+        if (event.key == Key.Enter || event.key == Key.NumPadEnter) {
+          val mod = if (SystemInfoRt.isMac) event.isMetaPressed else event.isCtrlPressed
+          when (event.type) {
+            KeyEventType.KeyDown -> heldEnterMod = mod
+            KeyEventType.KeyUp -> {
+              activeEnterMod = mod || (heldEnterMod == true)
+              heldEnterMod = null
+            }
+          }
         }
-        // A key as the board draws it: a frame 4 round, its lower edge 2 thick.
-        pieces(keys) { x, width, top, bottom ->
-          val one = KitSpace.stroke.toPx()
-          val round = CornerRadius(KitRadius.dp.control.toPx())
-          drawRoundRect(frame, Offset(x + one / 2, top + one / 2), Size(width - one, bottom - top - one * 1.5f), round, style = Stroke(one))
-          drawRoundRect(frame, Offset(x + one / 2, top + one), Size(width - one, bottom - top - one * 1.5f), round, style = Stroke(one))
+        false
+      }
+      .onKeyEvent { event ->
+        // If no focused link consumed the Enter KeyUp, clear immediately before returning.
+        if (event.type == KeyEventType.KeyUp && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
+          activeEnterMod = null
         }
-      },
-      overflow = TextOverflow.Clip, softWrap = true, maxLines = Int.MAX_VALUE,
-    )
+        false
+      }
+    Box {
+      RenderParagraph(
+        block = block, styling = if (inItem) remember(styling) { withFullLeading(styling) } else styling, enabled = enabled, onUrlClick = wrappedOnUrlClick, onTextLayout = { layout = it },
+        modifier = modifier.then(linkMod).drawBehind {
+          val drawn = layout ?: return@drawBehind
+          val text = drawn.layoutInput.text
+          val ground = codeGround
+          val codes = if (ground == null) emptyList() else codeRanges(text, ground)
+          val keys = text.getStringAnnotations(KBD_TAG, 0, text.length).map { it.start until it.end }
+          if (codes.isEmpty() && keys.isEmpty()) return@drawBehind
+          val lines = (0 until drawn.lineCount).map { drawn.getLineStart(it) until drawn.getLineEnd(it, visibleEnd = true) }
+          fun pieces(ranges: List<IntRange>, draw: (Float, Float, Float, Float) -> Unit) {
+            for (range in ranges) for (piece in linePieces(range, lines)) {
+              val line = drawn.getLineForOffset(piece.first)
+              val left = drawn.getHorizontalPosition(piece.first, usePrimaryDirection = true)
+              val right = if (piece.last + 1 >= lines[line].last + 1) drawn.getLineRight(line) else drawn.getHorizontalPosition(piece.last + 1, usePrimaryDirection = true)
+              draw(minOf(left, right), kotlin.math.abs(right - left), drawn.getLineTop(line), drawn.getLineBottom(line))
+            }
+          }
+          val beside = KitSpace.dp.s0_5.toPx()
+          if (ground != null) pieces(codes) { x, width, top, bottom ->
+            drawRoundRect(ground, Offset(x - beside, top), Size(width + beside * 2, bottom - top), CornerRadius(KitRadius.dp.control.toPx()))
+          }
+          // A key as the board draws it: a frame 4 round, its lower edge 2 thick.
+          pieces(keys) { x, width, top, bottom ->
+            val one = KitSpace.stroke.toPx()
+            val round = CornerRadius(KitRadius.dp.control.toPx())
+            drawRoundRect(frame, Offset(x + one / 2, top + one / 2), Size(width - one, bottom - top - one * 1.5f), round, style = Stroke(one))
+            drawRoundRect(frame, Offset(x + one / 2, top + one), Size(width - one, bottom - top - one * 1.5f), round, style = Stroke(one))
+          }
+        },
+        overflow = TextOverflow.Clip, softWrap = true, maxLines = Int.MAX_VALUE,
+      )
+      val tip = if (showTip) {
+        @Suppress("UNUSED_EXPRESSION") tipVersion
+        hoveredUrl?.let { linkHandler?.tooltip?.invoke(it) }
+      } else null
+      if (tip != null) {
+        val density = LocalDensity.current
+        val provider = remember(hoverPos, density) {
+          with(density) { TipPlace(hoverPos.round(), TOOLTIP_OFFSET.dp.roundToPx(), KitSpace.dp.s1.roundToPx()) }
+        }
+        Popup(popupPositionProvider = provider) { LinkTooltipCard(tip) }
+      }
+    }
   }
 
   /** A heading, and at its right under the pointer the link icon, which copies the heading's address ([headingSlug]). */

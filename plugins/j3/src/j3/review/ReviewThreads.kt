@@ -14,8 +14,29 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class ReviewOf(val threadId: String, val title: String, val note: String)
 
-/** The review of [threadId] that is open: a review thread of it that is not settled. Null for none. */
-fun openReview(threads: List<J3Thread>, threadId: String): J3Thread? = threads.firstOrNull { it.reviewOf?.threadId == threadId && it.state != ThreadState.SETTLED }
+/**
+ * True when [thread] is an active review: currently running (`WORKING`/`WAITING`) or newly created and awaiting its
+ * first prompt (`IDLE` with `outcome == null`). Ended, failed, stopped, limited, and settled reviews return false.
+ */
+internal fun isActiveReview(thread: J3Thread): Boolean =
+  thread.state != ThreadState.SETTLED && (
+    thread.state == ThreadState.WORKING ||
+    thread.state == ThreadState.WAITING ||
+    (thread.state == ThreadState.IDLE && thread.outcome == null)
+  )
+
+/**
+ * The review of [threadId] that is open: a review thread of it that is not settled. When [reviewerAgentId] is set,
+ * matches only reviews by that agent; when [runningOnly] is true, matches only an active review ([isActiveReview]).
+ * Failed, stopped, and limited reviews never block starting a new review.
+ */
+fun openReview(
+  threads: List<J3Thread>, threadId: String, reviewerAgentId: String? = null, runningOnly: Boolean = false,
+): J3Thread? = threads.firstOrNull {
+  it.reviewOf?.threadId == threadId && it.state != ThreadState.SETTLED &&
+    (reviewerAgentId == null || it.agentId == reviewerAgentId) &&
+    if (runningOnly) isActiveReview(it) else (isActiveReview(it) || it.outcome == j3.threads.TurnOutcome.DONE)
+}
 
 /** `Branch vs main · 18 files`: the head line's words after the title. */
 fun reviewNote(scopeWords: String, files: Int): String = "$scopeWords · ${if (files == 1) "1 file" else "$files files"}"
@@ -48,10 +69,12 @@ fun startReview(
   still: () -> Boolean = { true },
   /** Whether the reviewed thread is still as the caller read it: asked under the lock of the store, in one step with the making. It must read nothing. */
   same: (J3Thread?) -> Boolean = { true },
+  /** When true, an ended review does not stop a new one; only a running review of the same reviewer is reopened. */
+  restart: Boolean = false,
   send: (threadId: String, prompt: String) -> Unit,
 ): ReviewStarted? {
   val made = synchronized(PRESSES) {
-    openReview(store.list(), ask.threadId)?.let { return ReviewStarted(it.id, made = false) }
+    openReview(store.list(), ask.threadId, reviewerAgentId = reviewer.id, runningOnly = restart)?.let { return ReviewStarted(it.id, made = false) }
     val reviewed = store.get(ask.threadId) ?: return null
     if (!still()) return null
     val mode = reviewMode(reviewer, known)
