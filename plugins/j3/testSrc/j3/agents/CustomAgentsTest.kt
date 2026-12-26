@@ -25,32 +25,43 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class CustomAgentsTest {
   @Test
+  fun `a path of Windows keeps its backslashes, with quotes and without`() {
+    fun words(text: String) = parseCommandLine(text, windows = true)
+    assertEquals(listOf("C:\\Tools\\agent.exe", "--acp", "C:\\x\\"), words("C:\\Tools\\agent.exe --acp C:\\x\\"))
+    assertEquals(listOf("C:\\Tools\\my agent\\node.exe", "\\\\server\\a b"), words("\"C:\\Tools\\my agent\\node.exe\" \"\\\\server\\a b\""))
+    assertEquals(listOf("C:\\Users\\O'Brien\\a.exe", "two words", "", ""), words("C:\\Users\\O'Brien\\a.exe 'two words' '' \"\""))
+    assertEquals(listOf("say \"hi\"", "C:\\my dir\\"), words("\"say \\\"hi\\\"\" \"C:\\my dir\\\\\""))
+    assertNull(words("agent \"two words"))
+    assertNull(words("agent 'two words"))
+  }
+
+  @Test
   fun `a command line is split as a shell splits it`() {
-    assertEquals(listOf("gemini", "--acp"), parseCommandLine("gemini --acp"))
-    assertEquals(listOf("gemini", "--acp"), parseCommandLine("  gemini \t --acp \n"))
-    assertEquals(listOf("/Applications/My Agent/bin/agent", "--name", "two words"), parseCommandLine("\"/Applications/My Agent/bin/agent\" --name 'two words'"))
-    assertEquals(listOf("/Applications/My Agent/agent"), parseCommandLine("/Applications/My\\ Agent/agent"))
-    assertEquals(listOf("a", "", "b", ""), parseCommandLine("a '' b \"\""))
+    assertEquals(listOf("gemini", "--acp"), parseCommandLine("gemini --acp", windows = false))
+    assertEquals(listOf("gemini", "--acp"), parseCommandLine("  gemini \t --acp \n", windows = false))
+    assertEquals(listOf("/Applications/My Agent/bin/agent", "--name", "two words"), parseCommandLine("\"/Applications/My Agent/bin/agent\" --name 'two words'", windows = false))
+    assertEquals(listOf("/Applications/My Agent/agent"), parseCommandLine("/Applications/My\\ Agent/agent", windows = false))
+    assertEquals(listOf("a", "", "b", ""), parseCommandLine("a '' b \"\"", windows = false))
     // Quotes join with what stands beside them.
-    assertEquals(listOf("--name=two words", "ab"), parseCommandLine("--name='two words' a\"b\""))
-    assertEquals(listOf("say \"hi\" \\ there"), parseCommandLine("\"say \\\"hi\\\" \\\\ there\""))
+    assertEquals(listOf("--name=two words", "ab"), parseCommandLine("--name='two words' a\"b\"", windows = false))
+    assertEquals(listOf("say \"hi\" \\ there"), parseCommandLine("\"say \\\"hi\\\" \\\\ there\"", windows = false))
     // In single quotes everything is as it stands; in double quotes a backslash before any other character stays.
-    assertEquals(listOf("a\\b \"c\"", "a\\b"), parseCommandLine("'a\\b \"c\"' \"a\\b\""))
-    assertEquals(emptyList<String>(), parseCommandLine("   "))
+    assertEquals(listOf("a\\b \"c\"", "a\\b"), parseCommandLine("'a\\b \"c\"' \"a\\b\"", windows = false))
+    assertEquals(emptyList<String>(), parseCommandLine("   ", windows = false))
   }
 
   @Test
   fun `nothing in a command line is expanded or run`() {
-    assertEquals(listOf("agent", "\$HOME", "~/x", "*.kt", "\$(id)", "`id`", "a;b", "|", "&&", ">", "out"), parseCommandLine("agent \$HOME ~/x *.kt \$(id) `id` a;b | && > out"))
-    assertEquals(listOf("agent", "\$HOME and \$(id)"), parseCommandLine("agent \"\$HOME and \$(id)\""))
+    assertEquals(listOf("agent", "\$HOME", "~/x", "*.kt", "\$(id)", "`id`", "a;b", "|", "&&", ">", "out"), parseCommandLine("agent \$HOME ~/x *.kt \$(id) `id` a;b | && > out", windows = false))
+    assertEquals(listOf("agent", "\$HOME and \$(id)"), parseCommandLine("agent \"\$HOME and \$(id)\"", windows = false))
   }
 
   @Test
   fun `a command line with a quote that is not closed is no command line`() {
-    assertNull(parseCommandLine("agent 'two words"))
-    assertNull(parseCommandLine("agent \"two words"))
-    assertNull(parseCommandLine("agent two\\"))
-    assertNull(parseCommandLine("agent \"two\\"))
+    assertNull(parseCommandLine("agent 'two words", windows = false))
+    assertNull(parseCommandLine("agent \"two words", windows = false))
+    assertNull(parseCommandLine("agent two\\", windows = false))
+    assertNull(parseCommandLine("agent \"two\\", windows = false))
   }
 
   @Test

@@ -345,9 +345,13 @@ fun customAgentEntry(name: String, commandLine: String, taken: Set<String>, id: 
   return AgentEntry.Ok(CustomAgent(id ?: customAgentId(name.trim(), taken), name.trim(), command))
 }
 
+private val BEFORE_QUOTE = Regex("(\\\\*)(\"|$)")
+
 /** [command] as a line that [parseCommandLine] reads back as the same words. */
-fun commandLineText(command: List<String>): String = command.joinToString(" ") { word ->
-  if (word.isNotEmpty() && word.none { it.isWhitespace() || it in "'\"\\" }) word
+fun commandLineText(command: List<String>, windows: Boolean = j3.agents.ON_WINDOWS): String = command.joinToString(" ") { word ->
+  if (word.isNotEmpty() && word.none { it.isWhitespace() || it in "'\"" || it == '\\' && !windows }) word
+  // A backslash counts only before a double quote there: such a run is doubled, and so is one at the end.
+  else if (windows) "\"" + word.replace(BEFORE_QUOTE) { "\\".repeat(it.groupValues[1].length * 2) + if (it.groupValues[2].isEmpty()) "" else "\\\"" } + "\""
   else "'" + word.replace("'", "'\\''") + "'"
 }
 

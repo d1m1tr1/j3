@@ -16,8 +16,11 @@ import java.nio.file.Path
  * quotes keep everything as it stands, double quotes keep blanks, and a backslash keeps the next character.
  * Nothing is expanded and nothing is run: `$HOME`, `~`, `*`, `;` and `|` stay as they are typed.
  * Null when a quote is not closed or the line ends on a backslash.
+ *
+ * With [windows] the line is read by the rule of the programs there ([windowsWords]): `C:\Tools\agent.exe` is a path.
  */
-fun parseCommandLine(text: String): List<String>? {
+fun parseCommandLine(text: String, windows: Boolean = ON_WINDOWS): List<String>? {
+  if (windows) return windowsWords(text)
   val words = ArrayList<String>()
   val word = StringBuilder()
   var inWord = false
@@ -70,6 +73,57 @@ fun parseCommandLine(text: String): List<String>? {
     i++
   }
   if (inWord) words += word.toString()
+  return words
+}
+
+/**
+ * [text] split as programs of Windows split their line: blanks part the words, double quotes keep blanks, and a
+ * backslash is a backslash. Only before a double quote it counts: two are one, and one keeps the quote as a sign.
+ * Single quotes keep everything too, but only from the start of a word: a folder there may be called `O'Brien`.
+ * Null when a quote is not closed.
+ */
+private fun windowsWords(text: String): List<String>? {
+  val words = ArrayList<String>()
+  var word: StringBuilder? = null
+  var quoted = false
+  var i = 0
+  while (i < text.length) {
+    val c = text[i]
+    if (c == '\\') {
+      var end = i
+      while (end < text.length && text[end] == '\\') end++
+      val count = end - i
+      val beforeQuote = end < text.length && text[end] == '"'
+      word = (word ?: StringBuilder()).append("\\".repeat(if (beforeQuote) count / 2 else count))
+      i = end
+      if (beforeQuote && count % 2 == 1) {
+        word.append('"')
+        i++
+      }
+      continue
+    }
+    when {
+      c == '"' -> {
+        word = word ?: StringBuilder()
+        quoted = !quoted
+      }
+      quoted -> word!!.append(c)
+      c == '\'' && word == null -> {
+        val end = text.indexOf('\'', i + 1)
+        if (end < 0) return null
+        word = StringBuilder(text.substring(i + 1, end))
+        i = end
+      }
+      c.isWhitespace() -> {
+        word?.let { words += it.toString() }
+        word = null
+      }
+      else -> word = (word ?: StringBuilder()).append(c)
+    }
+    i++
+  }
+  if (quoted) return null
+  word?.let { words += it.toString() }
   return words
 }
 
@@ -204,7 +258,7 @@ private fun scriptWords(script: String): List<String> {
     }
     i++
   }
-  return parseCommandLine(parted.toString()) ?: script.split(Regex("[\\s;&|()]+")).filter { it.isNotEmpty() }
+  return parseCommandLine(parted.toString(), windows = false) ?: script.split(Regex("[\\s;&|()]+")).filter { it.isNotEmpty() }
 }
 
 private const val CUSTOM = "custom:"

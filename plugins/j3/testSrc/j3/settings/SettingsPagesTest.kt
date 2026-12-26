@@ -384,8 +384,9 @@ class SettingsPagesTest {
 
   @Test
   fun `a command is shown back as the words that will run, and its line reads back as the same words`() {
-    for (command in listOf(listOf("my-agent", "--acp"), listOf("/Applications/My Agent/run", "it's", "", "a\"b", "back\\slash", "two  blanks"))) {
-      assertEquals(command, parseCommandLine(commandLineText(command)), commandLineText(command))
+    for (command in listOf(listOf("my-agent", "--acp"), listOf("/Applications/My Agent/run", "it's", "", "a\"b", "back\\slash", "two  blanks"),
+                          listOf("C:\\Program Files\\a\\agent.exe", "C:\\x\\", "C:\\my dir\\", "a\\\"b \\\\", "\\\\server\\share", "O'Brien"))) {
+      for (windows in listOf(false, true)) assertEquals(command, parseCommandLine(commandLineText(command, windows), windows), commandLineText(command, windows))
     }
     assertEquals("my-agent --acp", commandLineText(listOf("my-agent", "--acp")))
     assertEquals(listOf("program: my agent", "argument 1: --acp", "argument 2: a b"), argumentLines("'my agent' --acp \"a b\""))
