@@ -72,6 +72,7 @@ import java.nio.file.Path
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Why the path of the notes is due again, as it is kept with the thread. */
 const val NOTES_DUE_SUMMARY = "summary"
@@ -1416,7 +1417,7 @@ class ThreadSession(
           if (tookUpWaiting) mine else left.filter { old -> mine.none { it.id == old.id } } + mine
         }
       }
-      if (waiting != null) j3.threads.ThreadWaitingMessages.change(store, threadId) { waiting }
+      val othersWritten = waiting == null || j3.threads.ThreadWaitingMessages.change(store, threadId) { waiting }
       betweenWrites?.invoke()
       val written = HeldSteers.shared.sync(store, threadId) {
         synchronized(gate) {
@@ -1425,8 +1426,8 @@ class ThreadSession(
           else (runningBatch + listOfNotNull(givingPending) + pending).distinct().filter { it.heldOnDisk && it.heldAtClose == mark && it.message.from == null }.map { it.message.toHeldSteer() }
         }
       }
-      // Only now: a close that comes before this writes again. So does the next write, when the disk refused this one.
-      if (written) synchronized(gate) { diskWritten = maxOf(diskWritten, changes) }
+      // Only now: a close that comes before this writes again. So does the next write, when the disk refused one of the files.
+      if (written && othersWritten) synchronized(gate) { diskWritten = maxOf(diskWritten, changes) }
     }
   }
 
@@ -1459,8 +1460,14 @@ class ThreadSession(
   /** Counts the presses of Stop, so a message that was on its way to the agent during one waits after it. Written under [gate]. */
   @Volatile private var stops = 0
 
-  /** A Stop of the user is noted with the thread and does not count in [stops] yet. */
-  @Volatile private var stopping = false
+  /** How many Stops of the user are noted with the thread and do not count in [stops] yet. */
+  private val stopping = AtomicInteger()
+
+  /** Notes [change] with the thread. Memory has it also when the disk refuses, and the file gets it with the next one: what follows is not given up for that. */
+  private fun noteAnyway(change: (j3.threads.J3Thread) -> j3.threads.J3Thread) {
+    try { store.note(threadId, change) }
+    catch (e: java.io.IOException) { LOG.warn("j3: a change of the thread $threadId is not on disk yet (${e.javaClass.simpleName})") }
+  }
 
   /** [stops] as it was when the user last let the agent go on, with a message or with `Continue`. Guarded by [gate]. */
   private var goneOnAfter = -1
@@ -2367,12 +2374,12 @@ class ThreadSession(
   private fun actsAgain(after: Int) {
     val last = synchronized(gate) { (after == stops).also { if (it) goneOnAfter = stops } }
     if (!last) {
-      store.note(threadId) { j3.threads.resetAutoContinueOnAnswers(it) }
+      noteAnyway { j3.threads.resetAutoContinueOnAnswers(it) }
       synchronized(gate) { publishHold() }
       return
     }
     // Looked at again in the step that writes: the note of a Stop is written before it counts.
-    store.note(threadId) { if (stopping || stops != after) j3.threads.resetAutoContinueOnAnswers(it) else j3.threads.resetAutoContinueOnUserAction(it) }
+    noteAnyway { if (stopping.get() > 0 || stops != after) j3.threads.resetAutoContinueOnAnswers(it) else j3.threads.resetAutoContinueOnUserAction(it) }
     // The Stop that the line over the queue named is over.
     synchronized(gate) { publishHold() }
     drainDurableMessages()
@@ -7342,29 +7349,36 @@ class ThreadSession(
     if (only != null && synchronized(gate) { turnNumber != only || !running.get() }) return
     // The user's own Stop, and not one of j3 for a change of agent or a deletion. Noted before the mark: nothing comes between the mark and the cancel.
     var noted = false
-    if (byUser && synchronized(gate) { workerActive && !retired }) store.note(threadId) { now ->
-      noted = !now.userStopped
-      stopping = true
-      now.copy(userStopped = true)
+    var counted = false
+    fun counts() { if (counted) stopping.decrementAndGet(); counted = false }
+    val turn = try {
+      if (byUser && synchronized(gate) { workerActive && !retired }) noteAnyway { now ->
+        noted = !now.userStopped
+        stopping.incrementAndGet()
+        counted = true
+        now.copy(userStopped = true)
+      }
+      // A card of j3's messaging tools that waits for the user is withdrawn first: the agent's call ends, and so can the turn.
+      talk.stopped(threadId)
+      synchronized(gate) {
+        if (only != null && (turnNumber != only || !running.get())) return@synchronized null
+        stops++
+        counts()
+        if (!workerActive) return
+        // Also when no turn is running at this instant: between two queued turns this is what keeps the next from starting.
+        stopRequested = true
+        // An explicit Stop is the last word: a send-now that has not started yet waits like any other queued message.
+        preempt = false
+        publishHold()
+        turnNumber
+      }
     }
-    // A card of j3's messaging tools that waits for the user is withdrawn first: the agent's call ends, and so can the turn.
-    talk.stopped(threadId)
-    val turn = synchronized(gate) {
-      if (only != null && (turnNumber != only || !running.get())) return@synchronized null
-      stops++
-      stopping = false
-      if (!workerActive) return
-      // Also when no turn is running at this instant: between two queued turns this is what keeps the next from starting.
-      stopRequested = true
-      // An explicit Stop is the last word: a send-now that has not started yet waits like any other queued message.
-      preempt = false
-      publishHold()
-      turnNumber
+    finally {
+      counts()
     }
     if (turn == null) {
       // The turn ended in between: nothing was stopped, and nothing is held for it.
-      stopping = false
-      if (noted) store.note(threadId) { it.copy(userStopped = false) }
+      if (noted) noteAnyway { it.copy(userStopped = false) }
       // The worker that ended meanwhile left what waits for the user: that is said and kept no more, and it goes.
       val token = synchronized(gate) {
         publishHold()

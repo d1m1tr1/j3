@@ -127,12 +127,13 @@ internal class HeldSteers {
   private fun readLocked(store: ThreadStore, threadId: String): List<HeldSteer> {
     val target = try { file(store, threadId) } catch (_: IllegalArgumentException) { return emptyList() }
     if (Files.notExists(target)) return emptyList()
-    val text = Files.readString(target)
-    return try { json.decodeFromString(serializer, text) }
-    catch (_: IllegalArgumentException) {
-      Files.move(target, target.resolveSibling("$FILE_NAME.unread"), StandardCopyOption.REPLACE_EXISTING)
-      emptyList()
-    }
+    val list = try { json.decodeFromString(serializer, Files.readString(target)) }
+    // No list, or no text at all: that does not change by a wait.
+    catch (_: IllegalArgumentException) { null }
+    catch (_: java.nio.charset.CharacterCodingException) { null }
+    if (list != null) return list
+    Files.move(target, target.resolveSibling("$FILE_NAME.unread"), StandardCopyOption.REPLACE_EXISTING)
+    return emptyList()
   }
 
   /**

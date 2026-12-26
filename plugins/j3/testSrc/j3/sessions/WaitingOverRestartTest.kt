@@ -307,15 +307,70 @@ class WaitingOverRestartTest {
     assertTrue("new" in Files.readString(file))
   }
 
-  @Test
-  fun `a file with no list in it is put aside, and does not stop the writes`() = withThread { scope, id ->
+  private suspend fun CoroutineScope.putsAside(scope: CoroutineScope, id: String, broken: ByteArray) {
     val before = Run(scope, id).holding()
     val file = before.files().first
-    Files.writeString(file, "no list")
+    Files.write(file, broken)
     HeldSteers.shared.expect(listOf(id))
     before.session.submit(Message("new"))
-    until("it is kept") { Files.exists(file) && "new" in Files.readString(file) }
-    assertEquals("no list", Files.readString(file.resolveSibling("held-steer.json.unread")))
+    until("it is kept") { Files.exists(file) && "new" in String(Files.readAllBytes(file)) }
+    assertEquals(broken.toList(), Files.readAllBytes(file.resolveSibling("held-steer.json.unread")).toList())
+  }
+
+  @Test
+  fun `a file with no list in it is put aside, and does not stop the writes`() = withThread { scope, id -> putsAside(scope, id, "no list".toByteArray()) }
+
+  @Test
+  fun `a file that is no text is put aside too`() = withThread { scope, id -> putsAside(scope, id, byteArrayOf(0x5B, 0xC3.toByte(), 0x28)) }
+
+  /** The disk refuses the file of other threads' messages only: it holds no list, and cannot be put aside. What it gives lets it go again. */
+  private fun Run.refusesOthers(): () -> Unit {
+    val file = files().second
+    val aside = Files.createDirectories(file.resolveSibling("waiting-messages.json.unread").resolve("taken"))
+    Files.writeString(file, "no list")
+    return { Files.delete(aside); Files.delete(aside.parent) }
+  }
+
+  @Test
+  fun `a message of another thread that the disk refused at first is written by the close`() = withThread { scope, id ->
+    val before = Run(scope, id).holding()
+    val takesAgain = before.refusesOthers()
+    before.session.receiveFromThread(sender("a"), "words of a", onDropped = {})
+    before.session.submit(Message("mine"))
+    until("the user's is kept") { Files.exists(before.files().first) }
+    delay(200)
+    assertEquals("no list", Files.readString(before.files().second))
+    takesAgain()
+    before.session.close()
+    assertTrue("words of a" in Files.readString(before.files().second))
+  }
+
+  @Test
+  fun `a close ends when the disk goes on to refuse`() = withThread { scope, id ->
+    val before = Run(scope, id).holding()
+    before.refusesOthers()
+    before.session.receiveFromThread(sender("a"), "words of a", onDropped = {})
+    val close = Thread { before.session.close() }.also { it.start() }
+    until("the close is over") { !close.isAlive }
+  }
+
+  @Test
+  fun `a close ends when the thread is gone from the store and a change is not written`() = withThread { scope, id ->
+    val before = Run(scope, id).holding()
+    val other = before.session.receiveFromThread(sender("a"), "words of a", onDropped = {})!!.id!!
+    before.session.stop()
+    until("it stopped") { !before.session.busy }
+    until("it is kept") { Files.exists(before.files().second) }
+    val late = Late(before.session)
+    val removes = Thread { before.session.removeQueued(other) }.also { it.start() }
+    until("the write stands") { late.stands }
+    before.session.beforeWrite = null
+    before.store.delete(id)
+    val close = Thread { before.session.close() }.also { it.start() }
+    until("the close is over") { !close.isAlive }
+    late.goOn.countDown()
+    until("it is over") { !removes.isAlive }
+    assertFalse(Files.exists(before.files().second))
   }
 
   @Test

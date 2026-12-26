@@ -911,6 +911,75 @@ class ThreadSessionHeldTurnTest {
     }
   }
 
+  /** The disk takes no change of the thread's record while [body] runs, or until what it gets is called. */
+  private suspend fun Fixture.diskRefuses(body: suspend (Fixture.() -> Unit) -> Unit) {
+    val folder = store.notesFile(id).parent
+    val rights = java.nio.file.Files.getPosixFilePermissions(folder)
+    fun takesAgain() { java.nio.file.Files.setPosixFilePermissions(folder, rights) }
+    java.nio.file.Files.setPosixFilePermissions(folder, java.nio.file.attribute.PosixFilePermissions.fromString("r-x------"))
+    try { body { takesAgain() } } finally { takesAgain() }
+  }
+
+  @Test
+  fun `a Stop that the disk does not note stops the turn all the same, and a word of the user after it lets all go`() = withTempHome {
+    agentTest { background ->
+      var atStop: () -> Unit = {}
+      val f = held(background, canSteer = false, talk = object : j3.talk.TalkLink { override fun stopped(threadId: String) = atStop() })
+      f.diskRefuses { takesAgain ->
+        atStop = { f.takesAgain() }
+        f.session.stopAsUser { true }
+      }
+      f.awaitIdle()
+      assertEquals(1, f.agent.cancels.get())
+      assertEquals(true, f.store.get(f.id)?.userStopped)
+      f.received("words of a")
+      delay(200)
+      assertEquals(1, f.agent.prompts.size)
+      f.session.submit("younger")
+      f.await("both go") { f.agent.prompts.any { "words of a" in it } }
+      assertEquals(false, f.store.get(f.id)?.userStopped)
+      f.awaitIdle()
+    }
+  }
+
+  @Test
+  fun `a Stop is taken back also when the disk does not note that`() = withTempHome {
+    agentTest { background ->
+      var atStop: () -> Unit = {}
+      val f = held(background, canSteer = false, talk = object : j3.talk.TalkLink { override fun stopped(threadId: String) = atStop() })
+      val folder = f.store.notesFile(f.id).parent
+      val rights = java.nio.file.Files.getPosixFilePermissions(folder)
+      atStop = {
+        f.agent.end()
+        val until = System.nanoTime() + 10_000_000_000
+        while (f.session.busy && System.nanoTime() < until) Thread.sleep(5)
+        java.nio.file.Files.setPosixFilePermissions(folder, java.nio.file.attribute.PosixFilePermissions.fromString("r-x------"))
+      }
+      try { f.session.stopAsUser { true } }
+      finally { java.nio.file.Files.setPosixFilePermissions(folder, rights) }
+      assertEquals(0, f.agent.cancels.get())
+      assertEquals(false, f.store.get(f.id)?.userStopped)
+      f.received("words of a")
+      f.await("it goes") { f.agent.prompts.any { "words of a" in it } }
+      f.awaitIdle()
+    }
+  }
+
+  @Test
+  fun `a word of the user counts also when the disk does not note it`() = withTempHome {
+    agentTest { background ->
+      val f = held(background)
+      f.store.note(f.id) { it.copy(autoContinueCount = 1) }
+      f.diskRefuses {
+        f.session.steer(Message("mine")).join()
+        assertEquals(listOf("mine"), f.agent.steered.toList())
+        f.await("it counts") { f.store.get(f.id)?.autoContinueCount == 0 }
+      }
+      f.agent.end()
+      f.awaitIdle()
+    }
+  }
+
   @Test
   fun `the user's stop asks nothing with no subagent`() = withTempHome {
     agentTest { background ->
