@@ -166,6 +166,10 @@ class AgentWordsTest {
     assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 22), call("b", 11, null, "fetch"))))
     assertTrue(commandReminder("claude", listOf(user(1), call("a", 10, 22), call("b", 11, 21))) != null)
     assertTrue(commandReminder("claude", listOf(user(1), call("b", 8, 9, "fetch"), call("a", 10, 22))) != null)
+    // The clock of the computer was set back while it ran: nobody knows how long that was.
+    assertNull(commandReminder("claude", listOf(user(1), call("a", 22, 10))))
+    assertNull(commandReminder("claude", listOf(user(1), call("a", 22, 10), call("b", 9, 11, "fetch"))))
+    assertTrue(commandReminder("claude", listOf(user(1), call("a", 22, 10), call("b", 11, 20))) != null)
     // Not a command, one that still runs, one of a subagent.
     assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 22, "fetch"))))
     assertNull(commandReminder("claude", listOf(user(1), call("a", 10, null))))

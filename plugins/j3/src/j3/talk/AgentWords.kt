@@ -62,7 +62,7 @@ internal fun heldByCommand(items: List<TranscriptItem>): Long {
   return calls.maxOfOrNull { call ->
     val start = call.startedAt
     val end = call.endedAt
-    if (call.kind != "execute" || start == null || end == null || call.key in asked) 0L
+    if (call.kind != "execute" || start == null || end == null || end < start || call.key in asked) 0L
     else end - calls.maxOf { other ->
       val began = other.startedAt
       if (began == null || began > end) start
