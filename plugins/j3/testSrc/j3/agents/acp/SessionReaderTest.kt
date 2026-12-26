@@ -196,12 +196,16 @@ class SessionReaderTest {
 
   @Test
   fun `a silent program is stopped at the limit, and a cancel stops it too`() = agentTest {
-    assertNull(SessionReader(limitMs = 500, launch = adapter(greeting)).read("s", folder))
+    // It reads on and holds its output open: one that closes it has ended for j3, and no limit is needed.
+    val silent = "while IFS= read -r line; do :; done"
+    val from = System.nanoTime()
+    assertNull(SessionReader(limitMs = 500, launch = adapter(greeting, end = silent)).read("s", folder))
+    assertTrue(System.nanoTime() - from >= 500_000_000, "it was over before the limit")
     assertTrue(gone())
     val ended = CompletableDeferred<Unit>()
     val reading = launch {
       try {
-        SessionReader(launch = adapter(greeting, "")).read("s", folder)
+        SessionReader(launch = adapter(greeting, "", end = silent)).read("s", folder)
       }
       finally {
         ended.complete(Unit)

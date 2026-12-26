@@ -270,6 +270,8 @@ class SwitchStateTest {
       // Of the thread and its user, whichever agent it has (#92, #100).
       "turnArtifacts", "durableMessages", "autoContinueCount", "continueWaiting", "threadsHeld", "userStopped", "stopHeld", "waits", "questionsEndedAt",
       "issueChanges", "issueRequests", "issueAutoGrant", "boardAsk", "boardLater",
+      // Of the agent's own program in the terminal: no switch is made while it lasts (#30).
+      "visit",
     )
     val all = J3Thread.serializer().descriptor.let { d -> (0 until d.elementsCount).map(d::getElementName).toSet() }
     assertEquals(all, changed + kept)

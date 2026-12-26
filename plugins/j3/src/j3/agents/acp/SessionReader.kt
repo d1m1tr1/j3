@@ -25,13 +25,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.io.IOException
 import java.nio.file.Path
@@ -52,8 +53,18 @@ internal class SessionRead(val messages: List<SaidMessage>, val place: ReadPlace
  * What the reader says it can, always the same: a cursor holds only for a client that declares what the one before it
  * declared. The writer guard is of the reading too, as the trial of 26 December 2026 read with it.
  */
-private val READ_CAPABILITIES: JsonElement =
-  Json.parseToJsonElement("""{"session":{"cursors":{}},"_meta":{"jetbrains":{"air":{"version":1,"capabilities":["sessionWriterGuard"]}}}}""")
+private val READ_CAPABILITIES: JsonElement = buildJsonObject {
+  putJsonObject("session") { putJsonObject("cursors") {} }
+  putJsonObject("_meta") {
+    // The adapters' own key for it, sent to them and never shown.
+    putJsonObject("jetbrains") {
+      putJsonObject("air") {
+        put("version", 1)
+        putJsonArray("capabilities") { add("sessionWriterGuard") }
+      }
+    }
+  }
+}
 
 private const val READ_LIMIT_MS = 60_000L
 private val LOG: java.util.logging.Logger = java.util.logging.Logger.getLogger("j3.agents.acp")

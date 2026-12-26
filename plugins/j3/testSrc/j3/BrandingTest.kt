@@ -77,6 +77,9 @@ class BrandingTest {
   private val namesClass = "j3/BrandingKt.class"
   private val aboutClass = "j3/settings/SettingsPagesKt.class"
 
+  /** The class that greets an adapter with a key of the adapter's own, which has one of the names (#30). */
+  private val greetingClass = "j3/agents/acp/SessionReaderKt.class"
+
   // Kotlin includes the module name in a reference to an internal function.
   private val internalReference = Regex("""\w+\x24intellij_j3\((?:\[*(?:[BCDFIJSZ]|L[\w$/]+;))*\)(?:V|\[*(?:[BCDFIJSZ]|L[\w$/]+;))""")
 
@@ -88,6 +91,8 @@ class BrandingTest {
   private fun isPlatformName(text: String, classFile: String): Boolean =
     // The four names as the search for them writes them.
     (text in setOf("IntelliJ", "JetBrains", "IDEA", "Rebased", "intellij", "jetbrains", "\\bIDEA\\b", "\\bRebased\\b|detachhead") && classFile == namesClass) ||
+    // The key alone, as it goes to the adapter.
+    (text == "jetbrains" && classFile == greetingClass) ||
     // The ids the platform gave to a theme and to an action.
     text in setOf("JetBrainsHighContrastTheme", "Help.JetBrainsTV") ||
     // What the compiler writes for a piece of code handed on: its name and the kinds of what it takes.
@@ -118,6 +123,9 @@ class BrandingTest {
     assertEquals(names, namedByClass("other/j3/BrandingKt.class", names))
     assertEquals(names, namedByClass("j3/ui/j3/BrandingKt.class", names))
     assertEquals(listOf("JetBrains"), namedByClass("j3/ui/chat/ComposerKt.class", listOf("JetBrains", "com.intellij.openapi.Project", "JetBrainsHighContrastTheme")))
+    // The key of an adapter is let through where it is sent, alone, and nowhere else.
+    assertEquals(names - "jetbrains", namedByClass("j3/agents/acp/SessionReaderKt.class", names))
+    assertEquals(listOf("jetbrains"), namedByClass("j3/agents/acp/SessionReader.class", listOf("jetbrains")))
     // A class of a bundled plugin, by its whole name, is a name of the platform's; the same words in a sentence are not.
     assertEquals(emptyList<String>(), namedByClass("j3/ui/QuietPlatformKt.class", listOf("com.jetbrains.python.packaging.management.PythonPackagesUpdater", "com.jetbrains.", "org.intellij.")))
     assertEquals(listOf("see com.jetbrains.python for more"), namedByClass("j3/ui/QuietPlatformKt.class", listOf("see com.jetbrains.python for more")))
