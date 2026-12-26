@@ -123,11 +123,12 @@ fun programProblem(path: String, windows: Boolean = j3.agents.ON_WINDOWS): Strin
 }
 
 /** [path] with the user's [home] folder written `~`: `~/.local/bin/claude`. Any other path as it is, on one line. */
-fun shortPath(path: String, home: String): String {
-  val whole = lineOf(path.take(2_000), 500)
-  val folder = home.trimEnd('/')
-  if (folder.isEmpty() || !folder.startsWith("/")) return whole
-  return if (path == folder) "~" else if (path.startsWith("$folder/")) lineOf("~" + path.substring(folder.length).take(2_000), 500) else whole
+fun shortPath(path: String, home: String, windows: Boolean = j3.agents.ON_WINDOWS): String {
+  val form = j3.pathForm(path, windows)
+  val whole = lineOf(j3.shownFullPath(form.take(2_000), windows), 500)
+  val folder = j3.pathForm(home, windows).trimEnd('/')
+  if (folder.isEmpty() || !j3.isWholePath(folder, windows)) return whole
+  return if (form == folder) "~" else if (form.startsWith("$folder/")) lineOf(j3.shownFullPath("~" + form.substring(folder.length).take(2_000), windows), 500) else whole
 }
 
 /** The letter mark of an agent: no vendor's logo. [back] and [fore] are colours as `0xRRGGBB`. */

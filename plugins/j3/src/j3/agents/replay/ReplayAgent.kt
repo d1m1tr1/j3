@@ -258,7 +258,7 @@ private class ReplaySession(
   private val scope: CoroutineScope? = null,
 ) : AgentSession {
   /** Scenarios name files relative to the project; agents must send absolute paths, so they are placed under the session's folder. */
-  private fun absolute(path: String) = if (path.startsWith("/")) path else cwd.trimEnd('/') + "/" + path
+  private fun absolute(path: String) = if (j3.isWholePath(path)) path else cwd.trimEnd('/') + "/" + path
 
   private fun absolute(content: List<ToolCallContent>?) = content?.map { if (it is ToolCallContent.Diff) it.copy(path = absolute(it.path)) else it }
 

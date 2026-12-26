@@ -22,6 +22,7 @@ import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import com.intellij.util.ui.tree.TreeUtil
 import j3.changes.FileChange
+import j3.form
 import j3.ui.chat.ComposerRequests
 import j3.ui.chat.mention
 import j3.ui.files.pictureSaid
@@ -529,7 +530,7 @@ internal class FilesTab(
     if (state == ListShown.Waiting && !readingTimer.isRunning) readingTimer.restart()
     val shown = state != ListShown.Rows && state != ListShown.Waiting
     reading.isVisible = shown
-    if (shown) reading.show(state, only?.let { rootRow(it.name, it.folder, System.getProperty("user.home")) }, readingSince)
+    if (shown) reading.show(state, only?.let { rootRow(it.name, it.folder, j3.userHome()) }, readingSince)
     treeScroll.isVisible = !shown
   }
 
@@ -1100,7 +1101,7 @@ internal class FilesTab(
     val key = showKey() ?: return
     val show = choices.showOf(key)
     val read = located?.rows(lists) ?: lists
-    val home = System.getProperty("user.home")
+    val home = j3.userHome()
     val query = filter.text.trim()
     val keys = roots.mapNotNull { root ->
       read[root.place]?.let { TreeKey(it.paths, it.ignored, changes(root), show, query, rootRow(root.name, root.folder, home), touchedIn(root), it.notes + (it.empty + kept.madeIn(root.place)).associateWith { "" }, it.repos, it.links) }
@@ -1208,7 +1209,7 @@ internal class FilesTab(
       val top = if (wanted.size == 1) treeRoot else treeRoot.getChildAt(index) as DefaultMutableTreeNode
       val had = before[index].second
       // The thread in front can call the folder by another name.
-      val row = TopRow(rootRow(root.name, root.folder, System.getProperty("user.home")), root.place)
+      val row = TopRow(rootRow(root.name, root.folder, j3.userHome()), root.place)
       if (top.userObject != row) {
         top.userObject = row
         model.nodeChanged(top)
@@ -1227,7 +1228,7 @@ internal class FilesTab(
    */
   private fun buildAnew(before: List<Pair<FilesRoot, List<FileNode>>>?, wanted: List<Pair<FilesRoot, List<FileNode>>>, show: FilesShow, query: String, other: Boolean) {
     val first = before == null
-    val home = System.getProperty("user.home")
+    val home = j3.userHome()
     val now = hand.place()
     // A list that the user comes back to is as it was left: of a folder, and of an entry of the switch. A short list is all open.
     val left = if ((first || other) && query.isEmpty()) kept.where(wholePlace(), show) else null
@@ -1293,7 +1294,7 @@ internal class FilesTab(
   internal suspend fun rollBackForDev(path: String): String {
     val at = root ?: return "no folder"
     val top = withContext(Dispatchers.IO) { Path.of(at.folder).toRealPath() }
-    val real = top.resolve(path).toString()
+    val real = top.resolve(path).form()
     var copy: j3.git.RollBackCopy? = null
     val said = withContext(Dispatchers.IO) {
       val facts = j3.git.readRollBack(top.toString(), path) ?: return@withContext "no facts"
@@ -1383,7 +1384,7 @@ internal class FilesTab(
     val list = listed?.get(at.place)
     val repo = repositoryFor(path, list?.repos?.map { it.first }.orEmpty(), list?.topRepository == true) ?: return
     scope.launch {
-      val top = withContext(Dispatchers.IO) { runCatching { Path.of(at.folder).toRealPath().resolve(repo).toString() }.getOrNull() } ?: return@launch
+      val top = withContext(Dispatchers.IO) { runCatching { Path.of(at.folder).toRealPath().resolve(repo).form() }.getOrNull() } ?: return@launch
       val ref = withContext(Dispatchers.IO) { j3.git.readRefs(top) }?.firstOrNull { it.full == full } ?: return@launch say("$full is not among the refs.")
       showComparison(target, at, top, j3.git.insideRepository(path, repo), path.substringAfterLast('/'), j3.git.PickerRow(ref, null, null))
     }
@@ -1761,7 +1762,7 @@ internal class FilesTab(
       }
       is PastePlan.Move -> {
         val from = plan.target
-        val oldPath = Path.of(from.root.folder, from.path).toString()
+        val oldPath = Path.of(from.root.folder, from.path).form()
         val seen = cutKey
         // The row must be the file that was cut before its tabs are saved: a save into a file that took its place would write over it.
         val check = {

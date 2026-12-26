@@ -85,7 +85,7 @@ fun newThreadChoices(
   agents: List<Pair<String, String>> = AgentDefinitions.all().map { it.id to it.name },
   detached: Boolean = false,
 ): NewThreadChoices {
-  val own = thread.projectPath.trimEnd('/').ifEmpty { "/" }
+  val own = j3.noEndSlash(thread.projectPath)
   val listed = projects.filter { it.path != null && it.path != SCRATCH_PROJECT }
   val withOwn = if (scratch || listed.any { it.path == own }) listed
                 else (listed + ProjectChoice(own, own.substringAfterLast('/').ifEmpty { own }, 0)).sortedBy { it.name.lowercase() }

@@ -1,6 +1,7 @@
 package j3.worktrees
 
 import j3.J3Paths
+import j3.form
 import j3.threads.J3Thread
 import j3.threads.ThreadState
 import j3.threads.ThreadStore
@@ -50,9 +51,9 @@ data class WorktreeLook(
 data class CleanupItem(val worktree: MadeWorktree, val keep: String?, val gone: Boolean = false, val ignoredEntries: Int = 0, val head: String? = null)
 
 /** [path] without `..` and without a slash at its end. A path that is not whole stays as it is. */
-private fun normal(path: String): String {
+private fun normal(path: String, windows: Boolean = j3.agents.ON_WINDOWS): String {
   val lexical = try { Path.of(path).normalize().toString() } catch (_: java.nio.file.InvalidPathException) { path }
-  return lexical.trimEnd('/').ifEmpty { "/" }
+  return j3.noEndSlash(j3.pathForm(lexical, windows), windows)
 }
 
 /**
@@ -61,7 +62,7 @@ private fun normal(path: String): String {
  * is written, and a path that is not whole is never made whole.
  */
 private fun recorded(path: String, real: (String) -> String): String =
-  if (path.startsWith("/") && path.split('/').any { it == "." || it == ".." }) normal(real(path)) else normal(path)
+  if (j3.isWholePath(path) && j3.pathForm(path).split('/').any { it == "." || it == ".." }) normal(real(path)) else normal(path)
 
 /**
  * The folder [path] names, whatever name it is reached by: links in it are followed and its letters are as the disk
@@ -76,7 +77,7 @@ fun realFolder(path: String): String {
       var real = known.toRealPath()
       for (name in rest) real = real.resolve(name)
       // What is left to take out lies in the part that is not there, which has no links.
-      return real.normalize().toString()
+      return real.normalize().form()
     }
     catch (_: java.io.IOException) {
       val name = known.fileName ?: return path
@@ -86,7 +87,7 @@ fun realFolder(path: String): String {
   }
 }
 
-private fun inside(inner: String, outer: String): Boolean = inner.startsWith(if (outer == "/") "/" else "$outer/")
+private fun inside(inner: String, outer: String): Boolean = inner.startsWith(if (outer.endsWith("/")) outer else "$outer/")
 
 private fun count(n: Int, one: String, many: String): String = "$n ${if (n == 1) one else many}"
 
@@ -135,17 +136,19 @@ object WorktreeCleanup {
    * Why the records say that [worktree] stays; null when they do not. [real] gives the folder a path names
    * ([realFolder]): a project is the same folder under any of its names.
    */
-  fun recordReason(worktree: MadeWorktree, threads: List<J3Thread>, projects: List<String>, real: (String) -> String = { it }): String? {
+  fun recordReason(
+    worktree: MadeWorktree, threads: List<J3Thread>, projects: List<String>, windows: Boolean = j3.agents.ON_WINDOWS, real: (String) -> String = { it },
+  ): String? {
     // A path that is not whole names one folder for j3 and another for git, which runs in the repository.
-    if (!worktree.path.startsWith("/")) return "Its path is not a whole path."
-    val path = normal(real(worktree.path))
-    val folders = (projects + worktree.repository + threads.map { it.projectPath }).map { normal(real(it)) }.distinct()
-    folders.firstOrNull { it == path }?.let { return "It is the folder of the project $it." }
-    folders.firstOrNull { inside(it, path) }?.let { return "The project $it lies in it." }
-    folders.firstOrNull { inside(path, it) }?.let { return "It lies in the project $it." }
+    if (!j3.isWholePath(worktree.path, windows)) return "Its path is not a whole path."
+    val path = normal(real(worktree.path), windows)
+    val folders = (projects + worktree.repository + threads.map { it.projectPath }).map { normal(real(it), windows) }.distinct()
+    folders.firstOrNull { it == path }?.let { return "It is the folder of the project ${j3.shownFullPath(it, windows)}." }
+    folders.firstOrNull { inside(it, path) }?.let { return "The project ${j3.shownFullPath(it, windows)} lies in it." }
+    folders.firstOrNull { inside(path, it) }?.let { return "It lies in the project ${j3.shownFullPath(it, windows)}." }
     val user = threads.firstOrNull { other ->
       val own = other.id == worktree.threadId && worktree.cause == CleanupCause.SETTLED
-      val work = normal(real(other.workDir))
+      val work = normal(real(other.workDir), windows)
       !own && (work == path || inside(work, path))
     }
     if (user != null) return "The thread “${user.title}” works in it."
@@ -163,7 +166,7 @@ object WorktreeCleanup {
     )
     parts.joinToString(" and ").ifEmpty { null }?.let { return it }
     // Clean, and still not j3's to remove when it is another checkout than the one j3 made at this path.
-    if (!look.ofRepository) return "It is not a worktree of ${worktree.repository}."
+    if (!look.ofRepository) return "It is not a worktree of ${j3.shownFullPath(worktree.repository)}."
     val made = worktree.branch ?: return "j3 has no note of the branch it made it on."
     return when (look.branch) {
       null -> "git could not say which branch it is on."
@@ -179,7 +182,7 @@ object WorktreeCleanup {
     real: (String) -> String = { it },
   ): List<CleanupItem> =
     candidates(threads, left, causes, real).map { worktree ->
-      recordReason(worktree, threads, projects, real)?.let { return@map CleanupItem(worktree, it) }
+      recordReason(worktree, threads, projects, real = real)?.let { return@map CleanupItem(worktree, it) }
       val found = look(worktree)
       if (!found.exists) CleanupItem(worktree, null, gone = true)
       else CleanupItem(worktree, lookReason(worktree, found), ignoredEntries = found.status?.ignoredEntries ?: 0, head = found.head)
@@ -425,7 +428,7 @@ class WorktreeCleaner(
     val threads = store.list()
     // A noted worktree is let go only while no thread names it: its thread is gone, or there and without it.
     if (worktree.cause != CleanupCause.SETTLED && threads.any { it.id == worktree.threadId && WorktreeCleanup.names(it, worktree.path, ::realFolder) }) return CleanupResult(item, false, IN_USE)
-    WorktreeCleanup.recordReason(worktree, threads, projects(), ::realFolder)?.let { return CleanupResult(item, false, it) }
+    WorktreeCleanup.recordReason(worktree, threads, projects(), real = ::realFolder)?.let { return CleanupResult(item, false, it) }
     // A settled thread lets go of its worktree first, in one step with the check that it is still settled. From
     // then on whoever brings the thread back works in the project folder, and never in a folder that goes away.
     var before: J3Thread? = null
@@ -501,7 +504,7 @@ class WorktreeCleaner(
       if (sessionIn(worktree.path)) return AGENT_INSIDE
       val threads = store.list()
       if (worktree.cause != CleanupCause.SETTLED && threads.any { it.id == worktree.threadId && WorktreeCleanup.names(it, worktree.path, ::realFolder) }) return IN_USE
-      WorktreeCleanup.recordReason(worktree, threads, projects(), ::realFolder)?.let { return it }
+      WorktreeCleanup.recordReason(worktree, threads, projects(), real = ::realFolder)?.let { return it }
       return removeChecked(item)
     }
     finally {
@@ -617,4 +620,4 @@ class WorktreeCleaner(
  * project was removed, and nothing is spared.
  */
 fun cleanupProjects(registered: List<String>, removed: List<String>): List<String> =
-  (registered + removed).map { it.trimEnd('/').ifEmpty { "/" } }.distinct()
+  (registered + removed).map { j3.noEndSlash(it) }.distinct()

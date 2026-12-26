@@ -1,5 +1,6 @@
 package j3.code
 
+import j3.form
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -18,7 +19,7 @@ fun rootIdentity(given: Path): RootIdentity? = try {
   val root = ownPath(given)
   val attributes = Files.readAttributes(root, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
   val key = attributes.fileKey()
-  if (!attributes.isDirectory || attributes.isSymbolicLink || key == null) null else RootIdentity(root.toRealPath().toString(), key)
+  if (!attributes.isDirectory || attributes.isSymbolicLink || key == null) null else RootIdentity(root.toRealPath().form(), key)
 }
 catch (_: IOException) {
   null

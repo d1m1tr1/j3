@@ -6,6 +6,7 @@ import j3.artifacts.ArtifactRow
 import j3.artifacts.artifactFacts
 import j3.artifacts.artifactsOf
 import j3.artifacts.threadsOf
+import j3.form
 import j3.threads.DocState
 import j3.threads.J3Thread
 import j3.threads.ThreadStore
@@ -94,7 +95,7 @@ internal class ArtifactsReader(
   private fun facts(thread: J3Thread, items: List<j3.threads.TranscriptItem>, scripts: List<j3.actions.ProjectScript>, notes: Path?, folder: Path, now: Long): ArtifactFacts {
     return artifactFacts(
       thread.id, thread.title, items, scripts,
-      notes = notes?.let { j3.threads.readNotes(it) }?.let { j3.threads.notesSummary(it) }, notesTurn = notes?.let { j3.threads.notesChangedIn(items, it.toString()) },
+      notes = notes?.let { j3.threads.readNotes(it) }?.let { j3.threads.notesSummary(it) }, notesTurn = notes?.let { j3.threads.notesChangedIn(items, it.form()) },
       removed = { path -> runCatching { j3.threads.lookAt(folder, path).state == DocState.REMOVED }.getOrDefault(false) }, nowMs = now, workDir = thread.workDir,
       turnArtifacts = thread.turnArtifacts,
     ).copy(folder = thread.workDir)

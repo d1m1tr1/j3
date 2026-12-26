@@ -335,7 +335,7 @@ private fun branchPopup(project: Project, context: com.intellij.openapi.actionSy
 
       override fun actionPerformed(e: AnActionEvent) {
         when (row.text) {
-          COPY_PATH -> j3.ui.chat.copyToClipboard(state.folder)
+          COPY_PATH -> j3.ui.chat.copyToClipboard(j3.shownFullPath(state.folder))
           SHOW_GIT_LOG -> controller.actions.gitLog()
         }
       }

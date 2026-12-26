@@ -68,7 +68,7 @@ private val gates = HashMap<String, Gate>()
  */
 internal fun <T> oneGitAtATime(dir: String, block: () -> T): T {
   // One folder has one turn, however its path is written.
-  val folder = try { Path.of(dir).toRealPath().toString() } catch (_: Exception) { dir }
+  val folder = try { j3.pathForm(Path.of(dir).toRealPath().toString()) } catch (_: Exception) { dir }
   val gate = synchronized(gates) { gates.getOrPut(folder) { Gate() }.also { it.users++ } }
   try {
     gate.lock.lockInterruptibly()

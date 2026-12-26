@@ -866,7 +866,7 @@ internal class J3AgentsConfigurable(
         if (custom != null) return form(custom)
         if (cliName(row.id) == null) return
         val state = states.book.all.value[row.id]?.check
-        val found = states.book.all.value[row.id]?.cli?.takeIf { !it.located }?.path?.let { shortPath(it, System.getProperty("user.home")) }
+        val found = states.book.all.value[row.id]?.cli?.takeIf { !it.located }?.path?.let { shortPath(it, j3.userHome()) }
         val signIn = row.id.takeIf { state?.signedIn != true && SignInTerminal.offered(it) }
         val dialog = ConfigureAgentDialog(
           component, row.name, programOf(model.edited.programs, row.id), found,
@@ -952,7 +952,7 @@ internal class J3AgentsConfigurable(
       },
     )
     org.jetbrains.jewel.foundation.enableNewSwingCompositing()
-    val home = System.getProperty("user.home")
+    val home = j3.userHome()
     return j3.ui.j3ComposePanel {
       val checks by states.checks.collectAsState()
       val ready by states.book.all.collectAsState()

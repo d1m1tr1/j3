@@ -1999,11 +1999,9 @@ class AcpAgentConnection(
   }
 
   /** Every file a tool call names: its declared locations and the files of its diffs. */
-  private fun paths(locations: List<ToolCallLocation>?, content: List<ToolCallContent>?): List<String> =
-    (locations.orEmpty().map { it.path } + content.orEmpty().filterIsInstance<ToolCallContent.Diff>().map { it.path }).distinct()
+  private fun paths(locations: List<ToolCallLocation>?, content: List<ToolCallContent>?): List<String> = toolPaths(locations, content)
 
-  private fun diff(content: List<ToolCallContent>?): FileDiff? =
-    content.orEmpty().filterIsInstance<ToolCallContent.Diff>().firstOrNull()?.let { FileDiff(it.path, it.oldText, it.newText) }
+  private fun diff(content: List<ToolCallContent>?): FileDiff? = toolDiff(content)
 
   /**
    * A permission request from the agent. Suspends until it is answered or dismissed, or the turn ends. A request

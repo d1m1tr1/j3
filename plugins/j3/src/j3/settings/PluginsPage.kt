@@ -288,7 +288,7 @@ internal class J3PluginsConfigurable(private val project: Project? = null) : Sea
     if (plugin == null) return refuse(refusalTitle(file.fileName.toString()), problem ?: NOT_A_PLUGIN)
     val facts = PlatformPlugins.facts(plugin)
     installRefusal(facts, PlatformPlugins.platform())?.let { return refuse(refusalTitle(facts.name.ifBlank { facts.id }), it) }
-    val question = InstallPluginDialog(component, facts, shortPath(file.toString(), System.getProperty("user.home")), needsLine(facts.requires, PlatformPlugins.names()))
+    val question = InstallPluginDialog(component, facts, shortPath(file.toString(), j3.userHome()), needsLine(facts.requires, PlatformPlugins.names()))
     if (!question.showAndGet()) return
     try {
       val existing = PlatformPlugins.descriptor(facts.id)?.pluginPath

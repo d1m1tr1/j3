@@ -124,8 +124,10 @@ fun offersTryAgain(before: SignedIn, now: SignedIn): Boolean = now == SignedIn.N
 const val WORKTREES_NOTE: String = "Both apply to worktrees made from now on. Existing worktrees and branches stay where they are."
 private const val PATH_MAX = 4_096
 
-private fun normal(path: String): String? = try {
-  if (path.length > PATH_MAX) null else Path.of(path).normalize().toString()
+private fun normal(path: String, windows: Boolean): String? = try {
+  if (path.length > PATH_MAX) null
+  else if (windows && j3.isWholePath(path, windows = true)) j3.plainPath(path, windows = true)
+  else j3.pathForm(Path.of(path).normalize().toString(), windows)
 }
 catch (_: InvalidPathException) {
   null
@@ -138,16 +140,16 @@ catch (_: InvalidPathException) {
  * as it would be used; a question that fails is a no). Paths are compared as they are written, with `~` the
  * [home] and `..` taken out: the caller gives real paths where a link matters.
  */
-fun worktreeFolderProblem(text: String, home: String, repositories: List<String>, canWrite: (String) -> Boolean): String? {
-  val trimmed = text.trim()
+fun worktreeFolderProblem(text: String, home: String, repositories: List<String>, windows: Boolean = j3.agents.ON_WINDOWS, canWrite: (String) -> Boolean): String? {
+  val trimmed = j3.pathForm(text.trim(), windows)
   if (trimmed.isEmpty()) return null
   if (trimmed.length > PATH_MAX) return "This is not a path."
-  rootProblem(trimmed)?.let { return it }
+  rootProblem(trimmed, windows)?.let { return it }
   val whole = if (trimmed.startsWith("~/")) home.trimEnd('/') + trimmed.substring(1) else trimmed
-  val folder = normal(whole)?.takeIf { it.startsWith("/") } ?: return "This is not a path."
+  val folder = normal(whole, windows)?.takeIf { j3.isWholePath(it, windows) } ?: return "This is not a path."
   for (repository in repositories) {
-    val root = normal(repository.trim())?.takeIf { it.startsWith("/") } ?: continue
-    if (folder == root || root == "/" || folder.startsWith("$root/")) return "${lineOf(folder, 300)} is inside the repository ${lineOf(root, 300)}. Worktrees are made outside every project."
+    val root = normal(repository.trim(), windows)?.takeIf { j3.isWholePath(it, windows) } ?: continue
+    if (folder == root || j3.liesInFolder(folder, root)) return "${lineOf(j3.shownFullPath(folder, windows), 300)} is inside the repository ${lineOf(j3.shownFullPath(root, windows), 300)}. Worktrees are made outside every project."
   }
   val writable = try {
     canWrite(folder)
@@ -155,7 +157,7 @@ fun worktreeFolderProblem(text: String, home: String, repositories: List<String>
   catch (_: Exception) {
     false
   }
-  return if (writable) null else "j3 cannot write in ${lineOf(folder, 300)}."
+  return if (writable) null else "j3 cannot write in ${lineOf(j3.shownFullPath(folder, windows), 300)}."
 }
 
 /**
@@ -163,16 +165,17 @@ fun worktreeFolderProblem(text: String, home: String, repositories: List<String>
  * rest of the path after it, its `..` taken out first as the folder for worktrees takes them out. A path that is no
  * whole path, or with nothing of it there, stays as written.
  */
-fun resolvedFolder(path: String, realOf: (String) -> String?): String {
-  if (!path.startsWith("/")) return path
+fun resolvedFolder(path: String, windows: Boolean = j3.agents.ON_WINDOWS, realOf: (String) -> String?): String {
+  if (!j3.isWholePath(path, windows)) return path
   // As worktrees are made there: the dot-dots are taken out first, by how the path is written.
-  val written = normal(path) ?: return path
-  var at = written.trimEnd('/').ifEmpty { "/" }
+  val written = normal(path, windows) ?: return path
+  var at = j3.noEndSlash(written, windows)
   var rest = ""
   while (true) {
-    realOf(at)?.let { real -> return (real.trimEnd('/') + rest).ifEmpty { "/" } }
+    realOf(at)?.let { real -> return j3.noEndSlash(j3.pathForm(real, windows).trimEnd('/') + rest, windows) }
     val cut = at.lastIndexOf('/')
-    if (cut <= 0) return written
+    // No folder is left above: a drive without its slash is another folder, and a share has none.
+    if (cut <= 0 || windows && !j3.isWholePath(at.substring(0, cut), windows = true)) return written
     rest = at.substring(cut) + rest
     at = at.substring(0, cut)
   }

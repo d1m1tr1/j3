@@ -18,6 +18,7 @@ import com.intellij.ui.components.JBLabel
 import com.intellij.ui.dsl.builder.AlignX
 import com.intellij.ui.dsl.builder.panel
 import j3.J3Paths
+import j3.form
 import j3.permissions.label
 import j3.agents.AgentDefinitions
 import j3.sessions.ThreadSessions
@@ -303,7 +304,7 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
   SettingsPage.WORKTREES, { J3SettingsService.getInstance().values.value.worktrees },
   { worktrees -> J3SettingsService.getInstance().change { it.copy(worktrees = worktrees) } },
 ) {
-  private val root = com.intellij.ui.components.JBTextField().apply { emptyText.text = worktreeFolderShown(null, System.getProperty("user.home"), J3Paths.worktrees().toString()) }
+  private val root = com.intellij.ui.components.JBTextField().apply { emptyText.text = worktreeFolderShown(null, j3.userHome(), J3Paths.worktrees().toString()) }
   private val prefix = com.intellij.ui.components.JBTextField(10)
   private val sample = settingsHead("")
   private val note = settingsHead("")
@@ -336,7 +337,7 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
   private fun choose() {
     val descriptor = FileChooserDescriptorFactory.createSingleFolderDescriptor().withTitle("Folder for Worktrees")
     val chosen = com.intellij.openapi.fileChooser.FileChooser.chooseFile(descriptor, root, project, null) ?: return
-    root.text = chosen.path
+    root.text = j3.shownFullPath(chosen.path)
   }
 
   override fun build(): JComponent {
@@ -388,10 +389,10 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
   /** Why the folder cannot be the one worktrees are made in: no path, inside a project's repository, or not writable. */
   private fun folderProblem(): String? {
     rootProblem(root.text)?.let { return it }
-    val home = System.getProperty("user.home")
-    val written = root.text.trim().let { if (it.startsWith("~/")) home.trimEnd('/') + it.substring(1) else it }
+    val home = j3.userHome()
+    val written = j3.pathForm(root.text.trim()).let { if (it.startsWith("~/")) home.trimEnd('/') + it.substring(1) else it }
     // Compared where they really are: a link in the path must not lead into a repository.
-    return worktreeFolderProblem(resolvedFolder(written, ::realOrNull), home, repositories.map { resolvedFolder(it, ::realOrNull) }) { folder ->
+    return worktreeFolderProblem(resolvedFolder(written, realOf = ::realOrNull), home, repositories.map { resolvedFolder(it, realOf = ::realOrNull) }) { folder ->
       folderWritable(java.nio.file.Path.of(folder))
     }
   }
@@ -412,7 +413,7 @@ internal class J3WorktreesConfigurable(private val project: Project? = null) : J
 }
 
 /** The real path of [path] when it is there, through its links; null when it is not, or cannot be read. */
-private fun realOrNull(path: String): String? = runCatching { java.nio.file.Path.of(path).toRealPath().toString() }.getOrNull()
+private fun realOrNull(path: String): String? = runCatching { java.nio.file.Path.of(path).toRealPath().form() }.getOrNull()
 
 /** Whether j3 can make and write folders at [folder]: the folder itself, or the nearest one above it that is there. */
 private fun folderWritable(folder: java.nio.file.Path): Boolean {

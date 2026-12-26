@@ -1,5 +1,6 @@
 package j3.review
 
+import j3.form
 import j3.threads.J3Thread
 import j3.threads.ThreadState
 import java.nio.file.Path
@@ -27,7 +28,7 @@ fun commentTarget(
   if (hasSelection && endColumn == 0 && last > first) last--
   val root = Path.of(workDir).normalize()
   val file = Path.of(absolute).normalize()
-  val path = if (file.startsWith(root) && file != root) root.relativize(file).toString() else file.toString()
+  val path = if (file.startsWith(root) && file != root) root.relativize(file).form() else file.form()
   return CommentTarget(path, first + 1, last + 1, lines.subList(first, last + 1).joinToString("\n"))
 }
 

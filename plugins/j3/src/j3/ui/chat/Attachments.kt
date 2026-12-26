@@ -7,6 +7,7 @@ import j3.agents.MAX_IMAGE_BYTES
 import j3.agents.PromptCapabilities
 import j3.agents.attachmentsProblem
 import j3.agents.sizeText
+import j3.form
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -31,7 +32,7 @@ fun checkAttachment(file: Path, already: List<Attachment>, capabilities: PromptC
     !Files.isRegularFile(path) -> "$name was not found."
     !Files.isReadable(path) -> "$name cannot be read."
     // A file that j3 copied is named by its copy and by the place it came from.
-    already.any { it.path == path.toString() || it.source == path.toString() } -> "$name is already attached."
+    already.any { it.path == path.form() || it.source == path.form() } -> "$name is already attached."
     mime != null && !capabilities.images -> "This agent does not take images, so $name was not attached."
     mime == null && !capabilities.files -> "This agent does not take files, so $name was not attached."
     mime != null && already.count { it.kind == AttachmentKind.IMAGE } >= MAX_IMAGES -> "A message can carry at most $MAX_IMAGES images."
@@ -39,7 +40,7 @@ fun checkAttachment(file: Path, already: List<Attachment>, capabilities: PromptC
     else -> null
   }
   if (reason != null) return AttachCheck.Refused(reason)
-  return AttachCheck.Ok(Attachment(path.toString(), name, if (mime != null) AttachmentKind.IMAGE else AttachmentKind.FILE, mime))
+  return AttachCheck.Ok(Attachment(path.form(), name, if (mime != null) AttachmentKind.IMAGE else AttachmentKind.FILE, mime))
 }
 
 /**

@@ -1,5 +1,6 @@
 package j3.ui.right
 
+import j3.form
 import j3.repos.Repo
 import j3.ui.chat.Names
 import j3.ui.chat.folderNames
@@ -78,7 +79,7 @@ private class GitSaidNothing : Exception() {
  * [j3.projects.broadFolder] of [home] lists nothing. Runs git and reads the
  * disk: not for the UI thread.
  */
-internal fun readFolderList(folder: String, repos: List<Repo>, limit: Int = FILES_LIMIT, home: String = System.getProperty("user.home")): FolderRead {
+internal fun readFolderList(folder: String, repos: List<Repo>, limit: Int = FILES_LIMIT, home: String = j3.userHome()): FolderRead {
   // A folder at or above the home folder, or a whole disk, lists no files: also none of the repositories in it.
   if (j3.projects.broadFolder(folder, home) != null) return FolderRead.Listed(FolderList(folder, emptyList(), emptyList(), emptyMap(), emptyMap(), emptyList(), inRepository = false, cutAt = null))
   val top = Path.of(folder)
@@ -86,7 +87,7 @@ internal fun readFolderList(folder: String, repos: List<Repo>, limit: Int = FILE
   var cut = false
   /** The untracked paths of each repository below, by the real path that git read; null when not known. */
   val untrackedIn = HashMap<String, Set<String>?>()
-  fun real(path: String): String? = try { Path.of(path).toRealPath().toString() } catch (_: IOException) { null }
+  fun real(path: String): String? = try { Path.of(path).toRealPath().form() } catch (_: IOException) { null }
   fun names(names: Names): List<String> = when (names) {
     is Names.Found -> names.paths.also { if (names.cut) cut = true }
     Names.Failed -> throw GitSaidNothing()
@@ -165,6 +166,6 @@ internal fun FolderList.withLocatedFile(path: String): FolderList {
 }
 
 internal fun locateFile(root: Path, path: String): FolderFile? {
-  if (j3.projects.broadFolder(root.toString(), System.getProperty("user.home")) != null) return null
+  if (j3.projects.broadFolder(root.toString(), j3.userHome()) != null) return null
   return insideFolder(root, path)?.takeIf { !touchesGit(it.relative) && Files.isRegularFile(it.file) }
 }

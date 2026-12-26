@@ -82,14 +82,15 @@ private const val NO_SECRETS = "j3 does not keep keys or tokens. Set it in your 
  * Why an agent with this [name] and [command] is not kept or started, as a sentence for the user; null when
  * nothing is wrong. A command that carries a key or a token is refused: j3 would write it into its settings.
  */
-fun customAgentProblem(name: String, command: List<String>): String? {
+fun customAgentProblem(name: String, command: List<String>, windows: Boolean = ON_WINDOWS): String? {
   if (name.isBlank()) return "Give the agent a name."
   // The first word as it was typed: with a blank at its end it is another program.
   val program = command.firstOrNull().orEmpty()
   if (program.isBlank()) return "Give the command that starts the agent."
   // A path that is not whole is looked for from the folder the agent starts in: the thread's, where a repository
   // could bring a program of that name along.
-  if ('/' in program && !program.startsWith("/")) return "Give the program by its name or with its full path: $program would be looked for in each thread's folder."
+  val hasFolder = '/' in program || windows && program.any { it == '\\' || it == ':' }
+  if (hasFolder && !j3.isWholePath(program, windows)) return "Give the program by its name or with its full path: $program would be looked for in each thread's folder."
   if (carriesSecret(command)) return NO_SECRETS
   return null
 }
@@ -249,7 +250,7 @@ const val CUSTOM_START_MS = 60_000L
  */
 private fun programOf(command: List<String>, env: Map<String, String>): String {
   val program = command.first()
-  if (program.startsWith("/")) {
+  if (j3.isWholePath(program)) {
     if (!Files.exists(Path.of(program))) throw AgentStartProblem("$program was not found.")
     return program
   }

@@ -1,7 +1,7 @@
 package j3.ui.right
 
 /** The folder that a root shows, however its path ends. What is kept of a tree is kept under it; the choices stay under [FilesRoot.key]. */
-val FilesRoot.place: String get() = folder.trimEnd('/').ifEmpty { "/" }
+val FilesRoot.place: String get() = j3.noEndSlash(folder)
 
 /**
  * The lists of the last folders that were shown, and where the user was in their trees. A folder that the user comes

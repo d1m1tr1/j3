@@ -203,12 +203,12 @@ fun keyStrokeOf(act: FileAct, mac: Boolean): javax.swing.KeyStroke? {
 }
 
 /** The path that [act] copies of the row at [path] (empty for the top row) of [folder]: the whole path, the path from the folder's top, or the last name. */
-fun copiedPath(act: FileAct, folder: String, path: String): String {
-  val top = folder.trimEnd('/').ifEmpty { "/" }
+fun copiedPath(act: FileAct, folder: String, path: String, windows: Boolean = j3.agents.ON_WINDOWS): String {
+  val top = j3.noEndSlash(folder, windows)
   return when (act) {
     FileAct.PATH_INSIDE -> path.ifEmpty { "." }
     FileAct.PATH_NAME -> (if (path.isEmpty()) top else path).substringAfterLast('/')
-    else -> if (path.isEmpty()) top else "$top/$path"
+    else -> j3.shownFullPath(if (path.isEmpty()) top else "${top.trimEnd('/')}/$path", windows)
   }
 }
 

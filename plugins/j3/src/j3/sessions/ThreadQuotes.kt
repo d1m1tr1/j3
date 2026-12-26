@@ -47,7 +47,7 @@ const val QUOTE_OTHER_PROJECT = "The quoted text was from another project and wa
  */
 fun ofSameProject(from: String?, to: String, isScratch: (String) -> Boolean = { Scratch.isScratch(it) }): Boolean {
   if (from == null) return false
-  fun place(path: String) = path.trimEnd('/').ifEmpty { "/" }
+  fun place(path: String) = j3.noEndSlash(path)
   return if (isScratch(from)) isScratch(to) else !isScratch(to) && place(from) == place(to)
 }
 
@@ -122,7 +122,7 @@ const val NEW_THREAD_TARGET = "New thread…"
  * project is never listed; a thread with no project has only itself.
  */
 fun sendTargets(threads: List<J3Thread>, from: J3Thread, isScratch: (String) -> Boolean = { Scratch.isScratch(it) }): List<SendTarget> {
-  fun place(path: String) = path.trimEnd('/').ifEmpty { "/" }
+  fun place(path: String) = j3.noEndSlash(path)
   val alone = isScratch(from.projectPath)
   val same = threads.filter { it.state != ThreadState.SETTLED && (it.id == from.id || (!alone && place(it.projectPath) == place(from.projectPath) && !isScratch(it.projectPath))) }
   return same.map { thread ->
@@ -145,7 +145,7 @@ fun sendTargets(threads: List<J3Thread>, from: J3Thread, isScratch: (String) -> 
 fun mayReceive(from: J3Thread, to: J3Thread, isScratch: (String) -> Boolean = { Scratch.isScratch(it) }): Boolean {
   if (to.state == ThreadState.SETTLED) return false
   if (to.id == from.id) return true
-  fun place(path: String) = path.trimEnd('/').ifEmpty { "/" }
+  fun place(path: String) = j3.noEndSlash(path)
   val alone = isScratch(from.projectPath)
   return if (alone) isScratch(to.projectPath) else !isScratch(to.projectPath) && place(to.projectPath) == place(from.projectPath)
 }

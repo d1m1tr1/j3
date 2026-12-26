@@ -77,12 +77,13 @@ private val TOUCHING_KINDS = setOf("read", "edit", "move", "delete")
  * [path] as the agent wrote it, from the top of [folder] with `/` between the names; null when it is not below the
  * folder. `..` is resolved in the text alone: the disk is not read, so a link is not known here.
  */
-internal fun relativeInFolder(path: String, folder: String): String? {
+internal fun relativeInFolder(path: String, folder: String, windows: Boolean = j3.agents.ON_WINDOWS): String? {
   if (path.isEmpty()) return null
+  val form = j3.pathForm(path, windows)
   val top = folder.trimEnd('/')
   val below = when {
-    !path.startsWith("/") -> path
-    path.startsWith("$top/") -> path.substring(top.length + 1)
+    form.startsWith("$top/") -> form.substring(top.length + 1)
+    !form.startsWith("/") && !j3.isWholePath(form, windows) -> form
     else -> return null
   }
   val names = ArrayList<String>()
@@ -112,7 +113,7 @@ fun threadFiles(items: List<TranscriptItem>, folder: String): Set<String> {
 data class RootRow(val name: String, val path: String)
 
 /** The root row of [folder]: its path is written from [home] as `~/…`, and whole when it is not below home. */
-fun rootRow(projectName: String, folder: String, home: String): RootRow {
+fun rootRow(projectName: String, folder: String, home: String, windows: Boolean = j3.agents.ON_WINDOWS): RootRow {
   val top = home.trimEnd('/')
   val path = when {
     top.isEmpty() -> folder
@@ -120,7 +121,7 @@ fun rootRow(projectName: String, folder: String, home: String): RootRow {
     folder.startsWith("$top/") -> "~" + folder.substring(top.length)
     else -> folder
   }
-  return RootRow(projectName, path)
+  return RootRow(projectName, j3.shownFullPath(path, windows))
 }
 
 /**

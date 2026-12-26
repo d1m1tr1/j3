@@ -1,5 +1,6 @@
 package j3.talk
 
+import j3.form
 import j3.git.GitUnavailable
 import j3.git.gitTurn
 import j3.git.isBranchName
@@ -29,7 +30,7 @@ internal fun workCheckout(workDir: String): WorkCheckout? {
   catch (_: IOException) {
     return null
   }
-  val folder = root.toString()
+  val folder = root.form()
   val plain = WorkCheckout(folder, null, null)
   val git = root.resolve(".git")
   if (!Files.isDirectory(git, NOFOLLOW_LINKS) && !Files.isRegularFile(git, NOFOLLOW_LINKS)) return plain

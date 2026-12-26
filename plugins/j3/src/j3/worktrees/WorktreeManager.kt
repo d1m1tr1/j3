@@ -1,9 +1,11 @@
 package j3.worktrees
 
 import j3.J3Paths
+import j3.form
 import j3.git.GitUnavailable
 import j3.git.runGit
 import j3.git.showGit
+import j3.shownFullPath
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
@@ -63,7 +65,7 @@ fun worktreeEntries(listed: ByteArray): List<WorktreeEntry> {
     if (field.size >= head.size && head.indices.all { field[it] == head[it] }) {
       close()
       open = true
-      path = j3.git.textOrNull(field, head.size)
+      path = j3.git.textOrNull(field, head.size)?.let { j3.pathForm(it) }
       continue
     }
     val text = j3.git.textOrNull(field) ?: continue
@@ -108,11 +110,11 @@ fun branchPrefixOf(setting: String?): String {
  * Anything else, and no setting, gives `worktrees` in j3's home. A worktree that exists stays where it is: its
  * thread keeps its path.
  */
-fun worktreesRoot(setting: String?): Path = worktreesRootFor(setting, System.getProperty("user.home"), J3Paths.inTest())
+fun worktreesRoot(setting: String?): Path = worktreesRootFor(setting, j3.userHome(), J3Paths.inTest())
 
 /** [worktreesRoot] for the user whose folder is [userHome]; in a [test] a setting that leads into that user's `.j3` fails, as the home itself does. */
 fun worktreesRootFor(setting: String?, userHome: String, test: Boolean): Path {
-  val text = setting?.trim().orEmpty()
+  val text = j3.pathForm(setting?.trim().orEmpty())
   val named = try {
     when {
       text.startsWith("~/") -> Path.of(userHome, text.removePrefix("~/"))
@@ -257,16 +259,16 @@ class WorktreeManager(
    * is; what was not committed in the folder that is gone went with it.
    */
   fun recreate(repository: String, path: String, branch: String) {
-    if (!isRepository(repository)) throw WorktreeException("$repository is not a git repository, so the folder cannot be made from it.")
+    if (!isRepository(repository)) throw WorktreeException("${shownFullPath(repository)} is not a git repository, so the folder cannot be made from it.")
     val folder = Path.of(path)
-    if (Files.exists(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS)) throw WorktreeException("$path is there, so nothing was made.")
+    if (Files.exists(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS)) throw WorktreeException("${shownFullPath(path)} is there, so nothing was made.")
     if (branchCommit(repository, branch) == null) throw WorktreeException("The branch $branch no longer exists, so the folder cannot be made from it.")
     val parent = folder.toAbsolutePath().parent
     if (parent != null) Files.createDirectories(parent)
     // The folder as git writes it: its parent as it really is, and its name.
-    val mine = setOfNotNull(folder.toAbsolutePath().normalize().toString(), runCatching { parent?.toRealPath()?.resolve(folder.fileName)?.toString() }.getOrNull())
+    val mine = setOfNotNull(folder.toAbsolutePath().normalize().form(), runCatching { parent?.toRealPath()?.resolve(folder.fileName)?.form() }.getOrNull())
     val listed = read(repository, "worktree", "list", "--porcelain", "-z")
-    if (!listed.ok) throw WorktreeException("git could not list the worktrees of $repository, so nothing was made.")
+    if (!listed.ok) throw WorktreeException("git could not list the worktrees of ${shownFullPath(repository)}, so nothing was made.")
     var stale = false
     for (entry in worktreeEntries(listed.raw)) {
       // A folder whose name is not text is never this one: this one was named in text.
@@ -279,7 +281,7 @@ class WorktreeManager(
       // of another branch, or of no branch, is somebody else's worktree, with an index of its own.
       if (entry.branch != branch) {
         val theirs = if (entry.branch == null) "no branch" else "the branch ${entry.branch}"
-        throw WorktreeException("Git lists $path as the worktree of $theirs, so nothing was made.")
+        throw WorktreeException("Git lists ${shownFullPath(path)} as the worktree of $theirs, so nothing was made.")
       }
       stale = true
     }
@@ -293,12 +295,12 @@ class WorktreeManager(
    * checkout is when that is null. The answer names the branch it started from, when there is one. A name already taken by a folder or a branch gets a number appended.
    */
   fun create(repository: String, title: String, baseBranch: String? = null): Worktree {
-    if (!isRepository(repository)) throw WorktreeException("$repository is not a git repository, so a worktree cannot be made from it.")
+    if (!isRepository(repository)) throw WorktreeException("${shownFullPath(repository)} is not a git repository, so a worktree cannot be made from it.")
     // Asked before the commit: a checkout that moves on between the two gives a branch that is not at the commit, and no name.
     val on = if (baseBranch == null) currentBranch(repository) else baseBranch
-    val base = if (baseBranch == null) headCommit(repository) ?: throw WorktreeException("$repository has no commits yet, so a worktree cannot be made from it.")
+    val base = if (baseBranch == null) headCommit(repository) ?: throw WorktreeException("${shownFullPath(repository)} has no commits yet, so a worktree cannot be made from it.")
                else branchCommit(repository, baseBranch)
-                    ?: throw WorktreeException("The branch $baseBranch was not found in $repository, so a worktree cannot start from it.")
+                    ?: throw WorktreeException("The branch $baseBranch was not found in ${shownFullPath(repository)}, so a worktree cannot start from it.")
     val parent = rootNow().resolve(Path.of(repository).fileName.toString())
     val name = slug(title)
     for (attempt in 1..MAX_ATTEMPTS) {
@@ -311,7 +313,7 @@ class WorktreeManager(
       // A folder that somebody made in this moment is not taken.
       try { Files.createDirectory(path) } catch (_: java.nio.file.FileAlreadyExistsException) { continue }
       val identity = j3.ui.panel.folderIdentity(path)
-      val real = runCatching { path.toRealPath().toString() }.getOrNull()
+      val real = runCatching { path.toRealPath().form() }.getOrNull()
       try {
         git(repository, "worktree", "add", "-b", branch, path.toString(), base).orThrow()
       }
@@ -321,7 +323,7 @@ class WorktreeManager(
         throw e
       }
       // The name is recorded only for a branch that is at the commit the worktree starts from.
-      return Worktree(path.toString(), branch, base, on?.takeIf { baseBranch != null || branchCommit(repository, it) == base }, real, identity)
+      return Worktree(path.form(), branch, base, on?.takeIf { baseBranch != null || branchCommit(repository, it) == base }, real, identity)
     }
     throw WorktreeException("Could not find a free worktree name starting with \"$name\".")
   }
@@ -458,7 +460,7 @@ class WorktreeManager(
   /** The folder at [worktree] as git may write it: as given, and with its parent as it really is. */
   private fun namesOf(worktree: String): Set<String> {
     val folder = Path.of(worktree).toAbsolutePath().normalize()
-    return setOfNotNull(folder.toString(), runCatching { folder.parent?.toRealPath()?.resolve(folder.fileName)?.toString() }.getOrNull())
+    return setOfNotNull(folder.form(), runCatching { folder.parent?.toRealPath()?.resolve(folder.fileName)?.form() }.getOrNull())
   }
 
   /** Whether git lists a worktree at [worktree] in [repository]. True when git gives no answer: a look that failed never says gone. */

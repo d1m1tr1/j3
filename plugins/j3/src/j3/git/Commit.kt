@@ -219,13 +219,13 @@ private val BUSY_MARKS = listOf("MERGE_HEAD", "rebase-merge", "rebase-apply", "C
 
 /** Whether a merge, a rebase, a cherry-pick or a revert is in progress in [workDir]; null when git does not say. Reading only. */
 internal fun operationInProgress(workDir: String, environment: Map<String, String> = emptyMap()): Boolean? {
-  val gitDir = showGit(workDir, "rev-parse", "--absolute-git-dir", extraEnvironment = environment).takeIf { it.ok }?.output?.takeIf { it.startsWith("/") } ?: return null
+  val gitDir = showGit(workDir, "rev-parse", "--absolute-git-dir", extraEnvironment = environment).takeIf { it.ok }?.output?.takeIf { j3.isWholePath(it) } ?: return null
   return BUSY_MARKS.any { Files.exists(Path.of(gitDir, it)) }
 }
 
 /** The git folder of [workDir] as an absolute path; null when git does not say. Reading only. */
 internal fun gitDirOf(workDir: String, environment: Map<String, String> = emptyMap()): Path? =
-  showGit(workDir, "rev-parse", "--absolute-git-dir", extraEnvironment = environment).takeIf { it.ok }?.output?.takeIf { it.startsWith("/") }?.let { Path.of(it) }
+  showGit(workDir, "rev-parse", "--absolute-git-dir", extraEnvironment = environment).takeIf { it.ok }?.output?.takeIf { j3.isWholePath(it) }?.let { Path.of(it) }
 
 /**
  * Whether a merge, a rebase, a cherry-pick or a revert is in progress in the git folder [gitDir]. A mark that the
@@ -405,7 +405,7 @@ internal fun commitFiles(
     return after.takeIf { commitIsOurs(before, beforeParents, after, parents, amend) }
   }
   try {
-    if (!WorktreeManager().isRepository(workDir)) return CommitResult.Refused("$workDir is not a git repository.")
+    if (!WorktreeManager().isRepository(workDir)) return CommitResult.Refused("${j3.shownFullPath(workDir)} is not a git repository.")
     val on = showGit(workDir, "symbolic-ref", "--short", "-q", "HEAD", extraEnvironment = environment).takeIf { it.ok }?.output?.takeIf { it.isNotEmpty() }
              ?: return CommitResult.Refused("The folder is not on a branch, so j3 does not commit here.")
     branch = on

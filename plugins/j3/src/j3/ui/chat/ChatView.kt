@@ -81,6 +81,7 @@ import com.intellij.openapi.fileChooser.FileChooserDescriptor
 import com.intellij.openapi.project.Project
 import j3.agents.FileDiff
 import j3.agents.ToolStatus
+import j3.form
 import j3.permissions.label
 import j3.threads.TranscriptItem
 import j3.ui.boxDropTarget
@@ -284,10 +285,10 @@ fun ChatView(model: ChatViewModel, chooseFiles: (() -> List<java.nio.file.Path>)
   val linkProject = LocalArtifactProject.current
   val place = remember(state.workDir, tab.openLines, tab.openDocument, linkProject) {
     state.workDir?.let { dir -> runCatching { java.nio.file.Path.of(dir) }.getOrNull() }?.let { folder ->
-      MarkdownPlace(folder, project = model.projectOfThread() ?: folder.toString(), reveal = { path ->
+      MarkdownPlace(folder, project = model.projectOfThread() ?: folder.form(), reveal = { path ->
         linkScope.launch(Dispatchers.EDT) { revealChatFile(linkProject, path) }
       }) { target ->
-        if (target.line == null && j3.threads.isHtmlPath(target.path)) tab.openDocument(target.path, folder.toString(), false) {}
+        if (target.line == null && j3.threads.isHtmlPath(target.path)) tab.openDocument(target.path, folder.form(), false) {}
         else tab.openLines(j3.threads.SelectionRef(target.path, target.line ?: 1, target.line ?: 1))
       }
     }

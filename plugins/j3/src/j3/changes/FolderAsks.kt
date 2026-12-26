@@ -67,7 +67,7 @@ internal class FolderAsks {
   /** The files of [folder] can have changed. [why] says what makes it so, to whoever reads the code of the caller. */
   @Suppress("UNUSED_PARAMETER")
   fun ask(folder: String, why: AskWhy) {
-    val key = folder.trimEnd('/').ifEmpty { "/" }
+    val key = j3.noEndSlash(folder)
     _counts.update { it + (key to (it[key] ?: 0) + 1) }
   }
 

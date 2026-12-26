@@ -1,6 +1,7 @@
 package j3.ui.details
 
 import j3.agents.AgentDefinitions
+import j3.form
 import j3.setup.SetupGroupView
 import j3.threads.J3Thread
 import j3.threads.Scratch
@@ -93,7 +94,7 @@ internal class DetailsModel(
   private val transcript: (String) -> List<TranscriptItem>,
   private val projects: () -> List<String>,
   private val repos: (String) -> List<j3.repos.Repo>,
-  private val home: String = System.getProperty("user.home"),
+  private val home: String = j3.userHome(),
   /** Where the notes of a thread are, by its id; null for nowhere. Names a path. */
   private val notes: (String) -> Path? = { null },
   /** The rows of the Artifacts window for a thread (reads its conversation and looks at files); null for none read. */
@@ -234,7 +235,7 @@ internal class DetailsModel(
       documents = documents,
       // The notes of a thread that has started: read here, bounded, never through a link. Show a short preview of open items on request.
       notes = (if (started) notes(shown.id) else null)?.takeIf { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) }
-        ?.let { file -> notesRow(j3.threads.readNotes(file), j3.threads.notesChangedIn(items, file.toString()), shown.notesTold) },
+        ?.let { file -> notesRow(j3.threads.readNotes(file), j3.threads.notesChangedIn(items, file.form()), shown.notesTold) },
       setup = setup,
       usage = usage(shown.usage, nowSec, agent?.usageCommand?.takeIf { started }, turns, agents),
       snapshots = snapshots(state.snapshots, messages, worktree != null),
@@ -270,10 +271,10 @@ internal class DetailsModel(
   private fun withoutThread(ask: DetailsAsk): DetailsFacts {
     val space = ask.space
     // The projects of the window's workspace when it is known; else every project of j3.
-    val known = (space?.projects ?: projects()).map { it.trimEnd('/').ifEmpty { "/" } }.distinct()
+    val known = (space?.projects ?: projects()).map { j3.noEndSlash(it) }.distinct()
     val all = threads()
     fun name(path: String) = path.substringAfterLast('/').ifEmpty { path }
-    fun of(path: String) = all.filter { !Scratch.isScratch(it.projectPath) && it.projectPath.trimEnd('/').ifEmpty { "/" } == path }
+    fun of(path: String) = all.filter { !Scratch.isScratch(it.projectPath) && j3.noEndSlash(it.projectPath) == path }
     // A chooser that names no known project, as the one for threads with no project, shows no project in its place.
     // In a workspace, no project chosen is `All projects`: never one project in its place.
     // In a workspace the title bar alone chooses: a row pressed here chooses there too.

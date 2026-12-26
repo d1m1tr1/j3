@@ -219,8 +219,8 @@ data class SpacePlace(val name: String, val alsoIn: String)
 
 /** The names of the workspaces of [all], other than [windowId], that hold [project]; joined by commas. */
 fun alsoIn(project: String, windowId: String, all: List<j3.workspaces.Workspace>): String {
-  val place = project.trimEnd('/').ifEmpty { "/" }
-  return all.filter { it.id != windowId && it.projects.any { path -> path.trimEnd('/').ifEmpty { "/" } == place } }.joinToString(", ") { it.name }
+  val place = j3.noEndSlash(project)
+  return all.filter { it.id != windowId && it.projects.any { path -> j3.noEndSlash(path) == place } }.joinToString(", ") { it.name }
 }
 
 /** One in the terminal goes on there: it is not done, and its stored state is idle (#30). */
@@ -506,7 +506,7 @@ fun workspace(state: ThreadPanelState, home: String, commands: List<CommandRow>,
     rows += FactRow("Branch", branch, dim, style = FactStyle.MONO)
   }
   // j3's own folder is no folder of the user's: its path is not shown.
-  if (!state.ownFolder) rows += FactRow("Folder", shortPath(state.folder, home, max = 200), style = FactStyle.PATH, tip = state.folder)
+  if (!state.ownFolder) rows += FactRow("Folder", shortPath(state.folder, home, max = 200), style = FactStyle.PATH, tip = j3.shownFullPath(state.folder))
   val summary = when {
     state.scratch -> "scratch folder"
     state.worktree -> listOfNotNull("worktree", branch).joinToString(" · ")

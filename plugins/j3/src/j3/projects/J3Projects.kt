@@ -15,7 +15,7 @@ import kotlin.io.path.readText
  * A folder that is no project ([j3.threads.Scratch.isScratch]: j3's own workspace folder, a scratch folder) is never
  * listed and never added, even when the file names it.
  */
-class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json")) {
+class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json"), private val windows: Boolean = j3.agents.ON_WINDOWS) {
   /** One lock for every list of the process: two windows that add at once do not write over each other. */
   private val lock = LOCK
 
@@ -23,7 +23,7 @@ class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json"
 
   /** Makes [path] a project. True when it was not one before. */
   fun add(path: String): Boolean = synchronized(lock) {
-    val normal = normalise(path)
+    val normal = normalise(path, windows)
     if (j3.threads.Scratch.isScratch(normal)) return@synchronized false
     val current = read()
     if (normal !in current) write(current + normal)
@@ -31,7 +31,7 @@ class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json"
   }
 
   fun remove(path: String) = synchronized(lock) {
-    val normal = normalise(path)
+    val normal = normalise(path, windows)
     val current = read()
     if (normal in current) write(current - normal)
   }
@@ -42,9 +42,9 @@ class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json"
    * cannot be written. For the removal of a project ([ProjectRemoval]).
    */
   fun removeAt(path: String): Int? = synchronized(lock) {
-    val normal = normalise(path)
+    val normal = normalise(path, windows)
     val current = readStrict()
-    val at = current.indexOfFirst { normalise(it) == normal }
+    val at = current.indexOfFirst { normalise(it, windows) == normal }
     if (at < 0) return@synchronized null
     write(current.filterIndexed { index, _ -> index != at })
     at
@@ -52,15 +52,15 @@ class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json"
 
   /** Puts [path] in at the index [at], or at the end when the list is shorter now. False when it is there already. Throws as [removeAt]. */
   fun insertAt(path: String, at: Int): Boolean = synchronized(lock) {
-    val normal = normalise(path)
+    val normal = normalise(path, windows)
     val current = readStrict()
-    if (current.any { normalise(it) == normal }) return@synchronized false
+    if (current.any { normalise(it, windows) == normal }) return@synchronized false
     write(current.toMutableList().apply { add(at.coerceIn(0, size), normal) })
     true
   }
 
   /** Whether [path] is in the file, as written; throws [Unreadable] as [removeAt]. */
-  fun has(path: String): Boolean = synchronized(lock) { normalise(path).let { normal -> readStrict().any { normalise(it) == normal } } }
+  fun has(path: String): Boolean = synchronized(lock) { normalise(path, windows).let { normal -> readStrict().any { normalise(it, windows) == normal } } }
 
   /** `projects.json` is there and cannot be read. */
   class Unreadable : java.io.IOException("projects.json could not be read")
@@ -77,17 +77,20 @@ class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json"
       throw Unreadable()
     }
     return try {
-      Json.decodeFromString(ListSerializer(String.serializer()), text)
+      formed(Json.decodeFromString(ListSerializer(String.serializer()), text))
     }
     catch (_: Exception) {
       throw Unreadable()
     }
   }
 
+  /** [paths] of the file in the form of [j3.pathForm]: an older j3 wrote them on Windows as the system does. */
+  private fun formed(paths: List<String>): List<String> = if (windows) paths.map { j3.pathForm(it, windows = true) }.distinct() else paths
+
   private fun read(): List<String> {
     if (!file.exists()) return emptyList()
     return try {
-      Json.decodeFromString(ListSerializer(String.serializer()), file.readText())
+      formed(Json.decodeFromString(ListSerializer(String.serializer()), file.readText()))
     }
     catch (_: Exception) {
       // Unreadable: treat as empty, but leave the file alone until there is something to write.
@@ -115,7 +118,9 @@ class J3Projects(private val file: Path = J3Paths.home().resolve("projects.json"
      */
     internal val LOCK = Any()
 
-    /** Absolute, without `..` segments or a trailing slash, so the same folder is never listed twice. */
-    fun normalise(path: String): String = Path.of(path).toAbsolutePath().normalize().toString()
+    /** Absolute, without `..` segments or a trailing slash, in the form of [j3.pathForm], so the same folder is never listed twice. */
+    fun normalise(path: String, windows: Boolean = j3.agents.ON_WINDOWS): String =
+      if (windows && j3.isWholePath(path, windows = true)) j3.plainPath(path, windows = true)
+      else j3.pathForm(Path.of(path).toAbsolutePath().normalize().toString(), windows)
   }
 }

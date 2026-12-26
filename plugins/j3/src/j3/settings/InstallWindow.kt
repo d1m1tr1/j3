@@ -253,7 +253,7 @@ internal fun canUpdate(ready: Readiness?): Boolean = ready != null && ready.upda
 /** The words of [install] of the agent [agentId], with what the app knows of it now. */
 internal fun installEndNow(agentId: String, name: String, install: InstallOf, ready: Readiness?, hidden: Collection<String>): InstallEnd? =
   updateOf(agentId, name, install, ready).let { update ->
-    installEnd(install.run, name, minimumOf(agentId), System.getProperty("user.home"), SignInTerminal.offered(agentId), update != null, agentId !in hidden)?.copy(update = update)
+    installEnd(install.run, name, minimumOf(agentId), j3.userHome(), SignInTerminal.offered(agentId), update != null, agentId !in hidden)?.copy(update = update)
   }
 
 /** The update of the program that [ready] names; null when it cannot update itself. A press is for what was shown, and is refused when that has changed. */

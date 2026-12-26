@@ -66,7 +66,7 @@ fun removalQuestion(name: String, folder: String, home: String, threads: Int, wo
     val who = agentNames.joinToString(" and ")
     lines += QuestionLine(Tone.STAYS, "what $who ${if (one) "keeps" else "keep"} of this folder in ${if (one) "its" else "their"} own history. j3 does not delete it.")
   }
-  return RemovalQuestion("Remove ${cut(name)} from j3?", cut(shownFolder(folder, home)), lines)
+  return RemovalQuestion("Remove ${cut(name)} from j3?", cut(j3.shownFullPath(shownFolder(folder, home))), lines)
 }
 
 /** The agents among [agentIds] that keep a history of a folder of their own, by name, in the catalogue's order. */
@@ -99,7 +99,7 @@ private fun shownFolder(folder: String, home: String): String {
   }
 }
 
-private fun place(path: String): String = path.trimEnd('/').ifEmpty { "/" }
+private fun place(path: String): String = j3.noEndSlash(path)
 
 /** Whether [path] is [folder] or lies in it. */
 private fun inside(path: String, folder: String): Boolean = path == folder || path.startsWith(if (folder == "/") "/" else "$folder/")

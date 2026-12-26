@@ -19,6 +19,7 @@ import com.intellij.ui.components.panels.VerticalLayout
 import com.intellij.ui.render.RenderingUtil
 import com.intellij.util.ui.JBUI
 import j3.changes.ChangeKind
+import j3.form
 import j3.ui.kit.KitColor
 import j3.ui.kit.KitRadius
 import j3.ui.kit.KitSizes
@@ -1415,7 +1416,7 @@ internal class ChangesTab(
     val own = j3.changes.ownRepo(now.folder, now.repos)
     val ownRead = own?.let { j3.changes.RepoChanges(it, now.branch ?: now.headBranch, changes, now.ownPointers) }
     val all = listOfNotNull(ownRead) + now.others
-    val standing = (list.selectedValue as? ChangeRow.File)?.let { Path.of(now.folder, it.change.path).toString() } ?: (list.selectedValue as? ChangeRow.Pointer)?.root
+    val standing = (list.selectedValue as? ChangeRow.File)?.let { Path.of(now.folder, it.change.path).form() } ?: (list.selectedValue as? ChangeRow.Pointer)?.root
     val path = turn as? ChangesFilter.Path
     // With a path filter the commit acts in the repository that holds the path: the thread's own, or one beside.
     val pathRoot = path?.let { repoOfPath(now.folder, it.path, now.others.map { other -> other.repo.root }) }
@@ -1490,7 +1491,7 @@ internal class ChangesTab(
     junkIgnoreLink.isVisible = false
     showMerge(null)
     // The one repository a press of Commit acts on: the one that was picked, else that of the row the user stands on.
-    val standing = (list.selectedValue as? ChangeRow.File)?.let { Path.of(now.folder, it.change.path).toString() } ?: (list.selectedValue as? ChangeRow.Pointer)?.root
+    val standing = (list.selectedValue as? ChangeRow.File)?.let { Path.of(now.folder, it.change.path).form() } ?: (list.selectedValue as? ChangeRow.Pointer)?.root
     val path = shown as? ChangesFilter.Path
     // With a path filter the commit acts in the repository that holds the path, on what the list shows of it.
     val target = if (path != null) repoOfPath(now.folder, path.path, several.map { it.repo.root })?.let { root -> several.firstOrNull { it.repo.root == root }?.repo }

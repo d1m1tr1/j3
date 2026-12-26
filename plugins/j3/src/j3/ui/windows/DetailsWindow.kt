@@ -381,7 +381,7 @@ internal class DetailsWindowFactory : ToolWindowFactory, DumbAware {
           }
         },
         showFolder = { state?.folder?.let { revealFolder(java.nio.file.Path.of(it)) } },
-        copyPath = { state?.folder?.let { copyText(it) } },
+        copyPath = { state?.folder?.let { copyText(j3.shownFullPath(it)) } },
         runCommand = { row ->
           val path = facts.project?.path
           if (threadId != null) controller.runScript(threadId, row.name, row.command)

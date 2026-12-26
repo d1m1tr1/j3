@@ -123,7 +123,7 @@ class ThreadStarter(
   /** The [Plan] of a start, or the [Started.Not] of why there is none. Reads the disk and git; makes nothing. */
   private fun plan(from: ThreadFacts, ask: StartAsk, mode: PermissionMode): Any {
     val starter = store.get(from.id) ?: return Started.Not(j3.talk.TOOLS_CLOSED)
-    val project = from.project.trimEnd('/').ifEmpty { "/" }
+    val project = j3.noEndSlash(from.project)
     // Looked at the moment of making: a folder moved since the starter began is no place for a thread.
     if (!Files.isDirectory(Path.of(project))) return Started.Not(REFUSED_PROJECT_GONE)
     val agents = offered()

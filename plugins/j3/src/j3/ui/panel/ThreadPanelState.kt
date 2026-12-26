@@ -124,13 +124,14 @@ fun startedText(createdAtMillis: Long, nowMillis: Long, turns: Int, zone: java.t
  * A folder as the panel shows it: the home folder as `~`, and a path longer than [max] cut at the front, where it
  * says least.
  */
-fun shortPath(path: String, home: String = System.getProperty("user.home"), max: Int = 44): String {
+fun shortPath(path: String, home: String = j3.userHome(), max: Int = 44, windows: Boolean = j3.agents.ON_WINDOWS): String {
   val short = when {
     path == home -> "~"
     path.startsWith("$home/") -> "~" + path.removePrefix(home)
     else -> path
   }
-  return if (short.length <= max) short else "…" + short.takeLast(max - 1)
+  val shown = j3.shownFullPath(short, windows)
+  return if (shown.length <= max) shown else "…" + shown.takeLast(max - 1)
 }
 
 /**

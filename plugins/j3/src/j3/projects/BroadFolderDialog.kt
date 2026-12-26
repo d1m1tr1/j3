@@ -18,7 +18,7 @@ enum class BroadAnswer { CHOOSE_INSIDE, ADD_ANYWAY, KEEP }
  * project that j3 has already ([existing]). Its title says why the folder is a poor project; the list says what j3
  * does with it. `Choose a Folder Inside…` is the default button. Reads nothing from the disk.
  */
-internal class BroadFolderDialog(project: Project?, path: String, broad: Broad, private val existing: Boolean, home: String = System.getProperty("user.home")) :
+internal class BroadFolderDialog(project: Project?, path: String, broad: Broad, private val existing: Boolean, home: String = j3.userHome()) :
   DialogWrapper(project, false) {
   private val question = broadQuestion(path, broad, home, existing)
 

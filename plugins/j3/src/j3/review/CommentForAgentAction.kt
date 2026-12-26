@@ -73,7 +73,7 @@ internal class CommentForAgentAction : AnAction(), DumbAware {
     }
     val lines = if (target.startLine == target.endLine) "line ${target.startLine}" else "lines ${target.startLine}–${target.endLine}"
     val text = Messages.showMultilineInputDialog(
-      project, "Comment on ${target.path}, $lines.\nIt goes to the thread \"${thread.title}\" in ${thread.workDir}.", "Comment for Agent", "", null, null,
+      project, "Comment on ${target.path}, $lines.\nIt goes to the thread \"${thread.title}\" in ${j3.shownFullPath(thread.workDir)}.", "Comment for Agent", "", null, null,
     )
     if (text.isNullOrBlank()) return
     sessions.comments.add(thread.id, target.path, target.startLine, target.endLine, target.quote, text.trim())

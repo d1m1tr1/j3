@@ -45,7 +45,7 @@ fun readSetupSkills(agentId: String, folder: String): List<SetupSkill> {
   val j3Home = System.getProperty("j3.home")
   val dev = devSetup?.takeIf { !j3Home.isNullOrBlank() }
   val setup = try {
-    setupReaderFor(dev?.first ?: agentId)?.read(setupHome(j3Home, System.getProperty("user.home")), dev?.second ?: java.nio.file.Path.of(folder))
+    setupReaderFor(dev?.first ?: agentId)?.read(setupHome(j3Home, j3.userHome()), dev?.second ?: java.nio.file.Path.of(folder))
   }
   catch (_: Exception) {
     null

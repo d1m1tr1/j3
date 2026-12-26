@@ -1,5 +1,6 @@
 package j3.workspaces
 
+import j3.form
 import j3.projects.J3Projects
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -358,7 +359,7 @@ class WorkspaceStore(
     val homeNow = runCatching { home.toRealPath() }.getOrNull()
     val real = realOf(normal)
     if (homeNow != null && real != null && inside(real, homeNow)) return null
-    return samePlace(normal.toString())
+    return samePlace(normal.form())
   }
 
   private fun inside(path: Path, folder: Path): Boolean = path.startsWith(folder)

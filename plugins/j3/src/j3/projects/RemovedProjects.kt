@@ -2,6 +2,7 @@ package j3.projects
 
 import com.intellij.openapi.diagnostic.logger
 import j3.J3Paths
+import j3.form
 import j3.workspaces.samePlace
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -88,7 +89,7 @@ fun hiddenByRemoval(threadProject: String?, removed: Set<String>): Boolean {
 }
 
 /** [path] without `.` and `..` segments or a slash at its end; as written when it is no path. Reads nothing. */
-private fun folderOf(path: String): String = samePlace(runCatching { Path.of(path).normalize().toString() }.getOrDefault(path))
+private fun folderOf(path: String): String = samePlace(runCatching { Path.of(path).normalize().form() }.getOrDefault(path))
 
 /** The threads of [threads] that the user and the agents may see: none of a folder of [removed]. */
 fun visibleThreads(threads: List<j3.threads.J3Thread>, removed: Set<String>): List<j3.threads.J3Thread> =

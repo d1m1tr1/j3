@@ -1,5 +1,6 @@
 package j3.projects
 
+import j3.form
 import j3.repos.RepoKind
 import j3.repos.ScanResult
 import j3.setup.AgentSetup
@@ -96,7 +97,7 @@ class FirstLookSources(
  * the parts fill in one after another. A part whose read fails is [Found.NotChecked]. Runs on IO.
  */
 fun firstLook(
-  folder: Path, agentId: String, sources: FirstLookSources = FirstLookSources(), fileLimit: Int = FIRST_LOOK_FILE_LIMIT, home: String = System.getProperty("user.home"),
+  folder: Path, agentId: String, sources: FirstLookSources = FirstLookSources(), fileLimit: Int = FIRST_LOOK_FILE_LIMIT, home: String = j3.userHome(),
 ): Flow<FirstLook> = flow {
   var look = FirstLook()
   emit(look)
@@ -105,7 +106,7 @@ fun firstLook(
     emit(FirstLook(Found.NotChecked, Found.NotChecked, Found.NotChecked, Found.NotChecked, Found.NotChecked, Found.NotChecked, Found.NotChecked))
     return@flow
   }
-  val scan = try { sources.scan(folder.toString()) } catch (_: Exception) { null }
+  val scan = try { sources.scan(folder.form()) } catch (_: Exception) { null }
   look = if (scan == null) look.copy(repos = Found.NotChecked, notReady = Found.NotChecked, changed = Found.NotChecked, worktrees = Found.NotChecked)
   else look.copy(
     repos = Found.Value(scan.repos.filter { it.initialised }.map { it.name }),
@@ -118,7 +119,7 @@ fun firstLook(
     val with = ArrayList<String>()
     var failed = false
     for (repo in scan.repos.filter { it.initialised }) {
-      val count = try { sources.changed(repo.root, folder.toString()) } catch (_: Exception) { null }
+      val count = try { sources.changed(repo.root, folder.form()) } catch (_: Exception) { null }
       if (count == null) { failed = true; break }
       files += count
       if (count > 0) with += repo.name
@@ -132,7 +133,7 @@ fun firstLook(
   emit(look)
   look = look.copy(commands = try {
     if (unreadable(folder, j3.actions.SUGGESTION_FILES)) throw java.io.IOException("a file of commands cannot be read")
-    val read = sources.suggestions(folder.toString())
+    val read = sources.suggestions(folder.form())
     val found = j3.actions.suggestScripts(read).filter { !it.runOnWorktreeCreate }.map { it.command }
     // The files the commands come from: each file alone gives what it declares.
     val sources = read.keys.filter { name -> j3.actions.suggestScripts(mapOf(name to read.getValue(name))).any { !it.runOnWorktreeCreate } }
@@ -143,7 +144,7 @@ fun firstLook(
   })
   emit(look)
   // A folder at or above the home folder, or a whole disk, is not counted: that would walk all of it.
-  val broad = broadFolder(folder.toString(), home) != null
+  val broad = broadFolder(folder.form(), home) != null
   look = look.copy(files = if (broad) Found.Value(FileCount(0, capped = false, mostly = null, broad = true))
                            else try { Found.Value(sources.files(folder, fileLimit)) } catch (_: Exception) { Found.NotChecked })
   emit(look)
@@ -153,7 +154,7 @@ fun firstLook(
  * How many files git counts as changed in the repository at [root]: uncommitted and untracked. A read-only command
  * that runs nothing the repository names ([j3.git.showGit]). Null when git could not say.
  */
-fun changedFiles(root: String, project: String = root, home: String = System.getProperty("user.home")): Int? {
+fun changedFiles(root: String, project: String = root, home: String = j3.userHome()): Int? {
   // No git of the added folder is run, wherever in it the repository is: [project] is the folder git must not be a file of.
   val status = j3.git.showGit(root, "status", "--porcelain", "-z", "--no-renames", untrackedFlag(root, "--untracked-files=all", home), "--ignore-submodules=dirty", folder = project)
   if (!status.ok) return null
@@ -173,14 +174,14 @@ private val KINDS = mapOf(
  * [maxFolders] folders too, as capped. [FileCount.mostly] is the kind more than half of the files are, by extension;
  * null when none is.
  */
-fun countFiles(folder: Path, limit: Int = FIRST_LOOK_FILE_LIMIT, maxFolders: Int = FIRST_LOOK_FOLDER_LIMIT, home: String = System.getProperty("user.home")): FileCount {
+fun countFiles(folder: Path, limit: Int = FIRST_LOOK_FILE_LIMIT, maxFolders: Int = FIRST_LOOK_FOLDER_LIMIT, home: String = j3.userHome()): FileCount {
   var count = 0
   var capped = false
   var folders = 0
   val kinds = HashMap<String, Int>()
   Files.walkFileTree(folder, object : SimpleFileVisitor<Path>() {
     override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-      if (dir != folder && (j3.repos.skippedByName(dir.fileName.toString()) || passedOver(dir.toString(), folder.toString(), home))) return FileVisitResult.SKIP_SUBTREE
+      if (dir != folder && (j3.repos.skippedByName(dir.fileName.toString()) || passedOver(dir.toString(), folder.form(), home))) return FileVisitResult.SKIP_SUBTREE
       if (++folders > maxFolders) {
         capped = true
         return FileVisitResult.TERMINATE

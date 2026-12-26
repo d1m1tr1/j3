@@ -33,6 +33,7 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.UserDataHolderBase
 import com.intellij.openapi.vfs.VirtualFile
+import j3.form
 import j3.ui.chat.HeadingLook
 import j3.ui.chat.MarkdownMessage
 import j3.ui.chat.PageMarkdown
@@ -221,10 +222,10 @@ internal class MarkdownPreview(private val file: VirtualFile, document: Document
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
           val folder = file.getUserData(OWNER)?.folder?.let { java.nio.file.Path.of(it) }?.takeIf { path.startsWith(it) }
             ?: j3.ui.chat.markdownFolder(path, j3.projects.J3Projects().list())
-          j3.ui.chat.MarkdownPlace(folder, path.parent ?: folder, project = folder.toString()) { target ->
+          j3.ui.chat.MarkdownPlace(folder, path.parent ?: folder, project = folder.form()) { target ->
             scope.launch(kotlinx.coroutines.Dispatchers.EDT) {
-              val from = file.getUserData(OWNER)?.takeIf { it.folder == folder.toString() && j3.threads.isHtmlPath(target.path) }
-              j3.ui.right.openInEditor(owner, folder.toString(), target.path, line = target.line, owner = from, html = true)
+              val from = file.getUserData(OWNER)?.takeIf { it.folder == folder.form() && j3.threads.isHtmlPath(target.path) }
+              j3.ui.right.openInEditor(owner, folder.form(), target.path, line = target.line, owner = from, html = true)
             }
           }
         }

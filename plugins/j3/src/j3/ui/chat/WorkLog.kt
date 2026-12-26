@@ -406,7 +406,7 @@ fun workLog(
       StepKind.COMMAND -> plain(homeShort(dropWord(start, "Run"), home), TARGET_LIMIT, oneLine = true)
       StepKind.READ, StepKind.EDIT ->
         if (path != null) {
-          plain(visible(shownPath(path, workDir, home).take(TITLE_LOOKED_AT)), TARGET_LIMIT, oneLine = true) + (if (others > 0) " +$others" else "") + (if (outside > 0) ", $outside outside" else "")
+          plain(visible(j3.shownFullPath(shownPath(path, workDir, home)).take(TITLE_LOOKED_AT)), TARGET_LIMIT, oneLine = true) + (if (others > 0) " +$others" else "") + (if (outside > 0) ", $outside outside" else "")
         }
         else plain(dropWord(start, "Read", "Edit", "Write", "Delete", "Move"), TARGET_LIMIT, oneLine = true)
       // The skill, and after it the plugin it is of: `brainstorming · Superpowers`.
@@ -642,8 +642,9 @@ private fun failedIn(row: WorkRow): Int = when (row) {
 /** What a command is for, as the rows show it: one line with each character visible. */
 internal fun shownDescription(text: String): String = plain(visible(text.take(TITLE_LOOKED_AT)), DESCRIPTION_LIMIT, oneLine = true)
 
-/** [shown] as [StepLine.path] has it: each character visible, in one line. Of a path longer than [TARGET_LIMIT] the end stays, after `…`. */
-private fun filePath(shown: String): String {
+/** [path] of [shownPath] as [StepLine.path] has it: each character visible, in one line. Of a path longer than [TARGET_LIMIT] the end stays, after `…`. */
+private fun filePath(path: String): String {
+  val shown = j3.shownFullPath(path)
   val text = plain(visible(shown.takeLast(TITLE_LOOKED_AT)), Int.MAX_VALUE, oneLine = true)
   if (shown.length <= TITLE_LOOKED_AT && text.length <= TARGET_LIMIT) return text
   val end = text.takeLast(TARGET_LIMIT)
@@ -651,7 +652,7 @@ private fun filePath(shown: String): String {
 }
 
 /** Whether a path as [shownPath] gives it is not in the thread's folder. */
-private fun isOutside(shown: String): Boolean = shown.startsWith("/") || shown.startsWith("~") || shown.startsWith("..")
+private fun isOutside(shown: String): Boolean = shown.startsWith("/") || j3.isWholePath(shown) || shown.startsWith("~") || shown.startsWith("..")
 
 /** The start of [text], enough for one line: nothing after it is looked at or copied. */
 private fun head(text: String): String = if (text.length > HEAD) text.substring(0, HEAD) else text
@@ -712,42 +713,31 @@ internal fun permissionNote(item: TranscriptItem.Permission): String {
  * [path] as a step shows it: inside [workDir], the part after it; under [home], `~/…`; anywhere else, the whole path.
  * A path that leaves the folder is shown where it really is, not with `..` in front.
  */
-fun shownPath(path: String, workDir: String?, home: String): String {
+fun shownPath(path: String, workDir: String?, home: String, windows: Boolean = j3.agents.ON_WINDOWS): String {
   // Too long to work on at a small cost: said as given, which is in full.
   if (path.length > PATH_LIMIT) return path
-  if (!path.startsWith("/")) {
-    // From the folder the agent works in, when that is known. Otherwise it is said as given.
-    val base = workDir?.takeIf { it.startsWith("/") && !path.startsWith("~") } ?: return path
-    return shownPath(base.trimEnd('/') + "/" + path, workDir, home)
+  val given = j3.pathForm(path, windows)
+  if (!j3.isWholePath(given, windows)) {
+    // From the folder the agent works in, when that is known. Otherwise it is said as given. `/x` is no path of Windows.
+    val base = workDir?.takeIf { j3.isWholePath(it, windows) && !given.startsWith("~") && !given.startsWith("/") } ?: return given
+    return shownPath(base.trimEnd('/') + "/" + given, workDir, home, windows)
   }
-  val full = normal(path)
-  val dir = workDir?.takeIf { it.startsWith("/") }?.let { normal(it) }
-  if (dir != null && dir != "/" && full.startsWith("$dir/")) return full.substring(dir.length + 1)
-  val user = home.takeIf { it.startsWith("/") }?.let { normal(it) }
-  if (user != null && user != "/") {
+  val full = j3.plainPath(given, windows)
+  // A root ends in a slash: what lies in one is said in full.
+  val dir = workDir?.takeIf { j3.isWholePath(it, windows) }?.let { j3.plainPath(it, windows) }?.takeUnless { it.endsWith("/") }
+  if (dir != null && full.startsWith("$dir/")) return full.substring(dir.length + 1)
+  val user = home.takeIf { j3.isWholePath(it, windows) }?.let { j3.plainPath(it, windows) }?.takeUnless { it.endsWith("/") }
+  if (user != null) {
     if (full == user) return "~"
     if (full.startsWith("$user/")) return "~" + full.substring(user.length)
   }
   return full
 }
 
-/** An absolute path without `.`, `..` and doubled slashes, worked out from its text alone. */
-private fun normal(path: String): String {
-  val parts = ArrayList<String>()
-  for (part in path.split('/')) {
-    when (part) {
-      "", "." -> {}
-      ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
-      else -> parts += part
-    }
-  }
-  return "/" + parts.joinToString("/")
-}
-
 /** [command] with the home folder written `~`, wherever it stands as the start of a path. */
 private fun homeShort(command: String, home: String): String {
   val user = home.trimEnd('/')
-  if (!user.startsWith("/") || user.length < 2) return command
+  if (!j3.isWholePath(user) || user.length < 2) return command
   val head = if (command.length > TARGET_LIMIT * 8) command.substring(0, TARGET_LIMIT * 8) else command
   val out = StringBuilder(head.length)
   var at = 0

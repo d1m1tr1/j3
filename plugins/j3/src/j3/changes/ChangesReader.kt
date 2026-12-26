@@ -134,7 +134,7 @@ class ChangesReader(
   /** The most git may print for one list. A list that is longer is a problem, not a part of a list. */
   private val maxOutputBytes: Int = j3.git.GIT_MAX_OUTPUT_BYTES,
   /** The home folder: a repository at it, or above it, has its untracked files left out ([j3.projects.untrackedFlag]). */
-  private val userHome: String = System.getProperty("user.home"),
+  private val userHome: String = j3.userHome(),
 ) {
   /** A seam for tests: runs after the files were looked at and before they are read to be compared with a snapshot. */
   internal var beforeHash: (() -> Unit)? = null
@@ -151,7 +151,7 @@ class ChangesReader(
    */
   fun readUncommitted(workDir: String, showJunk: Boolean = false): ThreadChanges = gitTurn(workDir) { turn ->
     try {
-      if (!turn.isRepository) return@gitTurn ThreadChanges(emptyList(), "$workDir is not a git repository.")
+      if (!turn.isRepository) return@gitTurn ThreadChanges(emptyList(), "${j3.shownFullPath(workDir)} is not a git repository.")
       val head = showGit(workDir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", turn = turn)
       if (!head.ok) {
         // No commit yet: every file is new, so the empty tree is what they are compared with.
@@ -206,7 +206,7 @@ class ChangesReader(
   fun readBranch(workDir: String, baseBranch: String, showJunk: Boolean = false): ThreadChanges = gitTurn(workDir) { turn ->
     fun problem(text: String) = ThreadChanges(emptyList(), text)
     try {
-      if (!turn.isRepository) return@gitTurn problem("$workDir is not a git repository.")
+      if (!turn.isRepository) return@gitTurn problem("${j3.shownFullPath(workDir)} is not a git repository.")
       // Said without the name: it is not a name to show either.
       if (!isBranchName(baseBranch)) return@gitTurn problem(BASE_NOT_NAMED)
       val tip = branchTip(turn, baseBranch) ?: return@gitTurn problem("The branch $baseBranch is gone, so there is nothing to compare with.")
@@ -296,7 +296,7 @@ class ChangesReader(
     fun problem(text: String) = ThreadChanges(emptyList(), text)
     try {
       // First, because it explains the other two: a folder that is not a repository has no starting commit either.
-      if (!turn.isRepository) return problem("$workDir is not a git repository.")
+      if (!turn.isRepository) return problem("${j3.shownFullPath(workDir)} is not a git repository.")
       if (baseCommit == null) return problem("This thread has no starting point recorded, so its changes cannot be listed.")
       // A commit id and nothing else: this value goes onto git's command line.
       if (!COMMIT_ID.matches(baseCommit)) return problem("This thread's starting point is not a commit id, so its changes cannot be listed.")
