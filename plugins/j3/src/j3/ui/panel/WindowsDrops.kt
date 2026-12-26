@@ -23,6 +23,17 @@ internal fun shellQuotes(command: List<String>?, windows: Boolean): ShellQuotes?
 }
 
 /**
+ * [command], one of a project, as it is typed into the shell started with [shell]. The PowerShell that comes with Windows
+ * does not know `&&` and `||`, which such commands are full of: there `cmd` runs the line, as it does for npm's scripts.
+ * That PowerShell hands the quotes in the line on as they stand, and `/s` takes away only the pair around it.
+ */
+internal fun projectCommandLine(command: String, shell: List<String>?, windows: Boolean): String {
+  val program = shell?.firstOrNull()?.replace('\\', '/')?.lowercase()?.substringAfterLast('/')?.removeSuffix(".exe")
+  if (!windows || program != "powershell" || "&&" !in command && "||" !in command) return command
+  return "cmd /d /s /c '" + command.map { if (it in POWERSHELL_QUOTES) "$it$it" else "$it" }.joinToString("") + "'"
+}
+
+/**
  * [names], whole paths of Windows, as they are typed into a shell of [quotes]: each quoted, a space after it, and no line
  * end. Null when one has a character that this shell reads as something else also in quotes: `%` in cmd.
  */

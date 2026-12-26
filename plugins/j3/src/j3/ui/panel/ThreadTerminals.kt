@@ -198,8 +198,10 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
     terminal.widget.ttyConnectorAccessor.executeWithTtyConnector { connector ->
       val shell = org.jetbrains.plugins.terminal.ShellTerminalWidget.getProcessTtyConnector(connector)?.process?.toHandle()
       scope.launch(Dispatchers.IO) { j3.power.awaitQuietShell { shell != null && shell.isAlive && shell.children().findAny().isPresent } }.invokeOnCompletion { ended() }
+      // Which shell it is, is known once it runs.
+      val program = (com.intellij.terminal.JBTerminalWidget.asJediTermWidget(terminal.widget) as? org.jetbrains.plugins.terminal.ShellTerminalWidget)?.shellCommand
+      terminal.widget.sendCommandToExecute(projectCommandLine(command, program, j3.agents.ON_WINDOWS))
     }
-    terminal.widget.sendCommandToExecute(command)
   }
 
   /** What the next terminal is started with in place of a shell: taken by [start]. On the UI thread. */

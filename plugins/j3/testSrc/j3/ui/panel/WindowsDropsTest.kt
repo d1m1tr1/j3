@@ -11,6 +11,16 @@ import org.junit.jupiter.api.condition.OS
 /** Files dropped on a terminal of Windows: quoted as the shell that runs there reads it. */
 class WindowsDropsTest {
   @Test
+  fun `a project's command with && goes through cmd in the PowerShell of Windows, and nowhere else`() {
+    val old = listOf("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-NoExit")
+    assertEquals("cmd /d /s /c 'npm install && npm test'", projectCommandLine("npm install && npm test", old, windows = true))
+    assertEquals("cmd /d /s /c 'echo \"a b\" || echo it''s'", projectCommandLine("echo \"a b\" || echo it's", old, windows = true))
+    assertEquals("npm test", projectCommandLine("npm test", old, windows = true))
+    for (shell in listOf(listOf("pwsh.exe"), listOf("cmd.exe"), listOf("C:\\Program Files\\Git\\bin\\bash.exe"), null)) assertEquals("a && b", projectCommandLine("a && b", shell, windows = true))
+    assertEquals("a && b", projectCommandLine("a && b", listOf("powershell"), windows = false))
+  }
+
+  @Test
   fun `the shell is known by its program, and one that is not known gets nothing`() {
     fun quotes(vararg command: String) = shellQuotes(command.toList(), windows = true)
     assertEquals(ShellQuotes.POWERSHELL, quotes("powershell.exe"))
