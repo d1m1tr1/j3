@@ -373,6 +373,28 @@ class ThreadSessionNotesTest {
   }
 
   @Test
+  fun `the words about the tools come after a summary also where the notes do not, and wait for a message that can have them`() = withTempHome {
+    agentTest { background ->
+      val f = toolFixture(background, keepsNotes = false) { toolWords }
+      // A command of the agent's own keeps its place at the start: the next message has them.
+      f.session.send("/compact")
+      f.session.send("markdown")
+      assertEquals(listOf("/compact", "$toolWords\n\nmarkdown"), f.sent.toList())
+      f.session.send("markdown")
+      assertEquals("markdown", f.sent.last())
+      // The context falls to under half in this turn.
+      f.store.update(f.id) { it.copy(usage = j3.usage.ThreadUsage(150_000, 200_000)) }
+      f.session.send("usage")
+      assertEquals("usage", f.sent.last())
+      f.session.send("/compact")
+      f.session.send("markdown")
+      assertEquals("$toolWords\n\nmarkdown", f.sent.last())
+      f.session.send("markdown")
+      assertEquals("markdown", f.sent.last())
+    }
+  }
+
+  @Test
   fun `with the switch off no command is reminded of, and with it on again the next message does`() = withTempHome {
     agentTest { background ->
       var on = false

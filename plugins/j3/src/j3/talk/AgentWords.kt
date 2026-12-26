@@ -37,8 +37,22 @@ internal fun longCommandWords(agentId: String?): String? = when (agentId) {
 }
 
 /**
- * How long a command of the agent held the last turn of [items], in milliseconds: from the last call that began beside
- * it to its end. A command that the user was asked about does not count, because the time holds their answer too, nor
+ * What of [tools] the instructions of [thread] name: not what would be refused as the thread is now. Without a [repo] on
+ * GitHub there is no run and no issue, in Plan no issue is changed, and without a reviewer nobody gives a second opinion.
+ */
+internal fun worthTelling(tools: Set<String>, thread: j3.threads.J3Thread, repo: () -> String?): Set<String> {
+  val github = waitToolNames + issueToolNames
+  return buildSet {
+    addAll(tools)
+    if (tools.any { it in github } && repo().isNullOrBlank()) removeAll(github)
+    if (thread.permissionMode == j3.permissions.PermissionMode.PLAN) remove(TOOL_ISSUE_CHANGE)
+    if (thread.reviewer == null) remove(TOOL_ASK_REVIEWER)
+  }
+}
+
+/**
+ * How long a command of the agent held the last turn of [items], in milliseconds: from the end of the last call that ran
+ * beside it to its own. A second command beside it holds the turn as well: that one counts from its start. A command that the user was asked about does not count, because the time holds their answer too, nor
  * does one of a subagent. Zero for none.
  */
 internal fun heldByCommand(items: List<TranscriptItem>): Long {
@@ -49,7 +63,11 @@ internal fun heldByCommand(items: List<TranscriptItem>): Long {
     val start = call.startedAt
     val end = call.endedAt
     if (call.kind != "execute" || start == null || end == null || call.key in asked) 0L
-    else end - calls.mapNotNull { it.startedAt }.filter { it in start..end }.max()
+    else end - calls.maxOf { other ->
+      val began = other.startedAt
+      if (began == null || began > end) start
+      else (if (other.kind == "execute") began else other.endedAt ?: end).coerceIn(start, end)
+    }
   } ?: 0L
 }
 

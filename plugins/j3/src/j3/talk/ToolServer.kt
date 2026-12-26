@@ -101,6 +101,9 @@ interface TalkHost {
   /** Why [tool] is refused in the thread [id] because that is a review, by the thread as it is stored now; null when it is not. Asked first. */
   fun refusedInReview(id: String, tool: String): String? = null
 
+  /** Those of the [tools] that would be refused as [self] is now: the instructions do not recommend them. */
+  fun notTold(self: ThreadFacts): Set<String> = emptySet()
+
   /** Whether j3 keeps the computer awake while agents work, so that they need not. */
   fun keepsAwake(): Boolean = false
 
@@ -623,7 +626,7 @@ private fun handleLine(line: String, threadId: String, host: TalkHost, gate: Cal
       peer?.initialize()
       val asked = (params["protocolVersion"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.length <= 20 }
       val self = try { host.facts(threadId) } catch (_: Exception) { null }
-      val allowed = try { self?.let(host::tools).orEmpty() } catch (_: Exception) { emptySet() }
+      val allowed = try { self?.let { host.tools(it) - host.notTold(it) }.orEmpty() } catch (_: Exception) { emptySet() }
       val instructions = toolInstructions(allowed, self?.isReview == true, self?.identity?.id, host.keepsAwake())
       reply(id, buildJsonObject {
         put("protocolVersion", asked ?: PROTOCOL)

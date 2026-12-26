@@ -73,7 +73,7 @@ class AgentWordsTest {
       for (agent in listOf("antigravity", "my-agent")) {
         val id = of(agent)
         val self = talk.facts(id)!!
-        assertEquals("$TOOLS_MARK ${toolInstructions(talk.tools(self), false, agent, awake = true)}", talk.toolWords(id))
+        assertEquals("$TOOLS_MARK ${toolInstructions(talk.tools(self) - talk.notTold(self), false, agent, awake = true)}", talk.toolWords(id))
         assertFalse("\n\n" in talk.toolWords(id)!!, "one piece, so that it ends at the first empty line")
       }
       assertNull(talk.toolWords("gone"))
@@ -81,6 +81,39 @@ class AgentWordsTest {
     finally {
       talk.close()
     }
+  }
+
+  @Test
+  fun `a tool that would be refused in this thread is not recommended, and is there all the same`() = withTempHome { home ->
+    val store = ThreadStore()
+    var repo: String? = null
+    val talk = TalkService(store, home, agentName = { it }, deliverer = { _, _, _, _, _ -> null }, levels = { Level.OFF }, artifactsEnabled = true, issuesEnabled = true, waitRepo = { repo })
+    try {
+      val id = store.create("/repo", "my-agent", null, "a").id
+      val self = talk.facts(id)!!
+      val there = talk.tools(self)
+      assertTrue(there.containsAll(listOf(TOOL_WAIT_FOR, TOOL_ISSUE_LIST, TOOL_ISSUE_CHANGE)), "$there")
+      // No repository on GitHub: no run to wait for, and no issue.
+      talk.toolWords(id)!!.let { words -> for (name in waitToolNames + issueToolNames) assertFalse(name in words, words) }
+      repo = "acme/api"
+      talk.toolWords(id)!!.let { words -> for (name in listOf(TOOL_WAIT_FOR, TOOL_ISSUE_LIST, TOOL_ISSUE_CHANGE)) assertTrue(name in words, words) }
+      // Plan changes no issue.
+      store.update(id) { it.copy(permissionMode = j3.permissions.PermissionMode.PLAN) }
+      talk.toolWords(id)!!.let { words -> assertTrue(TOOL_ISSUE_LIST in words && TOOL_ISSUE_CHANGE !in words, words) }
+      assertEquals(there, talk.tools(self))
+    }
+    finally {
+      talk.close()
+    }
+  }
+
+  @Test
+  fun `a second opinion is recommended only where the user picked a reviewer`() {
+    val all = setOf(TOOL_SHOW_FILE, TOOL_ASK_REVIEWER)
+    val thread = j3.threads.J3Thread("a", "A", "/repo", "my-agent", modelId = null, sessionId = null, createdAt = 1, updatedAt = 1)
+    assertEquals(setOf(TOOL_SHOW_FILE), worthTelling(all, thread) { "acme/api" })
+    val picked = thread.copy(reviewer = j3.threads.ReviewerPick(j3.threads.AgentIdentity("codex"), "Codex"))
+    assertEquals(all, worthTelling(all, picked) { "acme/api" })
   }
 
   @Test
@@ -127,6 +160,12 @@ class AgentWordsTest {
   fun `what did not hold the turn is no reason for a reminder`() {
     // The agent went on beside it, and the rest was short.
     assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 22), call("b", 18, 19, "read"))))
+    // Another call was on the way almost to its end: alone it held the turn for seconds. A second command holds it as well.
+    assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 22), call("b", 11, 21, "fetch"))))
+    assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 22), call("b", 9, 21, "fetch"))))
+    assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 22), call("b", 11, null, "fetch"))))
+    assertTrue(commandReminder("claude", listOf(user(1), call("a", 10, 22), call("b", 11, 21))) != null)
+    assertTrue(commandReminder("claude", listOf(user(1), call("b", 8, 9, "fetch"), call("a", 10, 22))) != null)
     // Not a command, one that still runs, one of a subagent.
     assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 22, "fetch"))))
     assertNull(commandReminder("claude", listOf(user(1), call("a", 10, null))))

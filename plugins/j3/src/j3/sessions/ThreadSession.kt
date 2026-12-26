@@ -1460,6 +1460,9 @@ class ThreadSession(
   /** Counts the presses of Stop, so a message that was on its way to the agent during one waits after it. Written under [gate]. */
   @Volatile private var stops = 0
 
+  /** The agent began a session, or its context was summarised, and it was not told of j3's tools since. */
+  @Volatile private var toolWordsDue = false
+
   /** How many Stops of the user are noted with the thread and do not count in [stops] yet. */
   private val stopping = AtomicInteger()
 
@@ -3559,6 +3562,8 @@ class ThreadSession(
     lateinit var mask: (String) -> String
     var notes: NotesNote? = null
     var notesResult: Continuation.Notes? = null
+    /** The message carries the words about j3's tools. */
+    var toolsTold = false
     var preface: String? = null
     var rules: j3.permissions.rules.ProjectRules? = null
     var offered: j3.threads.SentHandover? = null
@@ -4034,7 +4039,9 @@ class ThreadSession(
     // Its tools, at the same moments, for an agent that does not read their instructions; and what a long command of the last turn cost.
     val plain = from != null || !text.trimStart().startsWith("/")
     val begins = run.first || (anew && !resumed)
-    val toolWords = if (plain && (notes != null || begins) && talkTools != null) talk.toolWords(threadId) else null
+    // Kept until a message can have them: the notes are not told of in each thread, and a command of the agent's own takes nothing in front of it.
+    if (begins) toolWordsDue = true
+    val toolWords = if (plain && (notes != null || toolWordsDue) && talkTools != null) talk.toolWords(threadId) else null
     val reminder = if (plain && !begins && talk.reminds()) j3.talk.commandReminder(asked.agentId, shownBefore) else null
     // The project's rules, read now from its own j3.json: in front of the first message this agent session gets,
     // and again when they changed since. Not in front of a command of the agent's own, which must stand at the start.
@@ -4097,6 +4104,7 @@ class ThreadSession(
     run.mask = mask
     run.notes = notes
     run.notesResult = notesResult
+    run.toolsTold = toolWords != null
     run.preface = preface
     run.rules = rules
     run.offered = offered
@@ -4221,6 +4229,7 @@ class ThreadSession(
       // Before the sender is told: `Continue` and a word of the user begin the count anew there.
       if (run.parts.all { withoutUser(it.pending) }) store.note(threadId) { j3.threads.turnWithoutUser(it) }
       run.onAccepted()
+      if (run.toolsTold) toolWordsDue = false
       if (preface != null && rules != null) {
         rulesSentOn = connection to preface
         // The line under the message says the rules went with it.
@@ -5023,7 +5032,9 @@ class ThreadSession(
           val usedBefore = store.get(threadId)?.usage?.used
           val merged = event.usage.after(store.get(threadId)?.usage)
           // A context that fell to under half was summarised: the agent is pointed to its notes with the next message.
-          if (j3.threads.summarised(usedBefore, merged.used)) store.update(threadId) { if (it.notesTold && it.notesDue == null) it.copy(notesDue = NOTES_DUE_SUMMARY) else it }
+          val summarised = j3.threads.summarised(usedBefore, merged.used)
+          if (summarised) toolWordsDue = true
+          if (summarised) store.update(threadId) { if (it.notesTold && it.notesDue == null) it.copy(notesDue = NOTES_DUE_SUMMARY) else it }
           // Agents repeat themselves; an update that changes nothing is not written to disk again.
           if (merged != store.get(threadId)?.usage) store.update(threadId) { it.copy(usage = merged) }
         }

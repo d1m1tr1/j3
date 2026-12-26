@@ -1231,6 +1231,12 @@ class TalkService(
 
   override fun keepsAwake(): Boolean = awake()
 
+  override fun notTold(self: ThreadFacts): Set<String> {
+    val thread = store.get(self.id) ?: return emptySet()
+    val all = tools(self)
+    return all - worthTelling(all, thread) { waitRepo(thread) }
+  }
+
   override fun reminds(): Boolean = remind()
 
   override fun toolWords(threadId: String): String? {
@@ -1238,7 +1244,7 @@ class TalkService(
     val self = facts(threadId) ?: return null
     val agentId = store.get(threadId)?.agentId ?: return null
     if (readsInstructions(agentId)) return null
-    val allowed = tools(self).ifEmpty { return null }
+    val allowed = (tools(self) - notTold(self)).ifEmpty { return null }
     return "$TOOLS_MARK " + toolInstructions(allowed, self.isReview, agentId, keepsAwake())
   }
 

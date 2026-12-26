@@ -212,7 +212,7 @@ class AskQuestionsTest {
         val id = store.create("/repo", "worker", null, "List").id
         val thread = store.update(id) { it.copy(state = ThreadState.WORKING, turnStartedAt = 10L) }
         var gone = emptySet<String>()
-        TalkService(store, home, { it }, { _, _, _, _, _ -> error("no") }, levels = { Level.OFF }, browserTurn = { 1L }, artifactsEnabled = true, removed = { gone }).use { talk ->
+        TalkService(store, home, { it }, { _, _, _, _, _ -> error("no") }, levels = { Level.OFF }, browserTurn = { 1L }, artifactsEnabled = true, removed = { gone }, waitRepo = { "acme/api" }).use { talk ->
           val handle = talk.toolsFor(thread)!!
           val ch = java.nio.channels.SocketChannel.open(java.net.StandardProtocolFamily.UNIX).apply {
             connect(java.net.UnixDomainSocketAddress.of(talkSocket(home, id)))
