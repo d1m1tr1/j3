@@ -94,17 +94,23 @@ internal fun screenForLog(text: String): String = linesOf(text).takeLast(18).joi
 internal val VISIT_REAL_AGENTS = listOf("claude", "codex")
 internal val VISIT_STAND_IN_WAYS = listOf("answers", "silent", "ends")
 
+/** Those of the [names] of the app's environment that the shell of a running agent leaves there, sorted: the real program would take itself for a part of that one. */
+internal fun visitInherited(names: Set<String>): List<String> =
+  names.filter { it == "CLAUDECODE" || it == "CLAUDE_CODE_SESSION_ID" || it == "CLAUDE_CODE_CHILD_SESSION" || it == "CLAUDE_CODE_ENTRYPOINT" || it == "CODEX_THREAD_ID" }.sorted()
+
 /**
  * Why `visit-real` with [words] does not run in this home; null when it does. [realMade]: a real run sent a message here.
  * [standInLeft]: a rehearsal was cut off here, and its made-up adapter can still be in the place of the real one.
+ * [inherited]: what the app has of an agent whose shell started it ([visitInherited]).
  */
-internal fun visitRealProblem(words: List<String>, realMade: Boolean, standInLeft: Boolean): String? {
+internal fun visitRealProblem(words: List<String>, realMade: Boolean, standInLeft: Boolean, inherited: List<String> = emptyList()): String? {
   val real = words.size == 1 && words[0] in VISIT_REAL_AGENTS
   val standIn = words.firstOrNull() == "stand-in" && words.size <= 2 && (words.getOrNull(1) ?: "answers") in VISIT_STAND_IN_WAYS
   return when {
     !real && !standIn -> "say claude, codex, or stand-in [${VISIT_STAND_IN_WAYS.joinToString("|")}]"
     realMade -> "a real run was made in this home already: take a new home"
     real && standInLeft -> "a rehearsal was cut off in this home: take a new home"
+    real && inherited.isNotEmpty() -> "the app was started from the shell of an agent (${inherited.joinToString()}): start it from a clean one"
     else -> null
   }
 }

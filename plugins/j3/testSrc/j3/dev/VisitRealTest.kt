@@ -102,4 +102,16 @@ class VisitRealTest {
     assertNull(devOnlyProblem("visit-real claude", "/Users/me/.j3-dev-visit", "/Users/me") { it })
     assertTrue(devLimitMs("visit-real claude") >= 900_000)
   }
+
+  @Test
+  fun `an app that was started from the shell of an agent makes no real run`() {
+    val inherited = visitInherited(setOf("PATH", "HOME", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTHROPIC_API_KEY"))
+    // Where the user keeps an agent's things and how they sign in is theirs, and stays.
+    assertEquals(listOf("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"), inherited)
+    val why = visitRealProblem(listOf("claude"), realMade = false, standInLeft = false, inherited = inherited)
+    assertTrue("CLAUDECODE" in why.orEmpty(), "$why")
+    assertNotNull(visitRealProblem(listOf("codex"), realMade = false, standInLeft = false, inherited = inherited))
+    // A rehearsal speaks to nobody.
+    assertNull(visitRealProblem(listOf("stand-in"), realMade = false, standInLeft = false, inherited = inherited))
+  }
 }

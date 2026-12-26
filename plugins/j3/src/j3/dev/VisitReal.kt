@@ -63,7 +63,7 @@ internal suspend fun visitReal(project: Project, words: List<String>, remember: 
   devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return "not run: $it" }
   if (!running.compareAndSet(false, true)) return "not run: another one runs"
   try {
-    visitRealProblem(words, Files.exists(realMark()), Files.exists(visitStandInMark()))?.let { return "not run: $it" }
+    visitRealProblem(words, Files.exists(realMark()), Files.exists(visitStandInMark()), visitInherited(j3.agents.agentEnv().keys))?.let { return "not run: $it" }
     val real = words[0] in VISIT_REAL_AGENTS
     val standIn = if (real) null else VisitStandIn(words.getOrNull(1) ?: "answers")
     val settings = J3SettingsService.getInstance()
