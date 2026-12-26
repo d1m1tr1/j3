@@ -273,6 +273,31 @@ class FirstStepsModelTest {
   }
 
   @Test
+  fun `a computer without git is told so, and not that git could not be read`() = withTempHome { home ->
+    agentTest { background ->
+      val notes = Files.createDirectories(home.toRealPath().resolve("notes"))
+      val before = j3.git.searchPathForGit
+      j3.git.searchPathForGit = "${Files.createDirectories(home.resolve("no-git"))}"
+      try {
+        val f = fixture(background, home, notes)
+        f.model.readRowAgain().join()
+        val none = f.model.await { it.newThread?.gitUnread == true }
+        assertTrue(none.newThread!!.gitMissing)
+        assertEquals(PlaceKind.NO_GIT, placeParts(none.newThread!!, cloning = false).kind)
+        assertTrue(none.firstSteps!!.gitMissing)
+        // Git came, and it is asked again.
+        j3.git.searchPathForGit = before
+        f.model.readRowAgain().join()
+        val there = f.model.await { it.newThread?.gitUnread == false }
+        assertFalse(there.newThread!!.gitMissing || there.firstSteps!!.gitMissing)
+      }
+      finally {
+        j3.git.searchPathForGit = before
+      }
+    }
+  }
+
+  @Test
   fun `Initialise git runs no git that lies in the folder`() = withTempHome { home ->
     agentTest { background ->
       val notes = home.toRealPath().resolve("notes")

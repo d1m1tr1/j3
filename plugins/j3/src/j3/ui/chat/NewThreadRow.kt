@@ -34,6 +34,8 @@ data class NewThreadChoices(
   val checkoutBranch: String? = null,
   /** Git could not be read in the folder: whether it is a repository is not known, and no place is on offer until it is. */
   val gitUnread: Boolean = false,
+  /** Git could not be read because this computer has none. */
+  val gitMissing: Boolean = false,
   /** The checkout of a repository is on no branch: no worktree is offered from it, and no branch is promised. */
   val detached: Boolean = false,
   /** The model the agent last reported before a choice. This can change when the agent starts. */
@@ -53,7 +55,7 @@ fun worktreeHalf(row: NewThreadChoices): Pair<Boolean, String> = if (row.detache
 fun isDetached(isRepository: Boolean, unread: Boolean, onNoBranch: Boolean?): Boolean = isRepository && !unread && onNoBranch == true
 
 /** What the place part of the row is: nothing (no project), the words `this folder`, the two fixed choices, a wait for a clone, or a git that could not be read. */
-enum class PlaceKind { NONE, THIS_FOLDER, CHOICE, CLONING, UNREAD }
+enum class PlaceKind { NONE, THIS_FOLDER, CHOICE, CLONING, UNREAD, NO_GIT }
 
 /** The place part of the row: its [kind]; for This checkout the branch it is [on]; for New worktree [from] and the base branch. */
 data class PlaceParts(val kind: PlaceKind, val on: String? = null, val from: Boolean = false)
@@ -62,7 +64,7 @@ data class PlaceParts(val kind: PlaceKind, val on: String? = null, val from: Boo
 fun placeParts(row: NewThreadChoices, cloning: Boolean): PlaceParts = when {
   cloning -> PlaceParts(PlaceKind.CLONING)
   row.project == SCRATCH_PROJECT -> PlaceParts(PlaceKind.NONE)
-  row.gitUnread -> PlaceParts(PlaceKind.UNREAD)
+  row.gitUnread -> PlaceParts(if (row.gitMissing) PlaceKind.NO_GIT else PlaceKind.UNREAD)
   !row.canWorktree -> PlaceParts(PlaceKind.THIS_FOLDER)
   row.worktree -> PlaceParts(PlaceKind.CHOICE, from = true)
   else -> PlaceParts(PlaceKind.CHOICE, on = row.checkoutBranch)

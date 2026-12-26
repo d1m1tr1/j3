@@ -78,6 +78,9 @@ const val BRANCH_NAMED_LATER = "j3/…named from the prompt"
 /** What the row says when git could not be read in the folder of the project. */
 const val GIT_UNREAD = "git could not be read"
 
+/** What the row says on a computer without git. */
+const val GIT_MISSING = "Git is not installed"
+
 /** What the base chooser says for no base branch. */
 const val WHERE_CHECKOUT_IS = "where the checkout is"
 
@@ -252,8 +255,8 @@ internal fun WhereLine(
     when (parts.kind) {
       PlaceKind.NONE -> {}
       // Whether the folder is a repository is not known: no place is offered, and none is said to be missing.
-      PlaceKind.UNREAD -> {
-        word("· $GIT_UNREAD ·")
+      PlaceKind.UNREAD, PlaceKind.NO_GIT -> {
+        word("· ${if (parts.kind == PlaceKind.NO_GIT) GIT_MISSING else GIT_UNREAD} ·")
         Text(TRY_AGAIN, color = Kit.colors.link, style = Kit.type.secondary, maxLines = 1, softWrap = false,
              modifier = Modifier.align(Alignment.CenterVertically).clickable(onClick = onRetry))
       }

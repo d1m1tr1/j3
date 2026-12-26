@@ -22,6 +22,12 @@ const val RAN_NOTHING = "j3 ran nothing from this folder: no hooks, no scripts. 
 /** The amber line of a folder without git. */
 const val NO_GIT_LINE = "This folder is not a git repository. An agent's edits cannot be shown as changes or taken back from here."
 
+/** The amber line on a computer that has no git. */
+const val NO_GIT_PROGRAM_LINE = "Git is not installed. Without it j3 cannot show an agent's edits as changes, take them back or make worktrees. After you install it, start j3 again."
+
+/** Where the makers of git offer it for each system. */
+const val GET_GIT_PAGE = "https://git-scm.com/downloads"
+
 /** What `Initialise git…` asks before it runs. */
 const val INIT_GIT_QUESTION = "Run git init in this folder? No commit is made, and nothing else is changed."
 
@@ -166,6 +172,8 @@ fun firstStepRows(look: FirstLook): List<StepRow> {
  */
 data class FirstStepsState(
   val name: String, val folder: String, val added: String?, val look: FirstLook?, val clone: j3.projects.CloneTabState? = null, val initProblem: String? = null,
+  /** This computer has no git: [NO_GIT_PROGRAM_LINE] stands for the offer to initialise one. */
+  val gitMissing: Boolean = false,
 )
 
 internal fun firstStepsWarningGround(colors: KitColors) = colors.warning.copy(alpha = 0.08f).compositeOver(colors.surfaceIsland)

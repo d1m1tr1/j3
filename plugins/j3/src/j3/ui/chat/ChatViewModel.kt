@@ -521,6 +521,8 @@ class ChatViewModel(
     val path: String, val scratch: Boolean, val isRepository: Boolean, val branches: List<String>, val current: String? = null,
     /** Git could not be read: whether the folder is a repository, or whether its checkout is on a branch, is not known. */
     val unread: Boolean = false,
+    /** It could not be read because no git is on this computer. */
+    val missing: Boolean = false,
     /** Git said that the checkout is on no branch. */
     val detached: Boolean = false,
   )
@@ -1693,8 +1695,12 @@ class ChatViewModel(
     // No branch named: git is asked whether the checkout is on none. No answer is not "on none": then nothing is known, and no place is offered.
     val onNoBranch = if (repository && current == null) worktrees.detached(path) else false
     rowFacts = RowFacts(path, scratch, repository, if (repository) runCatching { worktrees.branches(path) }.getOrDefault(emptyList()) else emptyList(), current,
-                        unread = read == j3.worktrees.RepositoryRead.UNREAD || onNoBranch == null, detached = onNoBranch == true)
+                        unread = read == j3.worktrees.RepositoryRead.UNREAD || onNoBranch == null, missing = read == j3.worktrees.RepositoryRead.UNREAD && noGitFor(path),
+                        detached = onNoBranch == true)
   }
+
+  /** Whether this computer has no git to look at the folder [path] with. One that was passed over for its place is not "none". */
+  private fun noGitFor(path: String): Boolean = j3.git.displayGit(path).let { it.path == null && !it.refused }
 
   /** True once the thread has a message, or is about to: from then on where it works and who answers stay as they are. */
   private fun hasMessages(thread: J3Thread, items: List<TranscriptItem>): Boolean =
@@ -2619,7 +2625,7 @@ class ChatViewModel(
       thread, hasMessages(thread, all), look.projects, facts.isRepository, facts.branches, facts.scratch,
       if (agents.isEmpty()) listOf(thread.agentId to agentName) else agents.map { it.id to it.name },
       detached = isDetached(facts.isRepository, facts.unread, facts.detached),
-    ).copy(checkoutBranch = facts.current, gitUnread = facts.unread, lastReportedModel = chosen(models, kept?.current)?.label)
+    ).copy(checkoutBranch = facts.current, gitUnread = facts.unread, gitMissing = facts.missing, lastReportedModel = chosen(models, kept?.current)?.label)
     val first = thread?.let { firstStepsOf(it, all) }
     // Under the box of a thread that has no message, once its project has a thread to start from.
     val source = if (thread == null || facts == null || row?.locked != false || first != null) null
@@ -2771,6 +2777,7 @@ class ChatViewModel(
       name = path.substringAfterLast('/').ifEmpty { path }, folder = j3.projects.homeAsTilde(path),
       added = addedAt?.let { j3.projects.addedWhen(it, System.currentTimeMillis()) },
       look = look?.takeIf { lookFor == thread.projectPath && clone == null }, clone = clone, initProblem = initProblem,
+      gitMissing = rowFacts?.takeIf { it.path == thread.projectPath }?.missing == true,
     )
   }
 

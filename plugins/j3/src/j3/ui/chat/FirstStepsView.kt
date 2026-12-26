@@ -95,7 +95,7 @@ internal fun CloneCard(clone: CloneTabState, cancel: () -> Unit, retry: () -> Un
 
 /** The amber line of a folder without git, with `Initialise git…` (board `Plain`). */
 @Composable
-internal fun NoGitLine(problem: String?, initGit: () -> Unit) {
+internal fun NoGitLine(problem: String?, missing: Boolean = false, initGit: () -> Unit) {
   val shape = RoundedCornerShape(KitRadius.dp.popup)
   val mark = Kit.colors.warning
   Column(Modifier.fillMaxWidth().background(firstStepsWarningGround(Kit.colors), shape).border(KitSpace.stroke, Kit.colors.warning.copy(alpha = 0.4f), shape).padding(horizontal = S.s3, vertical = S.s2),
@@ -108,8 +108,9 @@ internal fun NoGitLine(problem: String?, initGit: () -> Unit) {
         drawLine(mark, Offset(12 * unit, 8 * unit), Offset(12 * unit, 13 * unit), strokeWidth = 1.8f * unit, cap = StrokeCap.Round)
         drawLine(mark, Offset(12 * unit, 16 * unit), Offset(12.01f * unit, 16 * unit), strokeWidth = 1.8f * unit, cap = StrokeCap.Round)
       }
-      Text(NO_GIT_LINE, modifier = Modifier.weight(1f))
-      SmallButton("Initialise git…", "Runs git init in this folder. No commit is made.", onClick = initGit)
+      Text(if (missing) NO_GIT_PROGRAM_LINE else NO_GIT_LINE, modifier = Modifier.weight(1f))
+      if (missing) SmallButton("Get Git", "Opens git-scm.com in your browser.", onClick = initGit)
+      else SmallButton("Initialise git…", "Runs git init in this folder. No commit is made.", onClick = initGit)
     }
     if (problem != null) Text(problem, color = Kit.colors.danger)
   }
@@ -172,7 +173,8 @@ internal fun FirstStepsBlock(first: FirstStepsState, initGit: () -> Unit, action
     return
   }
   if (look == null) return
-  if (knownWithoutGit(look)) NoGitLine(first.initProblem) { if (actions.confirmInitGit()) initGit() }
+  if (first.gitMissing) NoGitLine(null, missing = true) { com.intellij.ide.BrowserUtil.browse(GET_GIT_PAGE) }
+  else if (knownWithoutGit(look)) NoGitLine(first.initProblem) { if (actions.confirmInitGit()) initGit() }
   androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
     val rows = firstStepRows(look)
     val found = foundRows(look, j3.projects.homeAsTilde(j3.J3Paths.worktrees().toString()))
