@@ -97,6 +97,10 @@ class TerminalVisitTest {
     assertTrue(store.get(id)!!.away)
     assertTrue(store.visitBack(id, "v1"))
     assertEquals(visit.copy(state = VisitState.BACK, endedAt = 500), store.get(id)!!.visit)
+    // It is being tried again: nobody gives it up now.
+    assertFalse(store.endVisit(id, "v1") { it.copy(title = "Too late") })
+    assertEquals(visit.copy(state = VisitState.BACK, endedAt = 500), store.get(id)!!.visit)
+    assertTrue(store.visitCannotReturn(id, "v1"))
     assertFalse(store.endVisit(id, "v0"))
     assertTrue(store.endVisit(id, "v1") { it.copy(title = "Back") })
     assertNull(store.get(id)!!.visit)
