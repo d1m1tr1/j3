@@ -6,6 +6,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.terminal.pty.PtyProcessTtyConnector
 import com.jediterm.terminal.TtyConnector
 import j3.agents.OwnTerminal
+import j3.form
 import org.jetbrains.plugins.terminal.LocalTerminalDirectRunner
 import org.jetbrains.plugins.terminal.ShellStartupOptions
 import java.nio.file.Path
@@ -15,7 +16,7 @@ internal class OwnStart(val program: OwnTerminal, val folder: String, val identi
 
 /** Whether [folder] is still the folder that was looked at: there under its real name, and the same one. Not for the UI thread. */
 internal fun sameFolder(folder: String, identity: String): Boolean =
-  stillProven(runCatching { Path.of(folder).toRealPath().toString() }.getOrNull(), folder) && folderIdentity(Path.of(folder)) == identity
+  stillProven(runCatching { Path.of(folder).toRealPath().form() }.getOrNull(), folder) && folderIdentity(Path.of(folder)) == identity
 
 /** The one of the [open] windows whose terminal `Show terminal` shows: where the program runs, and one with the tab of a program that ended only when none runs. Null when none has one. */
 internal fun <W> windowToShow(open: List<W>, runs: (W) -> Boolean, hasTab: (W) -> Boolean): W? = open.firstOrNull(runs) ?: open.firstOrNull(hasTab)

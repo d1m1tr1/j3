@@ -12,6 +12,7 @@ import com.intellij.openapi.wm.ToolWindowManager
 import j3.actions.ProjectActions
 import j3.changes.ChangesReader
 import j3.agents.AgentDefinitions
+import j3.form
 import j3.sessions.ThreadSessions
 import j3.threads.Scratch
 import j3.ui.chat.ThreadVirtualFile
@@ -682,7 +683,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       j3.actions.needsProblem(script, declared)?.let { return@launch say(it) }
       if (script.needs.isEmpty()) return@launch openTerminal(threadId, name, command)
       // The names are the project's: every thread of it, in whichever worktree, asks under the project folder as it really is.
-      fun ownerOf(path: String) = runCatching { java.nio.file.Path.of(path).toRealPath().toString() }.getOrDefault(path)
+      fun ownerOf(path: String) = runCatching { java.nio.file.Path.of(path).toRealPath().form() }.getOrDefault(path)
       val owner = ownerOf(thread.projectPath)
       val holders = j3.actions.ResourceHolders.shared
       val terminals = project.service<ThreadTerminals>()
@@ -721,7 +722,7 @@ internal class ThreadPanelController(private val project: Project, private val s
       j3.actions.needsProblem(script, declared)?.let { return@launch terminals.say(asker, it) }
       showToolWindow(J3Window.TERMINAL.id)
       if (script.needs.isEmpty()) return@launch terminals.runIn(asker, path, name, command)
-      val owner = runCatching { java.nio.file.Path.of(path).toRealPath().toString() }.getOrDefault(path)
+      val owner = runCatching { java.nio.file.Path.of(path).toRealPath().form() }.getOrDefault(path)
       val holders = j3.actions.ResourceHolders.shared
       val key = "needs:$owner:$name"
       val asked = holders.ask(owner, asker, name, script.needs, start = {
@@ -808,7 +809,7 @@ internal class ThreadPanelController(private val project: Project, private val s
         val file = runCatching { sessions.store.notesFile(threadId) }.getOrNull() ?: return@withContext null
         // The thread's own folder: one that is a link leads to another thread's notes, which are not opened as these.
         if (java.nio.file.Files.isSymbolicLink(file.parent)) return@withContext null
-        thread to file.parent.toString()
+        thread to file.parent.form()
       } ?: return@launch
       project.service<j3.ui.files.NotesTabs>()
       j3.ui.right.openInEditor(project, folder, j3.threads.NOTES_FILE, editable = true, owner = j3.ui.files.Owner(thread.id, thread.projectPath, thread.workDir))

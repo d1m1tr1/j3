@@ -1,5 +1,6 @@
 package j3.ui.right
 
+import j3.form
 import j3.git.GenerateState
 import j3.git.Placed
 import j3.sessions.OneOffAnswer
@@ -96,8 +97,8 @@ internal fun readChange(folder: String, selection: j3.git.CommitSelection): Chan
   val literal = mapOf("GIT_LITERAL_PATHSPECS" to "1")
   // The folder must still be the top of its own repository: a nested one that lost its `.git` would read the one around it.
   val top = j3.git.showGit(folder, "rev-parse", "--show-toplevel")
-  val real = try { java.nio.file.Path.of(folder).toRealPath().toString() } catch (_: Exception) { null }
-  if (!top.ok || real == null || top.output != real) return ChangeRead.Failed("the folder is no longer the top of its repository")
+  val real = try { java.nio.file.Path.of(folder).toRealPath().form() } catch (_: Exception) { null }
+  if (!top.ok || real == null || j3.pathForm(top.output) != real) return ChangeRead.Failed("the folder is no longer the top of its repository")
   fun failed(run: j3.git.GitRun): ChangeRead.Failed =
     ChangeRead.Failed(j3.git.shownLine(run.errors.lineSequence().lastOrNull { it.isNotBlank() } ?: "git failed"))
   var stat = ""

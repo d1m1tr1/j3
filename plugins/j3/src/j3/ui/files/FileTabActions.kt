@@ -107,7 +107,7 @@ internal class CopyFilePathAction : DumbAwareAction() {
 
   override fun actionPerformed(e: AnActionEvent) {
     val file = tabFile(e) ?: return
-    CopyPasteManager.getInstance().setContents(StringSelection(file.path))
+    CopyPasteManager.getInstance().setContents(StringSelection(j3.shownFullPath(file.path)))
   }
 }
 

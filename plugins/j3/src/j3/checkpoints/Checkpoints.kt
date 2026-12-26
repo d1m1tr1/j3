@@ -103,7 +103,7 @@ class Checkpoints(
   /** The most snapshots the thread has at any time. */
   private val ceiling: Int = MAX_CHECKPOINTS_AT_ALL,
   /** The home folder: a folder at it, or above it, has no snapshots ([j3.projects.broadFolder]). */
-  private val userHome: String = System.getProperty("user.home"),
+  private val userHome: String = j3.userHome(),
 ) {
   private val dir = workDir.toString()
 

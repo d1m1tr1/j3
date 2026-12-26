@@ -76,7 +76,7 @@ class FirstSteps(private val file: Path = J3Paths.home().resolve("first-steps.js
    * nothing is known: false, and the first steps are not drawn.
    */
   fun hasNoThreadYet(key: String, threads: List<J3Thread>): Boolean {
-    if (threads.any { threadStarted(it) && it.projectPath.trimEnd('/').ifEmpty { "/" } == key }) {
+    if (threads.any { threadStarted(it) && j3.noEndSlash(it.projectPath) == key }) {
       markStarted(key)
       return false
     }
@@ -98,14 +98,15 @@ fun addedWhen(at: Long, now: Long): String {
 }
 
 /** [path] with the home folder [home] written as `~`. */
-fun homeAsTilde(path: String, home: String = System.getProperty("user.home")): String {
+fun homeAsTilde(path: String, home: String = j3.userHome(), windows: Boolean = j3.agents.ON_WINDOWS): String {
   val top = home.trimEnd('/')
-  return when {
+  val shown = when {
     top.isEmpty() -> path
     path == top -> "~"
     path.startsWith("$top/") -> "~" + path.removePrefix(top)
     else -> path
   }
+  return j3.shownFullPath(shown, windows)
 }
 
 /**
@@ -125,12 +126,12 @@ class FirstTab(
 
   /** Brings forward or makes the tab of [project] (a folder) and opens it. Returns the id of its thread. */
   suspend fun show(project: String, wanted: () -> Boolean = { true }): String? = one.withLock {
-    val key = project.trimEnd('/').ifEmpty { "/" }
-    val found = openTabs().firstOrNull { id -> threadOf(id)?.let { it.projectPath.trimEnd('/').ifEmpty { "/" } == key && it.worktreePath == null } == true && isEmpty(id) }
+    val key = j3.noEndSlash(project)
+    val found = openTabs().firstOrNull { id -> threadOf(id)?.let { j3.noEndSlash(it.projectPath) == key && it.worktreePath == null } == true && isEmpty(id) }
     val id = found ?: create(key)
     // [wanted] is asked in the step that opens the tab: a pick or a change of tab made meanwhile wins. So is whose
     // the thread is: one that went to another project meanwhile is not opened as this project's.
-    if (open(id) { threadOf(id)?.projectPath?.trimEnd('/')?.ifEmpty { "/" } == key && wanted() }) id else null
+    if (open(id) { threadOf(id)?.projectPath?.let { j3.noEndSlash(it) } == key && wanted() }) id else null
   }
 }
 
@@ -172,7 +173,7 @@ class FirstOpener(
    * since [asked]. Null when something did: nothing opened and the chooser is where the user left it. Not on the UI thread.
    */
   suspend fun show(project: String, asked: Asked): Shown? {
-    val key = project.trimEnd('/').ifEmpty { "/" }
+    val key = j3.noEndSlash(project)
     // Looked at before anything is made: a pick that is known already makes no thread.
     if (chooser.seen().revision != asked.seen.revision || tabChanges() != asked.tabs) return null
     var after: j3.repos.ProjectChooser.Seen? = null

@@ -43,6 +43,8 @@ open class ThreadStore(
   private val trash: Path = root.resolveSibling("trash"),
   /** Moves a thread's folder to its place in [trash], in one step. */
   private val moveFolder: (Path, Path) -> Unit = { from, to -> Files.move(from, to, StandardCopyOption.ATOMIC_MOVE) },
+  /** Whether paths are those of Windows ([j3.pathForm]). */
+  private val windows: Boolean = j3.agents.ON_WINDOWS,
 ) {
   private val json = Json {
     ignoreUnknownKeys = true
@@ -203,7 +205,7 @@ open class ThreadStore(
     modeBeforePlan: j3.permissions.PermissionMode? = null, agentStandIn: Boolean = false, review: ReviewMark? = null,
   ): Pair<J3Thread?, String?> {
     val now = System.currentTimeMillis()
-    val thread = J3Thread(UUID.randomUUID().toString(), title, projectPath, agentId, modelId, ThreadState.IDLE, null, now, now,
+    val thread = J3Thread(UUID.randomUUID().toString(), title, j3.pathForm(projectPath, windows), agentId, modelId, ThreadState.IDLE, null, now, now,
                           permissionMode = permissionMode, effortId = effortId, wantsWorktree = wantsWorktree, baseBranch = baseBranch,
                           modeBeforePlan = modeBeforePlan.takeIf { permissionMode == j3.permissions.PermissionMode.PLAN }, agentStandIn = agentStandIn,
                           reviewOf = review?.of, reviewOfPull = review?.ofPull, openingAs = review?.reviewer, asked = review?.asked)
@@ -236,7 +238,7 @@ open class ThreadStore(
     val updated = settled(id) {
       val current = threads[id] ?: error("Thread $id does not exist.")
       before = current
-      val changed = change(current)
+      val changed = formed(change(current))
       // A change that hands the thread back as it is, is none: nothing is written and the thread is not touched.
       if (changed === current) return current
       // The line counts are about one folder measured from one commit: they do not outlive either.
@@ -1410,6 +1412,13 @@ open class ThreadStore(
     return entries.filter { Files.isDirectory(it, java.nio.file.LinkOption.NOFOLLOW_LINKS) }.mapNotNull { read(it.fileName.toString(), refused) }
   }
 
+  /** [thread] with its folders in the form of [j3.pathForm]: a record of an older j3 on Windows, and a caller, can have another. */
+  private fun formed(thread: J3Thread): J3Thread {
+    val project = j3.pathForm(thread.projectPath, windows)
+    val worktree = thread.worktreePath?.let { j3.pathForm(it, windows) }
+    return if (project == thread.projectPath && worktree == thread.worktreePath) thread else thread.copy(projectPath = project, worktreePath = worktree)
+  }
+
   /**
    * The thread of [record]. A pull request whose state this version does not know is taken as not read: its cached
    * data is dropped in memory, and [J3Thread.pullAsked] with it, so that no "no PR" shows. The file keeps both until
@@ -1435,7 +1444,7 @@ open class ThreadStore(
     if (!file.exists()) return null
     val (thread, record) = try {
       val record = json.parseToJsonElement(file.readText()).jsonObject
-      decode(record) to record
+      formed(decode(record)) to record
     }
     catch (e: Exception) {
       rethrowControlFlowException(e)

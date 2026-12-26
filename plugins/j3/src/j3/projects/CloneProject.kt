@@ -1,5 +1,6 @@
 package j3.projects
 
+import j3.form
 import j3.git.GitUnavailable
 import j3.git.runProcess
 import kotlinx.coroutines.Dispatchers
@@ -252,7 +253,7 @@ private fun cloneBlocking(
     fun failed(run: j3.git.GitRun) = CloneOutcome.Failed(cloneFailure(run.errors) ?: run.reason())
     val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(timeoutSeconds)
     fun left() = ((deadline - System.nanoTime()) / 1_000_000_000).coerceAtLeast(1)
-    val folder = target.folder.toString()
+    val folder = target.folder.form()
     // The helpers are read from the user's own configuration, by a command of its own; the clone does not see that
     // configuration, and what the caller passed has no say in where it is.
     // The newest few hundred characters of git's error stream are enough for its last progress line.

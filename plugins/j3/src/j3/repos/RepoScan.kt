@@ -29,7 +29,7 @@ internal fun scanQueueFor(entries: List<Entry>, room: Int): List<String> {
  * that [passOver] names is not looked at ([j3.projects.passedOver]).
  */
 fun scanFolder(project: String, list: (String) -> List<Entry>?, maxDepth: Int = 2, maxFolders: Int = 2000, passOver: (String) -> Boolean = { false }): ScanResult {
-  val top = project.trimEnd('/').ifEmpty { "/" }
+  val top = j3.noEndSlash(project)
   val repos = ArrayList<Repo>()
   var looked = 0
   var level = listOf(top)

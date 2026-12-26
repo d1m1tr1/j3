@@ -1,5 +1,7 @@
 package j3.git
 
+import j3.form
+import j3.shownFullPath
 import j3.worktrees.WorktreeManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -57,7 +59,7 @@ fun mergePlan(facts: MergeFacts): MergePlan {
     facts.turnRunsHere -> MergePlan.Refused("A turn is running in this thread. Merge when it ends.")
     facts.ahead == 0 -> MergePlan.Refused("$base already has every commit of $branch.")
     // Nothing is merged into a folder that is gone, and j3 does not prune it: the user is told how.
-    facts.baseGone -> MergePlan.Refused("$base is checked out in $folder, which is gone. Run git worktree prune in ${facts.repository}.")
+    facts.baseGone -> MergePlan.Refused("$base is checked out in ${shownFullPath(folder.orEmpty())}, which is gone. Run git worktree prune in ${shownFullPath(facts.repository.orEmpty())}.")
     // A merge in one of the folders would move the branch under the other.
     facts.baseTwice -> MergePlan.Refused("$base is checked out in more than one folder, so j3 does not merge into it.")
     folder == null && facts.behind > 0 ->
@@ -65,29 +67,29 @@ fun mergePlan(facts: MergeFacts): MergePlan {
     folder == null -> MergePlan.Ready(
       facts, question("Merge $branch into $base without a checkout?", "$go. $base is not checked out in any folder: it moves forward to $branch, and no file changes."), withoutCheckout = true,
     )
-    facts.threadWorksThere -> MergePlan.Refused("A thread is working in $folder now. Merge when its turn ends.")
-    facts.baseBusy -> MergePlan.Refused("A merge or rebase is in progress in $folder. Finish it in a terminal first.")
-    facts.baseDirty -> MergePlan.Refused("$folder has uncommitted changes. Commit or put them away there, then merge again. j3 does not touch them.")
+    facts.threadWorksThere -> MergePlan.Refused("A thread is working in ${shownFullPath(folder)} now. Merge when its turn ends.")
+    facts.baseBusy -> MergePlan.Refused("A merge or rebase is in progress in ${shownFullPath(folder)}. Finish it in a terminal first.")
+    facts.baseDirty -> MergePlan.Refused("${shownFullPath(folder)} has uncommitted changes. Commit or put them away there, then merge again. j3 does not touch them.")
     facts.conflicts == null -> MergePlan.Refused("j3 could not check for conflicts (git 2.38 or newer is needed), so it did not merge.")
     facts.conflicts.isNotEmpty() -> {
       val named = facts.conflicts.take(NAMED_CONFLICTS).joinToString(", ")
       val more = (facts.conflicts.size - NAMED_CONFLICTS).takeIf { it > 0 }?.let { " (and $it more)" }.orEmpty()
       MergePlan.Refused("$branch and $base change the same lines in: $named$more. Merge $base into the branch and resolve there, then merge again.")
     }
-    else -> MergePlan.Ready(facts, question("Merge $branch into $base?", "$go in $folder."))
+    else -> MergePlan.Ready(facts, question("Merge $branch into $base?", "$go in ${shownFullPath(folder)}."))
   }
 }
 
 private val COMMIT_ID = Regex("[0-9a-fA-F]{7,64}")
 
-private fun real(folder: String): String = try { Path.of(folder).toRealPath().toString() } catch (_: Exception) { folder }
+private fun real(folder: String): String = try { Path.of(folder).toRealPath().form() } catch (_: Exception) { folder }
 
 /** The folders where [branch] is checked out, from `git worktree list --porcelain`. More than one only when a checkout was forced. */
 internal fun foldersOfBranch(listing: String, branch: String): List<String> {
   val folders = ArrayList<String>()
   var folder: String? = null
   for (line in listing.lines()) {
-    if (line.startsWith("worktree ")) folder = line.removePrefix("worktree ")
+    if (line.startsWith("worktree ")) folder = j3.pathForm(line.removePrefix("worktree "))
     else if (line == "branch refs/heads/$branch") folder?.let { folders += it }
   }
   return folders
@@ -231,8 +233,8 @@ fun cleanupOf(facts: AfterMerge): Cleanup = when {
  * it, j3 does not know how the merge ended. It never says to abort: the open merge may be another person's.
  */
 fun uncertainText(base: String, folder: String, reason: String? = null): String =
-  if (reason == null) "j3 could not tell how the merge into $base ended. Look at $folder before doing anything else: git status there shows it."
-  else "$reason j3 could not tell what is open in $folder. Look at it before doing anything else: git status there shows it."
+  if (reason == null) "j3 could not tell how the merge into $base ended. Look at ${shownFullPath(folder)} before doing anything else: git status there shows it."
+  else "$reason j3 could not tell what is open in ${shownFullPath(folder)}. Look at it before doing anything else: git status there shows it."
 
 /**
  * What the user reads about a merge that did not land. [cleanup] is from the last read, [facts], and [reason] says
@@ -345,7 +347,7 @@ internal fun mergeBranch(
           // A base that did not move in a folder that is on another branch by now: someone switched the folder
           // between the last look and the merge, and what git then did is not j3's to undo.
           val on = showGit(folder, "symbolic-ref", "--short", "-q", "HEAD", extraEnvironment = environment).takeIf { it.ok }?.output
-          if (on != was.base) return MergeResult.Refused("The folder $folder was switched to another branch while j3 merged. Look at it in a terminal before you go on.")
+          if (on != was.base) return MergeResult.Refused("The folder ${shownFullPath(folder)} was switched to another branch while j3 merged. Look at it in a terminal before you go on.")
         }
         return MergeResult.Refused(mergeEndText(cleanup, facts, was.base, reason))
       }

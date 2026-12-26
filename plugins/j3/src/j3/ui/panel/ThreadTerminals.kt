@@ -6,6 +6,7 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.terminal.ui.TerminalWidget
+import j3.form
 import j3.sessions.ThreadSessions
 import j3.threads.ThreadState
 import kotlinx.coroutines.CoroutineScope
@@ -86,7 +87,7 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
 
   /** Looks at [wanted] on the disk at this moment, for a terminal of [owner]. Not for the UI thread. */
   private fun proven(owner: String, wanted: String): StartFolder {
-    fun real(path: String?) = path?.let { runCatching { Path.of(it).toRealPath().toString() }.getOrNull() }
+    fun real(path: String?) = path?.let { runCatching { Path.of(it).toRealPath().form() }.getOrNull() }
     val there = real(wanted)
     // The list of projects is read here too: a start that is on its way when its project is removed is dropped.
     if (j3.ui.windows.ownerProject(owner) != null) runCatching { j3.projects.J3Projects().list().toSet() }.getOrNull()?.let { projects = it }
@@ -113,9 +114,9 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         val process = org.jetbrains.plugins.terminal.ShellTerminalWidget.getProcessTtyConnector(connector)?.process ?: return@launch
         if (j3.ui.windows.ownerProject(owner) == null) j3.ui.web.PreviewRoots.started(owner, process)
         val reported = runCatching { com.intellij.openapi.components.service<org.jetbrains.plugins.terminal.arrangement.ProcessInfoUtil>().getCurrentWorkingDirectory(process) }.getOrNull()
-          ?.let { runCatching { Path.of(it).toRealPath().toString() }.getOrDefault(it) }
+          ?.let { runCatching { Path.of(it).toRealPath().form() }.getOrDefault(it) }
         // Still there only as the very folder that was looked at: a link put in its place is another folder.
-        val there = stillProven(runCatching { Path.of(folder).toRealPath().toString() }.getOrNull(), folder)
+        val there = stillProven(runCatching { Path.of(folder).toRealPath().form() }.getOrNull(), folder)
         if (!startedElsewhere(reported, folder, there)) return@launch
         withContext(Dispatchers.EDT) {
           book.close(owner, entry.id)
@@ -242,7 +243,7 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         val looked = proven(threadId, folder).let { found -> (found as? StartFolder.Start)?.let { guardCannotCheck(it.folder) }?.let { StartFolder.Refused(it) } ?: found }
         // Which folder it is, and not only what it is called: the guard asks for the same one. Then the name is looked at once more.
         val inode = (looked as? StartFolder.Start)?.let { folderIdentity(Path.of(it.folder)) }
-        val start = if (looked !is StartFolder.Start || (inode != null && stillProven(runCatching { Path.of(looked.folder).toRealPath().toString() }.getOrNull(), looked.folder))) looked
+        val start = if (looked !is StartFolder.Start || (inode != null && stillProven(runCatching { Path.of(looked.folder).toRealPath().form() }.getOrNull(), looked.folder))) looked
         else StartFolder.Refused("${j3.repos.folderName(folder)} is gone")
         if (start is StartFolder.Start) {
           runCatching {
@@ -278,7 +279,7 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         val ending = RunEnding(stopping = { fileTaken(); stopping() }) { exit, text ->
           // Never on the thread that said the end, which can be the UI thread: the folder is looked at here.
           fileTaken().thenAcceptAsync({ left ->
-            val there = stillProven(runCatching { Path.of(start.folder).toRealPath().toString() }.getOrNull(), start.folder)
+            val there = stillProven(runCatching { Path.of(start.folder).toRealPath().form() }.getOrNull(), start.folder)
             if (nothingRan(exit, left, there)) ended(RUN_GONE_EXIT, RUN_GONE) else ended(exit, text)
           }, com.intellij.util.concurrency.AppExecutorUtil.getAppExecutorService())
         }
@@ -507,7 +508,7 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
       val run = startWith
       val own = startOwn?.let { OwnProgramRunner(project, it) }
       val widget = (own ?: LocalTerminalDirectRunner.createTerminalRunner(project))
-        .startShellTerminalWidget(disposable, shellStartupOptions(workDir) { options -> if (run != null) options.shellCommand(run.argv).envVariables(run.env) else if (own != null) options.shellCommand(own.start.program.argv) }, SHELL_START_WAITS_FOR_TAB)
+        .startShellTerminalWidget(disposable, shellStartupOptions(Path.of(workDir).toString()) { options -> if (run != null) options.shellCommand(run.argv).envVariables(run.env) else if (own != null) options.shellCommand(own.start.program.argv) }, SHELL_START_WAITS_FOR_TAB)
       val running = RunningTerminal(widget, disposable, workDir)
       // Not where a command of a card runs: it reads what is typed as its own input, not as a path.
       if (run == null) installTerminalDrops(widget, disposable) { why ->

@@ -228,7 +228,7 @@ fun exitWords(exit: Int?): String = "exit ${exit ?: "unknown"}"
 
 /** The message of the user that `Send result` sends: the command, where it ran, how it ended, and the last lines. */
 fun runResultMessage(command: String, folder: String, exit: Int?, tail: String): String =
-  "I ran this myself in $folder:\n\n$command\n\nExit code: ${exit ?: "unknown"}\n" + if (tail.isEmpty()) "It printed nothing that j3 kept." else "Last lines of the output:\n\n$tail"
+  "I ran this myself in ${j3.shownFullPath(folder)}:\n\n$command\n\nExit code: ${exit ?: "unknown"}\n" + if (tail.isEmpty()) "It printed nothing that j3 kept." else "Last lines of the output:\n\n$tail"
 
 /** Why a step of an agent did not run. */
 enum class Refusal {

@@ -20,6 +20,7 @@ import com.intellij.terminal.JBTerminalWidget
 import com.intellij.ui.content.Content
 import com.intellij.ui.content.ContentManagerEvent
 import com.intellij.ui.content.ContentManagerListener
+import j3.form
 import j3.repos.folderName
 import j3.ui.ProjectDotIcon
 import j3.ui.chat.ComposerRequests
@@ -145,7 +146,7 @@ internal class TerminalWindow(
         e.presentation.isEnabled = offered.isNotEmpty()
         e.presentation.description = when {
           offered.isEmpty() -> "New terminal: open a thread or add a project first"
-          offered.size == 1 -> offered.single().folder.let { newTerminalTip(it, (writtenIn(it, j3.J3Paths.workspace().toString()) || writtenIn(it, j3.J3Paths.home().resolve("workspaces").toString()))) }
+          offered.size == 1 -> offered.single().folder.let { newTerminalTip(it, (writtenIn(it, j3.J3Paths.workspace().form()) || writtenIn(it, j3.J3Paths.home().resolve("workspaces").form()))) }
           else -> "New terminal: choose the folder"
         }
       }
@@ -226,7 +227,7 @@ internal class TerminalWindow(
     message = when {
       problem != null -> problem
       state != null -> noTerminalText(state.folder, state.ownFolder)
-      front != null -> ownerProject(front).let { noTerminalText(it, it != null && (writtenIn(it, j3.J3Paths.workspace().toString()) || writtenIn(it, j3.J3Paths.home().resolve("workspaces").toString()))) }
+      front != null -> ownerProject(front).let { noTerminalText(it, it != null && (writtenIn(it, j3.J3Paths.workspace().form()) || writtenIn(it, j3.J3Paths.home().resolve("workspaces").form()))) }
       else -> "Open a thread to use a terminal in its folder, or press + to start one in a project."
     }
     // The colour dot of the project, when the terminals that are open are of more than one.

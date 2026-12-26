@@ -29,7 +29,7 @@ sealed interface Names {
  * [j3.projects.broadFolder] of [home] has no names at all. With [tagged], git also says which files it does not
  * track ([Names.Found.untracked]); the chat's index keeps its call. Reads the disk and may start git: not for the UI thread.
  */
-fun folderNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_LIMIT, home: String = System.getProperty("user.home"), tagged: Boolean = false): Names {
+fun folderNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_LIMIT, home: String = j3.userHome(), tagged: Boolean = false): Names {
   // A folder that the disk does not speak of is not an empty one.
   if (!Files.isDirectory(folder)) return if (Files.exists(folder) || Files.notExists(folder)) Names.Found(emptyList(), cut = false) else Names.Failed
   // A folder at or above the home folder, or a whole disk, has no index: git and a walk would go through all of it.
@@ -69,7 +69,7 @@ private fun taggedNames(folder: Path, limit: Int): Names {
 }
 
 /** The files that a walk finds. A folder on the way that cannot be read is passed over, as git does it; when [folder] itself cannot, nothing is known. */
-private fun walkedNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_LIMIT, home: String = System.getProperty("user.home")): Names {
+private fun walkedNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_LIMIT, home: String = j3.userHome()): Names {
   val found = ArrayList<String>()
   var failed = false
   var folders = 0
@@ -110,7 +110,7 @@ private fun walkedNames(folder: Path, limit: Int, maxFolders: Int = WALK_FOLDER_
  * The paths of [folderNames] for a menu or a search, [limit] at most. A checkout whose git fails is walked here: what
  * git ignores is then among the files, which is better than nothing to choose from. Not for the UI thread.
  */
-fun listFiles(folder: Path, limit: Int = 20_000, home: String = System.getProperty("user.home")): List<String> = when (val names = folderNames(folder, limit, home = home)) {
+fun listFiles(folder: Path, limit: Int = 20_000, home: String = j3.userHome()): List<String> = when (val names = folderNames(folder, limit, home = home)) {
   is Names.Found -> names.paths
   Names.Failed -> if (j3.projects.broadFolder(folder.toString(), home) != null) emptyList() else (walkedNames(folder, limit, home = home) as? Names.Found)?.paths.orEmpty()
 }
@@ -120,7 +120,7 @@ fun listFiles(folder: Path, limit: Int = 20_000, home: String = System.getProper
  * once, ending in `/`, whatever it holds. Nothing when the folder is not the top of a checkout, or there is no git.
  * Starts git: not for the UI thread.
  */
-fun ignoredNames(folder: Path, limit: Int, home: String = System.getProperty("user.home")): Names {
+fun ignoredNames(folder: Path, limit: Int, home: String = j3.userHome()): Names {
   if (!Files.isDirectory(folder) || !Files.exists(folder.resolve(".git")) || j3.projects.broadFolder(folder.toString(), home) != null) return Names.Found(emptyList(), cut = false)
   val listed = try {
     gitFields(folder.toString(), limit, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z") ?: return Names.Failed

@@ -76,7 +76,7 @@ data class GoneFolder(val text: String, val recreate: String?, val whyNot: Strin
  */
 fun goneFolder(folder: String, worktree: Boolean, exists: Boolean, branch: String?, branchExists: Boolean, settled: Boolean, repository: Boolean = true): GoneFolder? {
   if (exists || settled) return null
-  val text = "This thread's folder is gone: $folder"
+  val text = "This thread's folder is gone: ${j3.shownFullPath(folder)}"
   return when {
     !worktree -> GoneFolder(text, null, "j3 did not make this folder, so it cannot make it again.")
     !repository -> GoneFolder(text, null, "The project's repository is not there either, so the folder cannot be made again.")

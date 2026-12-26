@@ -12,6 +12,7 @@ import j3.agents.Message
 import j3.agents.PromptCapabilities
 import j3.agents.SteerOutcome
 import j3.agents.Dispatch
+import j3.form
 import j3.threads.HandoverState
 import j3.agents.attachmentsProblem
 import j3.agents.AgentConnection
@@ -244,7 +245,7 @@ class ThreadSession(
   /** Told of a folder whose files this session or its view changed itself: a restore, a setup command, a saved plan, `git init`. Called on any thread. */
   internal val filesChanged: (folder: String) -> Unit = {},
   /** The folder of Claude's own files, where the record of an agent session is. Reads the environment: asked off the UI thread only. */
-  private val claudeConfig: () -> Path = { claudeConfigDir(j3.agents.agentEnv(), Path.of(System.getProperty("user.home"))) },
+  private val claudeConfig: () -> Path = { claudeConfigDir(j3.agents.agentEnv(), Path.of(j3.userHome())) },
   /** The processes of the system, for the liveness check and Stop (#79 Call 5). A test gives a table of its own. */
   private val processes: ProcessTable = RealProcesses,
   /** What the threads share about the suggested next message. Null: no agent is asked for one, and j3 has its fixed sentences. */
@@ -7559,7 +7560,7 @@ class ThreadSession(
     val rules = projectRulesOf(thread.projectPath)
     // A review thread is read-only: j3's allow rules answer nothing in it.
     val allow = if (kind.equals("execute", ignoreCase = true) && !thread.isReview) allowRulesOf(thread.projectPath) else emptyList()
-    val verdict = j3.permissions.rules.ruleVerdict(kind, command, rules, allow, System.getProperty("user.home"))
+    val verdict = j3.permissions.rules.ruleVerdict(kind, command, rules, allow, j3.userHome())
     // A command that names j3.json is the user's in every project, with rules or none (ruling 4).
     return if (kind.equals("execute", ignoreCase = true) && verdict !is j3.permissions.rules.RuleVerdict.Never && j3.permissions.rules.namesRulesFile(command))
       j3.permissions.rules.RuleVerdict.Ask("") else verdict
@@ -7919,7 +7920,7 @@ class ThreadSession(
           j3.worktrees.RepositoryRead.REPOSITORY -> WorktreeMade(worktrees.create(thread.projectPath, text, thread.baseBranch))
           j3.worktrees.RepositoryRead.NONE -> WorktreeMade()
           // Nobody knows whether the folder is a repository: the agent is not let into the folder itself.
-          j3.worktrees.RepositoryRead.UNREAD -> WorktreeMade(problem = "The worktree could not be created: git could not be read in ${thread.projectPath}. Nothing was sent to the agent.")
+          j3.worktrees.RepositoryRead.UNREAD -> WorktreeMade(problem = "The worktree could not be created: git could not be read in ${j3.shownFullPath(thread.projectPath)}. Nothing was sent to the agent.")
         }
       }
     }
@@ -7947,7 +7948,7 @@ class ThreadSession(
     // again. Only a worktree is looked for here: it is the folder j3 made and knows must be there.
     val gone = thread.worktreePath?.takeIf { path -> withContext(Dispatchers.IO) { !java.nio.file.Files.isDirectory(java.nio.file.Path.of(path)) } }
     if (gone != null) {
-      store.append(threadId, reducer.notice("This thread's folder is gone: $gone. Nothing was sent to the agent.", isError = true))
+      store.append(threadId, reducer.notice("This thread's folder is gone: ${j3.shownFullPath(gone)}. Nothing was sent to the agent.", isError = true))
       return false
     }
     if (made == null) {
@@ -7965,7 +7966,7 @@ class ThreadSession(
     val worktree = made.worktree
     if (worktree == null) {
       store.update(threadId) { it.copy(wantsWorktree = false) }
-      store.append(threadId, reducer.notice("${thread.projectPath} is not a git repository, so this thread works in the folder itself.", isError = true))
+      store.append(threadId, reducer.notice("${j3.shownFullPath(thread.projectPath)} is not a git repository, so this thread works in the folder itself.", isError = true))
       return true
     }
     // The branch that the worktree left is recorded once, here: Changes compares the thread's branch with it.
@@ -7996,7 +7997,7 @@ class ThreadSession(
     // The file is not read again after the answer. A file that cannot be read runs nothing.
     val (read, owner) = withContext(Dispatchers.IO) {
       (try { setup(thread.projectPath) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }) to
-        runCatching { Path.of(thread.projectPath).toRealPath().toString() }.getOrDefault(thread.projectPath)
+        runCatching { Path.of(thread.projectPath).toRealPath().form() }.getOrDefault(thread.projectPath)
     }
     if (read == null) {
       store.append(threadId, reducer.notice("The setup commands of this repository could not be read, so none was run.", isError = true))

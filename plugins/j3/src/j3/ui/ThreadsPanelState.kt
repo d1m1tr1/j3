@@ -1093,7 +1093,7 @@ fun mayRemoveWorktree(asked: J3Thread, now: J3Thread?): Boolean =
 fun deleteQuestion(title: String, folder: String, worktree: String?, branch: String?, clean: Boolean, scratch: Boolean, ownFolder: Boolean): String =
   "Delete the thread \"$title\" and its transcript? " + when {
     ownFolder -> "Files in its folder are not touched."
-    scratch -> "Its scratch folder $folder stays on disk."
+    scratch -> "Its scratch folder ${j3.shownFullPath(folder)} stays on disk."
     worktree != null -> deletedWorktreeNote(worktree, branch, clean)
     else -> "Files in the project are not touched."
   }

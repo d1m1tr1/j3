@@ -2,6 +2,7 @@ package j3.ui.chat
 
 import j3.agents.AgentCommand
 import j3.agents.AgentDefinition
+import j3.form
 import j3.projects.J3Projects
 import j3.threads.J3Thread
 import j3.threads.Scratch
@@ -1210,7 +1211,7 @@ class ChatViewModel(
     if (sent != j3.review.Sent.NOTHING && noThreadYet) {
       noThreadYet = false
       lookJob?.cancel()
-      val key = store.get(threadId)?.projectPath?.trimEnd('/')?.ifEmpty { "/" }
+      val key = store.get(threadId)?.projectPath?.let { j3.noEndSlash(it) }
       if (key != null && firstSteps != null) scope.launch(Dispatchers.IO) { firstSteps.markStarted(key) }
     }
     return sent != j3.review.Sent.NOTHING
@@ -1227,7 +1228,7 @@ class ChatViewModel(
     // The project has no thread that started after all. One that did start meanwhile is found and noted again.
     // Not in the scope of the tab: it is over when the tab closed.
     if (firstStepsWent && firstSteps != null) GlobalScope.launch(Dispatchers.IO) {
-      store.get(threadId)?.projectPath?.trimEnd('/')?.ifEmpty { "/" }?.let { firstSteps.forgetStarted(it) }
+      store.get(threadId)?.projectPath?.let { j3.noEndSlash(it) }?.let { firstSteps.forgetStarted(it) }
     }
     if (isClosed) {
       // The tab of this view is gone, and what it knew of the draft is old: the message goes in front of the draft
@@ -1517,7 +1518,7 @@ class ChatViewModel(
     var still = false
     store.ifExists(threadId) { still = Files.isRegularFile(copy, java.nio.file.LinkOption.NOFOLLOW_LINKS) }
     if (!still) return AttachCheck.Refused("${a.name} was not attached: the thread was deleted.")
-    return AttachCheck.Ok(a.copy(path = copy.toString(), source = a.path))
+    return AttachCheck.Ok(a.copy(path = copy.form(), source = a.path))
   }
 
   /**
@@ -1789,7 +1790,7 @@ class ChatViewModel(
     var made: Path? = null
     val target = if (path == SCRATCH_PROJECT) {
       if (wasScratch) return@changeRow null
-      Scratch.newFolder(id = threadId).also { made = it }.toString()
+      Scratch.newFolder(id = threadId).also { made = it }.form()
     }
     else {
       val folder = J3Projects.normalise(path)
@@ -2381,7 +2382,7 @@ class ChatViewModel(
     val steps = firstSteps ?: return
     val thread = store.get(threadId) ?: return
     val facts = rowFacts
-    val key = thread.projectPath.trimEnd('/').ifEmpty { "/" }
+    val key = j3.noEndSlash(thread.projectPath)
     val shown = facts != null && facts.path == thread.projectPath && !facts.scratch && !hasMessages(thread, store.transcript(threadId)) &&
                 steps.hasNoThreadYet(key, store.list())
     noThreadYet = shown
@@ -2865,7 +2866,7 @@ class ChatViewModel(
       scope.launch {
         steps.revision.collect {
           launch(rowQueue) {
-            val key = store.get(threadId)?.projectPath?.trimEnd('/')?.ifEmpty { "/" }
+            val key = store.get(threadId)?.projectPath?.let { j3.noEndSlash(it) }
             if (noThreadYet && key != null) {
               addedAt = steps.addedAt(key)
               refresh()

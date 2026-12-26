@@ -16,6 +16,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
+import j3.form
 import j3.projects.ADD_PROJECT_WAYS
 import j3.projects.CloneNotice
 import j3.projects.CloneTarget
@@ -533,7 +534,7 @@ internal class ThreadsController(private val project: Project, private val scope
       val asked = withContext(Dispatchers.IO) { removalFacts(path) }
       val atWork = withContext(Dispatchers.EDT) { foldersAtWorkEverywhere() }
       projectBusy(path, sessions.store.list(), atWork.first, atWork.second)?.let { busy -> return@launch withContext(Dispatchers.EDT) { showBusy(name, busy) } }
-      val question = removalQuestion(name, path, System.getProperty("user.home"), asked.threads, asked.worktrees, asked.cleanSettled, asked.agents)
+      val question = removalQuestion(name, path, j3.userHome(), asked.threads, asked.worktrees, asked.cleanSettled, asked.agents)
       val yes = withContext(Dispatchers.EDT) { !project.isDisposed && j3.projects.RemoveProjectDialog(project, question).showAndGet() }
       if (!yes) return@launch
       removeNow(path, name, showRefusal = true)
@@ -579,7 +580,7 @@ internal class ThreadsController(private val project: Project, private val scope
   internal fun removalDialogsForDev(path: String, cleanSettled: Boolean?, agents: List<String>?, commands: Set<String>): Pair<RemovalQuestion, Triple<String, String, String>?> {
     val name = samePlaceName(path)
     val facts = removalFacts(path)
-    val question = removalQuestion(name, path, System.getProperty("user.home"), facts.threads, facts.worktrees, cleanSettled ?: facts.cleanSettled, agents ?: facts.agents)
+    val question = removalQuestion(name, path, j3.userHome(), facts.threads, facts.worktrees, cleanSettled ?: facts.cleanSettled, agents ?: facts.agents)
     val atWork = foldersAtWorkEverywhere()
     val busy = projectBusy(path, sessions.store.list(), atWork.first + commands, atWork.second)
     return question to busy?.let { busyWords(name, it) }
@@ -729,7 +730,7 @@ internal class ThreadsController(private val project: Project, private val scope
    * are then about that thread. A project with no open thread leaves the front tab where it is.
    */
   fun showProject(path: String?, bring: Boolean = true) {
-    val chosen = path?.trimEnd('/')?.ifEmpty { "/" }
+    val chosen = path?.let { j3.noEndSlash(it) }
     // The thread in sight at the choice: news of it that comes late does not take the choice back ([j3.repos.chooserFollows]).
     val front = visibleId()
     // The pick as it left the chooser, and the tab in front at it: a later pick or another tab makes this bring nothing.
@@ -931,7 +932,7 @@ internal class ThreadsController(private val project: Project, private val scope
   fun startClone(target: CloneTarget.Ok, command: List<String>? = null, askedAt: j3.projects.FirstOpener.Asked? = null): Boolean {
     // One clone at a time: the tab of the one that runs is not taken over.
     if (cloner.notice.value?.let { it.problem == null } == true) return false
-    val folder = target.folder.toString()
+    val folder = target.folder.form()
     // The chooser and the tab in front as they are at the ask: a pick or a tab change made meanwhile wins over this tab.
     // [askedAt] is that moment when the caller had to leave the UI thread after it: the user's Clone, not this call.
     val asked = askedAt ?: firstOpener.asked()
@@ -942,7 +943,7 @@ internal class ThreadsController(private val project: Project, private val scope
       target, clone = { cloneProject(target, command = command, progress = { cloneTabs.progress(folder, it) }) },
       onFailed = { cloneTabs.failed(folder, it) },
     ) { done ->
-      addToWorkspace(done.toString())
+      addToWorkspace(done.form())
       project.service<RootAttacher>().sync()
       cloneTabs.done(folder)
       // The chooser went to the folder when the tab opened, if the user was still there; it is not moved again now.
@@ -1354,7 +1355,7 @@ internal class ThreadsController(private val project: Project, private val scope
   fun newFrom(sourceId: String, continues: Boolean) {
     scope.launch(Dispatchers.IO) {
       val source = sessions.store.get(sourceId) ?: return@launch
-      val folder = source.projectPath.trimEnd('/').ifEmpty { "/" }
+      val folder = j3.noEndSlash(source.projectPath)
       if (Scratch.isScratch(folder) || !java.nio.file.Files.isDirectory(java.nio.file.Path.of(folder))) return@launch
       val defaults = newThreadStart(sessions.store.list(), folder)
       // Whether the branch is there; null when git could not be asked: the folder is no repository now, or the look failed.
@@ -1391,7 +1392,7 @@ internal class ThreadsController(private val project: Project, private val scope
       val folder = defaults.project?.takeIf { java.nio.file.Files.isDirectory(java.nio.file.Path.of(it)) && !Scratch.isScratch(it) }
       val created = if (folder == null) {
         sessions.store.create(
-          Scratch.newFolder(id = java.util.UUID.randomUUID().toString()).toString(), defaults.agentId, defaults.modelId, "New thread",
+          Scratch.newFolder(id = java.util.UUID.randomUUID().toString()).form(), defaults.agentId, defaults.modelId, "New thread",
           effortId = defaults.effortId, permissionMode = defaults.permissionMode, modeBeforePlan = defaults.modeBeforePlan, agentStandIn = !defaults.agentChosen,
         )
       }

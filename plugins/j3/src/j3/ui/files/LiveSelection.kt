@@ -20,6 +20,7 @@ import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.VirtualFile
+import j3.form
 import j3.sessions.SelectionPayload
 import j3.sessions.ThreadSessions
 import j3.settings.J3SettingsService
@@ -163,7 +164,7 @@ private fun realInside(path: String, folder: String): java.nio.file.Path? = try 
   if (path.isEmpty() || folder.isEmpty()) null
   else {
     val top = java.nio.file.Path.of(folder).toRealPath()
-    val file = (if (path.startsWith("/")) java.nio.file.Path.of(path) else java.nio.file.Path.of(folder).resolve(path)).toRealPath()
+    val file = (if (j3.isWholePath(path)) java.nio.file.Path.of(path) else java.nio.file.Path.of(folder).resolve(path)).toRealPath()
     file.takeIf { it != top && it.startsWith(top) }
   }
 }
@@ -189,7 +190,7 @@ fun identityOf(real: String, regular: Boolean, key: Any?): FileIdentity? = if (r
 fun fileIdentity(path: String, folder: String): FileIdentity? = try {
   realInside(path, folder)?.let { real ->
     val attributes = java.nio.file.Files.readAttributes(real, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-    identityOf(real.toString(), attributes.isRegularFile, attributes.fileKey())
+    identityOf(real.form(), attributes.isRegularFile, attributes.fileKey())
   }
 }
 catch (_: Exception) {
@@ -203,7 +204,7 @@ catch (_: Exception) {
 fun identityAt(path: String): FileIdentity? = try {
   val real = java.nio.file.Path.of(path).toRealPath()
   val attributes = java.nio.file.Files.readAttributes(real, java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-  identityOf(real.toString(), attributes.isRegularFile, attributes.fileKey())
+  identityOf(real.form(), attributes.isRegularFile, attributes.fileKey())
 }
 catch (_: Exception) {
   null

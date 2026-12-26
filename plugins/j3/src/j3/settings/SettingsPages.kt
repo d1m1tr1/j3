@@ -167,10 +167,10 @@ fun withAgent(defaults: NewThreadDefaults, agentId: String?, modes: List<Permiss
 }
 
 /** Why [text] cannot be the folder worktrees are made in; null when it can, and for no text: the folder in j3's home. */
-fun rootProblem(text: String): String? {
-  val trimmed = text.trim()
+fun rootProblem(text: String, windows: Boolean = j3.agents.ON_WINDOWS): String? {
+  val trimmed = j3.pathForm(text.trim(), windows)
   if (trimmed.isEmpty()) return null
-  if (!trimmed.startsWith("/") && !trimmed.startsWith("~/")) return "Give the whole path of a folder, or one that starts with ~/."
+  if (!j3.isWholePath(trimmed, windows) && !trimmed.startsWith("~/")) return "Give the whole path of a folder, or one that starts with ~/."
   return try {
     java.nio.file.Path.of(trimmed)
     null

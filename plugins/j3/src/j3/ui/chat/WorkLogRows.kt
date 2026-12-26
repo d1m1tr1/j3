@@ -197,7 +197,7 @@ private fun openedFiles(tool: TranscriptItem.ToolCall, workDir: String?, home: S
   val lines = tool.diff?.let(counts)
   val files = listed.map { path ->
     val own = path == changed
-    OpenedFile(plain(visible(path.take(OPENED_PATH)), OPENED_PATH, oneLine = true), lines?.first?.takeIf { own && it > 0 }, lines?.second?.takeIf { own && it > 0 }, own, given.getValue(path))
+    OpenedFile(plain(visible(j3.shownFullPath(path).take(OPENED_PATH)), OPENED_PATH, oneLine = true), lines?.first?.takeIf { own && it > 0 }, lines?.second?.takeIf { own && it > 0 }, own, given.getValue(path))
   }
   return files to paths.size - listed.size + (tool.paths.size - OPENED_PATHS).coerceAtLeast(0)
 }
@@ -371,7 +371,7 @@ internal fun WorkLogView(
   // The seconds of a step of a background subagent that is at work when no turn runs: [elapsed] does not count then.
   val ticks = remember { androidx.compose.runtime.mutableLongStateOf(0) }
   val log = remember(block.steps, block.running, if (block.running) elapsed else null, workDir, declared, behind, ticks.longValue) {
-    workLog(block.steps, workDir, System.getProperty("user.home").orEmpty(), System.currentTimeMillis(), block.running, counts::of, declared, behind)
+    workLog(block.steps, workDir, j3.userHome(), System.currentTimeMillis(), block.running, counts::of, declared, behind)
   }
   val ticking = !block.running && clockShown(log.second, open)
   androidx.compose.runtime.LaunchedEffect(ticking) {
@@ -732,7 +732,7 @@ private fun StepView(line: StepLine, context: LogContext) {
   val looked by produceState<Pair<Pair<String?, String?>, java.nio.file.Path?>?>(null, skill, context.workDir) {
     value = null
     value = asked to if (skill == null) null else withContext(Dispatchers.IO) {
-      runCatching { j3.threads.skillFile(skill, java.nio.file.Path.of(System.getProperty("user.home")), context.workDir?.let { java.nio.file.Path.of(it) }) }.getOrNull()
+      runCatching { j3.threads.skillFile(skill, java.nio.file.Path.of(j3.userHome()), context.workDir?.let { java.nio.file.Path.of(it) }) }.getOrNull()
     }
   }
   val found = looked?.takeIf { it.first == asked }?.second
@@ -758,7 +758,7 @@ private fun StepView(line: StepLine, context: LogContext) {
 @Composable
 private fun StepBody(line: StepLine, context: LogContext, start: Int, said: Boolean = false) {
   val opened = remember(context.block.steps, line.key, context.workDir) {
-    openedStep(context.block.steps, line.key, context.workDir, System.getProperty("user.home").orEmpty(), context.counts)
+    openedStep(context.block.steps, line.key, context.workDir, j3.userHome(), context.counts)
   } ?: return
   val dim = Kit.colors.inkMuted
   if (opened.files.isNotEmpty()) Column(Modifier.padding(start = start.dp, bottom = S.s1)) {

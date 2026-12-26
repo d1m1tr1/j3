@@ -29,7 +29,7 @@ class BroadToldStore(private val file: Path = J3Paths.home().resolve("broad-told
    * The projects among [projects] that are a [broadFolder] of [home] and were not told yet. Null when the file is there
    * and cannot be read: j3 does not know, so it asks about none.
    */
-  fun untold(projects: List<String>, home: String = System.getProperty("user.home")): List<String>? = synchronized(LOCK) {
+  fun untold(projects: List<String>, home: String = j3.userHome()): List<String>? = synchronized(LOCK) {
     val told = read()?.map(::normalPath)?.toSet() ?: return null
     projects.filter { broadFolder(it, home) != null && normalPath(it) !in told }
   }

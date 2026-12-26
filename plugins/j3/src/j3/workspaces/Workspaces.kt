@@ -157,7 +157,7 @@ fun openTarget(wanted: String, folderOf: (String) -> Path?): Pair<String, Path>?
 fun isWorkspaceId(id: String): Boolean = ID.matches(id)
 
 /** A folder as written, without the slash at its end, so `/x/a/` and `/x/a` are one project. */
-internal fun samePlace(path: String): String = path.trimEnd('/').ifEmpty { "/" }
+internal fun samePlace(path: String): String = j3.noEndSlash(path)
 
 /**
  * The name of the workspace [id] for the title bar, from [all] as read last: shown with one workspace too. Before

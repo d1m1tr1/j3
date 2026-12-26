@@ -152,12 +152,18 @@ internal open class BaseAgentTranslator : AgentUpdateTranslator {
     return if (texts.isEmpty()) null else texts.joinToString("\n")
   }
 
-  protected fun paths(locations: List<ToolCallLocation>?, content: List<ToolCallContent>?): List<String> =
-    (locations.orEmpty().map { it.path } + content.orEmpty().filterIsInstance<ToolCallContent.Diff>().map { it.path }).distinct()
+  protected fun paths(locations: List<ToolCallLocation>?, content: List<ToolCallContent>?): List<String> = toolPaths(locations, content)
 
-  protected fun diff(content: List<ToolCallContent>?): FileDiff? =
-    content.orEmpty().filterIsInstance<ToolCallContent.Diff>().firstOrNull()?.let { FileDiff(it.path, it.oldText, it.newText) }
+  protected fun diff(content: List<ToolCallContent>?): FileDiff? = toolDiff(content)
 }
+
+/** Every file a tool call names, each once and in the form of [j3.pathForm]: its declared [locations] and the files of the diffs in [content]. */
+internal fun toolPaths(locations: List<ToolCallLocation>?, content: List<ToolCallContent>?, windows: Boolean = j3.agents.ON_WINDOWS): List<String> =
+  (locations.orEmpty().map { it.path } + content.orEmpty().filterIsInstance<ToolCallContent.Diff>().map { it.path }).map { j3.pathForm(it, windows) }.distinct()
+
+/** The first diff in [content] of a tool call; null when there is none. */
+internal fun toolDiff(content: List<ToolCallContent>?, windows: Boolean = j3.agents.ON_WINDOWS): FileDiff? =
+  content.orEmpty().filterIsInstance<ToolCallContent.Diff>().firstOrNull()?.let { FileDiff(j3.pathForm(it.path, windows), it.oldText, it.newText) }
 
 /** Claude Code's existing readers behind [AgentUpdateTranslator], unchanged. */
 internal open class ClaudeAgentTranslator : BaseAgentTranslator() {

@@ -24,7 +24,7 @@ const val NO_PROJECT_FILTER = "j3:scratch"
 data class ThreadRef(val id: String, val project: String)
 
 /** The project of a thread as the chooser names it: its folder, or [NO_PROJECT_FILTER] for a thread with no project ([scratch]). */
-fun projectKeyOf(projectPath: String, scratch: Boolean): String = if (scratch) NO_PROJECT_FILTER else projectPath.trimEnd('/').ifEmpty { "/" }
+fun projectKeyOf(projectPath: String, scratch: Boolean): String = if (scratch) NO_PROJECT_FILTER else j3.noEndSlash(projectPath)
 
 /**
  * Whether the thread in front is the place while the chooser is on [filter]: with no project chosen, and when the

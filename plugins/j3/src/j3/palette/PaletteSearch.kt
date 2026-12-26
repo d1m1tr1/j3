@@ -30,7 +30,7 @@ data class PaletteWhere(val threadId: String?, val projectPath: String?, val fol
  */
 fun inProject(thread: J3Thread, where: PaletteWhere, allProjects: Boolean): Boolean {
   if (allProjects || where.threadId == null) return true
-  fun place(path: String) = path.trimEnd('/').ifEmpty { "/" }
+  fun place(path: String) = j3.noEndSlash(path)
   return where.projectPath != null && place(thread.projectPath) == place(where.projectPath)
 }
 

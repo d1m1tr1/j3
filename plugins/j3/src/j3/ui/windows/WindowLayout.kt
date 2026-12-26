@@ -264,10 +264,10 @@ fun projectOwner(project: String): String = PROJECT_OWNER + project
 /** The project folder of an owner that is a project; null for the id of a thread. */
 /** What the terminal window says with no terminal open: the folder + starts a shell in, except j3's own ([ownFolder]). */
 fun noTerminalText(folder: String?, ownFolder: Boolean): String =
-  if (folder == null || ownFolder) "No terminal yet. Press + to start a shell." else "No terminal yet. Press + to start a shell in $folder."
+  if (folder == null || ownFolder) "No terminal yet. Press + to start a shell." else "No terminal yet. Press + to start a shell in ${j3.shownFullPath(folder)}."
 
 /** The tip of + when it offers one folder: that folder, except j3's own ([ownFolder]). */
-fun newTerminalTip(folder: String, ownFolder: Boolean): String = if (ownFolder) "New terminal" else "New terminal in $folder"
+fun newTerminalTip(folder: String, ownFolder: Boolean): String = if (ownFolder) "New terminal" else "New terminal in ${j3.shownFullPath(folder)}"
 
 /** Whether [path] is [folder] or in it, by how both are written: the disk is not asked (for the UI thread). */
 fun writtenIn(path: String, folder: String): Boolean {

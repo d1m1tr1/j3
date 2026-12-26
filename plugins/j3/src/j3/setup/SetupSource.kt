@@ -22,7 +22,7 @@ fun readSetupView(agentId: String, folder: String, commands: List<j3.agents.Agen
   val dev = devSetup?.takeIf { !j3Home.isNullOrBlank() }
   val reader = setupReaderFor(dev?.first ?: agentId)
   val setup = try {
-    reader?.read(setupHome(j3Home, System.getProperty("user.home")), dev?.second ?: Path.of(folder))
+    reader?.read(setupHome(j3Home, j3.userHome()), dev?.second ?: Path.of(folder))
   }
   catch (_: Exception) {
     // Said by its kind alone elsewhere; nothing of a file is in a message.

@@ -7,14 +7,14 @@ import j3.threads.ThreadState
 // The projects of the thread list: the switcher, the filters, the title and the archived list. They ask the file
 // system whether a folder is a scratch folder, so they are kept apart from the builder of the list, which reads no file.
 
-internal fun projectKey(thread: J3Thread): String = if (Scratch.isScratch(thread.projectPath)) SCRATCH_PROJECT else thread.projectPath.trimEnd('/').ifEmpty { "/" }
+internal fun projectKey(thread: J3Thread): String = if (Scratch.isScratch(thread.projectPath)) SCRATCH_PROJECT else j3.noEndSlash(thread.projectPath)
 
 /** The switcher's list: everything, then each project by name, then Scratch. Projects sharing a folder name show their parent folder too. */
 fun projectChoices(threads: List<J3Thread>, registered: List<String> = emptyList()): List<ProjectChoice> {
   val byKey = threads.groupBy(::projectKey)
   // Projects the user added count too, before they have a thread: otherwise a project just added could not be found again.
   // A registered folder that is no project (j3's own workspace folder) is never a row.
-  val paths = (byKey.keys.filter { it != SCRATCH_PROJECT } + registered.filterNot { Scratch.isScratch(it) }.map { it.trimEnd('/').ifEmpty { "/" } }).distinct()
+  val paths = (byKey.keys.filter { it != SCRATCH_PROJECT } + registered.filterNot { Scratch.isScratch(it) }.map { j3.noEndSlash(it) }).distinct()
   fun folder(path: String) = path.substringAfterLast('/').ifEmpty { path }
   val repeated = paths.groupBy(::folder).filter { it.value.size > 1 }.keys
   val projects = paths.map { path ->
@@ -28,7 +28,7 @@ fun projectChoices(threads: List<J3Thread>, registered: List<String> = emptyList
 
 /** The threads of the picked project; all of them for null. */
 fun inProject(threads: List<J3Thread>, project: String?): List<J3Thread> =
-  if (project == null) threads else threads.filter { projectKey(it) == project.trimEnd('/').ifEmpty { "/" } }
+  if (project == null) threads else threads.filter { projectKey(it) == j3.noEndSlash(project) }
 
 /**
  * What the list shows with [project] picked: its threads, and the idle pinned threads of every project. A pinned
@@ -36,7 +36,7 @@ fun inProject(threads: List<J3Thread>, project: String?): List<J3Thread> =
  */
 fun shownInProject(threads: List<J3Thread>, project: String?): List<J3Thread> {
   if (project == null) return threads
-  val key = project.trimEnd('/').ifEmpty { "/" }
+  val key = j3.noEndSlash(project)
   return threads.filter { projectKey(it) == key || (it.pinned && it.state == ThreadState.IDLE) }
 }
 
@@ -85,7 +85,7 @@ fun archivedList(threads: List<J3Thread>, thisProject: String?, all: Boolean, no
   val facts = threads.filter { it.archivedAt != null }.map { j3.threads.ArchiveFacts(it.id, it.title, projectKey(it), it.archivedAt) }
   val scratch = facts.filter { it.projectPath == SCRATCH_PROJECT }.mapTo(HashSet()) { it.id }
   val wide = all || thisProject == null
-  val rows = j3.threads.archivedRows(facts, if (wide) null else thisProject!!.trimEnd('/').ifEmpty { "/" }, now, { then, at -> archivedAgo(then, at) })
+  val rows = j3.threads.archivedRows(facts, if (wide) null else j3.noEndSlash(thisProject!!), now, { then, at -> archivedAgo(then, at) })
     // The folder of a thread with no project names nothing the user knows.
     .map { row -> if (row.id in scratch) row.copy(project = NO_PROJECT) else row }
   return ArchivedList(

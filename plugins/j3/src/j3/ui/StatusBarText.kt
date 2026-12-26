@@ -21,7 +21,7 @@ sealed interface Front {
  * for a file of the thread's folder. A thread in plan mode says `planning` in place of the turn, and a thread before
  * its first turn says neither. A file of another place is said by its own path. Nothing in front gives no parts.
  */
-fun breadcrumb(front: Front?, home: String = System.getProperty("user.home")): List<String> = when (front) {
+fun breadcrumb(front: Front?, home: String = j3.userHome()): List<String> = when (front) {
   null -> emptyList()
   is Front.Thread -> listOfNotNull(
     front.project, front.title,

@@ -42,6 +42,7 @@ import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import j3.changes.ChangeKind
 import j3.changes.FileChange
+import j3.form
 import j3.review.commentTarget
 import j3.sessions.ThreadSessions
 import j3.threads.ThreadState
@@ -778,7 +779,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
   private fun request(read: LoadedDiff) {
     val key = read.key
     val contents = DiffContentFactory.getInstance()
-    val absolute = Path.of(key.workDir, key.change.path).toString()
+    val absolute = Path.of(key.workDir, key.change.path).form()
     // A file of that name and no content stands for the type: a grammar is found by the name of a file, and the
     // type that the name alone gives is unknown for every language the platform colours by grammar.
     // Each side by its own first line: a script whose shebang changed is coloured as it was on each side.
@@ -1188,7 +1189,7 @@ internal class DiffTab(private val project: Project, private val file: DiffTabFi
     val text = commentText.text.trim()
     if (text.isEmpty()) return
     val target = commentTarget(
-      filePath = null, taggedPath = Path.of(on.workDir, on.path).toString(), workDir = on.workDir,
+      filePath = null, taggedPath = Path.of(on.workDir, on.path).form(), workDir = on.workDir,
       startLine = lines.first, endLine = lines.last, endColumn = 1, hasSelection = true, documentText = if (lines.now) on.after else on.before,
     )
     closeComment()

@@ -399,7 +399,7 @@ internal fun installNow(cli: CliInfo, real: String?, places: j3.agents.InstallPl
 
 /** The install of [cli]'s program from its real path, and Claude's settings for Claude. Reads files: not on the UI thread. */
 private fun agentFacts(agentId: String, cli: CliInfo): ProgramFacts {
-  val home = AgentVersionsDev.home ?: System.getProperty("user.home")
+  val home = AgentVersionsDev.home ?: j3.userHome()
   val env = j3.agents.AgentDefinitions.envFor(agentId)
   val real = cli.path?.let { j3.agents.realProgram(it) }
   val places = j3.agents.InstallPlaces(agentId, home, env["HOMEBREW_PREFIX"], env["CODEX_HOME"], j3.agents.ON_WINDOWS, j3.agents.THIS_MACHINE)

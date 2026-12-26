@@ -130,7 +130,7 @@ internal fun carriesSecret(url: String): Boolean = secretIn(url) != null
  */
 internal fun pushPlan(workDir: String, branch: String, environment: Map<String, String> = emptyMap()): PushPlan {
   try {
-    if (!isRepositoryTop(workDir, environment)) return PushPlan.Refused("$workDir is not a git repository.")
+    if (!isRepositoryTop(workDir, environment)) return PushPlan.Refused("${j3.shownFullPath(workDir)} is not a git repository.")
     val head = runGit(workDir, "symbolic-ref", "--short", "-q", "HEAD", extraEnvironment = environment)
     if (!head.ok || head.output.isEmpty()) return PushPlan.Refused("The folder is not on a branch, so there is nothing to push.")
     if (head.output != branch) return PushPlan.Refused("The folder is on the branch ${head.output}, not on the thread's branch $branch. Nothing was pushed.")

@@ -1,5 +1,6 @@
 package j3.threads
 
+import j3.form
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -182,28 +183,30 @@ fun cardFolders(documents: List<TurnDocument>, workDir: String?): String {
  * filter of Changes. A path that is not below the folder is left out. The disk is asked only for an absolute path
  * that is not below the folder by its text ([insideFolder]).
  */
-fun documentPaths(documents: List<TurnDocument>, workDir: String): Set<String> {
+fun documentPaths(documents: List<TurnDocument>, workDir: String, windows: Boolean = j3.agents.ON_WINDOWS): Set<String> {
   val top = workDir.trimEnd('/')
   val out = LinkedHashSet<String>()
   for (document in documents) {
     val path = document.path
     if (path.isEmpty() || path.length > PATH_MAX) continue
     // Named by the other name of a folder that is reached through a link: the real names say where it is.
-    if (path.startsWith("/") && !path.startsWith("$top/") && insideFolder(path, workDir)) {
+    if (j3.isWholePath(path, windows) && !path.startsWith("$top/") && insideFolder(path, workDir)) {
       realBelow(path, workDir)?.let { out += it }
       continue
     }
     // The whole path first, with its `.` and `..` taken out: only then it is asked whether it is below the folder.
     val names = ArrayList<String>()
     var above = false
-    for (name in (if (path.startsWith("/")) path else "$top/$path").split('/')) {
+    for (name in (if (j3.isWholePath(path, windows)) path else "$top/$path").split('/')) {
       when (name) {
         "", "." -> {}
         ".." -> if (names.isEmpty()) above = true else names.removeAt(names.size - 1)
         else -> names += name
       }
     }
-    val whole = "/" + names.joinToString("/")
+    // A drive is the first name of its path; any other root is the slashes in front.
+    val root = if (windows) top.takeWhile { it == '/' } else "/"
+    val whole = root + names.joinToString("/")
     if (!above && whole.startsWith("$top/")) out += whole.removePrefix("$top/")
   }
   return out
@@ -253,7 +256,7 @@ fun lookAtFile(folder: Path, path: String): DocFound {
     catch (_: java.nio.file.NoSuchFileException) {
       false
     }
-    return DocFound(DocLook(if (there) DocState.THERE else DocState.REMOVED, inside.relative), inside.file.toString())
+    return DocFound(DocLook(if (there) DocState.THERE else DocState.REMOVED, inside.relative), inside.file.form())
   }
   catch (_: IOException) {
     return DocFound(DocLook(DocState.UNKNOWN, shown), null)
