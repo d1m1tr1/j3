@@ -256,6 +256,7 @@ internal class DetailsModel(
       changesProblem = changesProblem,
       changesNotListed = if (changesProblem == null) (threadChanges?.notListed ?: 0) + (threadChanges?.unnamed ?: 0) else 0,
       currentTurn = maxEarlierTaskTurn(items),
+      visit = shown.visit?.state,
     ))
   }
 

@@ -33,6 +33,7 @@ import j3.threads.WorkStep
 import j3.threads.WorkTask
 import j3.threads.WorkTasks
 import j3.threads.WorkThread
+import j3.threads.away
 import j3.threads.backgroundKind
 import j3.threads.backgroundState
 import j3.threads.callEnd
@@ -168,7 +169,7 @@ internal fun withLiveWork(
   if (facts.threadId == null) return facts
   val current = facts.work
   val (background, ended) = if (live == null) current.background to current.ended else mergeLiveBackgrounds(current, live)
-  fun read(ofThread: Boolean) = workRead(queue.hold, waitingForUser, takesSteer, ofThread)
+  fun read(ofThread: Boolean) = if (facts.takesNoMessage) WorkRead.HELD else workRead(queue.hold, waitingForUser, takesSteer, ofThread)
   val fromQueue = queue.messages.map { it.toWorkMessage(read(it.from != null)) }
   val seen = fromQueue.mapTo(HashSet()) { it.id }
   val kept = current.waiting.filter { it.id !in seen }.map { it.copy(read = read(it.from != null)) }
@@ -433,7 +434,8 @@ private fun workWaiting(
   queueHold: QueueHold?,
   takesSteer: Boolean,
 ): List<WorkMessage> {
-  fun read(ofThread: Boolean) = workRead(queueHold, waitingForUser = thread.state == ThreadState.WAITING, takesSteer = takesSteer, ofThread)
+  // In the terminal no message goes to the agent, and none after a return that failed (#30).
+  fun read(ofThread: Boolean) = if (thread.away) WorkRead.HELD else workRead(queueHold, waitingForUser = thread.state == ThreadState.WAITING, takesSteer = takesSteer, ofThread)
   val out = ArrayList<WorkMessage>(queued.size + waitingFiles.size)
   val seen = HashSet<String>()
   for (msg in queued) {

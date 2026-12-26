@@ -152,6 +152,26 @@ private fun rememberGroupOpen(threadId: String?, group: String, defaultOpen: Boo
   return local to { local = !local }
 }
 
+/** What stands under the state word of card 1. */
+internal enum class WorkLead { NOTHING, REQUEST, REPLY_ENDED, STEP, LIMIT, PROBLEM, STOPPED, LAST_WORDS }
+
+internal fun workLead(facts: DetailsFacts, header: ActivityHeader): WorkLead = when {
+  facts.needsYou != null -> WorkLead.REQUEST
+  facts.inTerminal -> WorkLead.NOTHING
+  header.dot == DotState.Working -> if (facts.live?.reply == true) WorkLead.REPLY_ENDED else WorkLead.STEP
+  facts.isLimited -> WorkLead.LIMIT
+  facts.failedProblem != null || facts.outcome == j3.threads.TurnOutcome.FAILED || header.dot == DotState.Failed -> WorkLead.PROBLEM
+  header.label == detailsText("activity.stopped") -> WorkLead.STOPPED
+  else -> WorkLead.LAST_WORDS
+}
+
+/** The dot beside the state word; null for none. */
+internal fun workDot(facts: DetailsFacts, header: ActivityHeader): DotState? =
+  if (facts.needsYou != null || (facts.isLimited && !facts.inTerminal)) DotState.Waiting else header.dot
+
+/** Whether a message that waits has `Send now`. */
+internal fun sendsNow(read: WorkRead, takesNoMessage: Boolean): Boolean = read != WorkRead.AFTER_ANSWER && !takesNoMessage
+
 /** Card 1: state and turn, what needs you, current step, tasks, background, waiting messages, ended, earlier open tasks, GitHub waits. */
 @Composable
 private fun WorkCard(
@@ -160,7 +180,7 @@ private fun WorkCard(
   narrow: Boolean,
   nowMs: Long,
 ) {
-  val header = liveHeader(activityShown(facts), facts.live)
+  val header = shownHeader(facts)
   val card = facts.needsYou
   val work = facts.work
   val stateWord = when {
@@ -170,20 +190,12 @@ private fun WorkCard(
   }
   val turnText = header.turn.replaceFirstChar { if (it.isLowerCase()) it.uppercase() else it.toString() }
   val isWorking = header.dot == DotState.Working && card == null
-  val isStopped = header.label == detailsText("activity.stopped")
-  val isLimited = facts.isLimited
-  val isFailed = !isLimited && (facts.failedProblem != null || facts.outcome == j3.threads.TurnOutcome.FAILED || header.dot == DotState.Failed)
-  val replyEnded = facts.live?.reply == true
-  val headerDot = when {
-    card != null -> DotState.Waiting
-    isLimited -> DotState.Waiting
-    else -> header.dot
-  }
+  val headerDot = workDot(facts, header)
 
   JoinedCard {
     // Header row: status dot + state word + right-aligned Turn N · elapsed
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(S.s2)) {
-      StatusDot(headerDot)
+      headerDot?.let { StatusDot(it) }
       Text(stateWord, color = Kit.colors.ink, style = Kit.type.bodyStrong, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
       if (turnText.isNotBlank()) {
         Text(turnText, color = Kit.colors.inkMuted, style = Kit.type.secondaryTnum, maxLines = 1, softWrap = false)
@@ -196,15 +208,16 @@ private fun WorkCard(
     }
 
     // State-specific lead block (J1 & J2)
-    when {
-      card != null -> AskBox(card, actions)
-      isWorking && replyEnded -> {
+    when (workLead(facts, header)) {
+      WorkLead.NOTHING -> {}
+      WorkLead.REQUEST -> card?.let { AskBox(it, actions) }
+      WorkLead.REPLY_ENDED -> {
         val line = facts.live?.headerLine?.takeIf { it.isNotBlank() }
         if (line != null) {
           Text(line, color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.padding(start = S.s4))
         }
       }
-      isWorking -> {
+      WorkLead.STEP -> {
         val step = work.step
         val stepText = step?.text?.takeIf { it.isNotBlank() } ?: "Writing the answer"
         val isCmd = step?.command == true
@@ -213,7 +226,7 @@ private fun WorkCard(
         val jump = step?.key?.takeIf { it.isNotEmpty() }?.let { key -> { actions.showInThread(key) } }
         StepPill(stepText, isCmd, elapsed, onClick = jump)
       }
-      isLimited -> {
+      WorkLead.LIMIT -> {
         val note = facts.limitNote ?: "Usage limit reached."
         Text(note, color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.padding(start = S.s4))
         val hasGoOn = !facts.limitScheduled && facts.limitResetAt != null && actions.resumeAfterLimit != null
@@ -238,14 +251,14 @@ private fun WorkCard(
           }
         }
       }
-      isFailed -> {
+      WorkLead.PROBLEM -> {
         val msg = facts.failedProblem ?: header.detail ?: "The turn failed."
         Text(msg, color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.padding(start = S.s4))
       }
-      isStopped -> {
+      WorkLead.STOPPED -> {
         Text("You stopped it.", color = Kit.colors.inkMuted, style = Kit.type.secondary, modifier = Modifier.padding(start = S.s4))
       }
-      else -> {
+      WorkLead.LAST_WORDS -> {
         val said = facts.lastSaid ?: header.detail
         if (!said.isNullOrBlank()) {
           Text(said, color = Kit.colors.inkMuted, style = Kit.type.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = S.s4))
@@ -267,7 +280,7 @@ private fun WorkCard(
 
     // Waiting messages group (NO "Send now" when held until user answers: #109 & Why.md)
     if (work.waiting.isNotEmpty()) {
-      WaitingMessagesGroup(facts.threadId, work.waiting, facts.queueHold, narrow, nowMs, actions)
+      WaitingMessagesGroup(facts.threadId, work.waiting, facts.queueHold, facts.takesNoMessage, narrow, nowMs, actions)
     }
 
     // Ended background commands & subagents (folded by default, reusing live-item controls where available)
@@ -483,6 +496,7 @@ private fun WaitingMessagesGroup(
   threadId: String?,
   messages: List<WorkMessage>,
   hold: QueueHold?,
+  takesNoMessage: Boolean,
   narrow: Boolean,
   nowMs: Long,
   actions: DetailsActions,
@@ -501,7 +515,7 @@ private fun WaitingMessagesGroup(
             WorkRead.AFTER_ANSWER -> "held until you answer" to true
             WorkRead.HELD -> (if (hold == QueueHold.STOPPED) "held by your Stop" else "held") to true
           }
-          val allowSendNow = msg.read != WorkRead.AFTER_ANSWER
+          val allowSendNow = sendsNow(msg.read, takesNoMessage)
           Row(Modifier.fillMaxWidth().padding(horizontal = S.s0_5), horizontalArrangement = Arrangement.spacedBy(S.s1_5), verticalAlignment = Alignment.Top) {
             if (msg.from == null) {
               val badgeShape = RoundedCornerShape(KitRadius.dp.control)

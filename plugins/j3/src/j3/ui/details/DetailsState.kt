@@ -223,12 +223,18 @@ fun alsoIn(project: String, windowId: String, all: List<j3.workspaces.Workspace>
   return all.filter { it.id != windowId && it.projects.any { path -> path.trimEnd('/').ifEmpty { "/" } == place } }.joinToString(", ") { it.name }
 }
 
+/** One in the terminal goes on there: it is not done, and its stored state is idle (#30). */
+private fun countsAsWorking(thread: J3Thread): Boolean = thread.state == ThreadState.WORKING || j3.ui.inTerminal(thread)
+
+private fun countsAsDone(thread: J3Thread): Boolean =
+  (thread.state == ThreadState.IDLE || thread.state == ThreadState.SETTLED) && thread.outcome == TurnOutcome.DONE && !j3.ui.inTerminal(thread)
+
 /** What a project's row of the block `Workspace` says its threads do. */
 fun spaceRowWords(threads: List<J3Thread>): String {
   // As the board: what runs and what waits; what is done only when nothing runs or waits.
-  val working = threads.count { it.state == ThreadState.WORKING }
+  val working = threads.count(::countsAsWorking)
   val needs = threads.count { it.state == ThreadState.WAITING }
-  val done = threads.count { (it.state == ThreadState.IDLE || it.state == ThreadState.SETTLED) && it.outcome == TurnOutcome.DONE }
+  val done = threads.count(::countsAsDone)
   val busy = listOfNotNull(working.takeIf { it > 0 }?.let { "$it working" }, needs.takeIf { it > 0 }?.let { "$it ${if (it == 1) "needs" else "need"} you" })
   return when {
     busy.isNotEmpty() -> busy.joinToString(" · ")
@@ -331,7 +337,14 @@ data class DetailsFacts(
   val changesNotListed: Int = 0,
   /** Current turn number in the transcript (for per-thread Clear cutoff). */
   val currentTurn: Int = 0,
-)
+  /** Where a thread is that went on in the agent's own terminal program (#30); null for any other. */
+  val visit: j3.threads.VisitState? = null,
+) {
+  /** It goes on in the terminal, or comes back from there in this moment. */
+  val inTerminal: Boolean get() = visit == j3.threads.VisitState.IN_TERMINAL || visit == j3.threads.VisitState.RETURNING
+  /** No message goes to the agent now: it is in the terminal, or its conversation could not be opened again. */
+  val takesNoMessage: Boolean get() = visit?.holds == true
+}
 
 /** One wait of the thread in Now: [what] it waits for, [since] when, and its page on GitHub ([url]; null for none). [offline]: GitHub cannot be reached. */
 data class WaitRow(val id: String, val what: String, val since: Long, val url: String?, val offline: Boolean = false)
@@ -906,9 +919,9 @@ fun summaryThatFits(summary: String, width: Int, measure: (String) -> Int): Stri
 
 /** The threads of a project by what they do: `2 working` and, dim after it, `· 1 needs you · 5 done`. A draft counts as none of them. */
 fun threadCounts(threads: List<J3Thread>): Pair<String, String> {
-  val working = threads.count { it.state == ThreadState.WORKING }
+  val working = threads.count(::countsAsWorking)
   val needs = threads.count { it.state == ThreadState.WAITING }
-  val done = threads.count { (it.state == ThreadState.IDLE || it.state == ThreadState.SETTLED) && it.outcome == TurnOutcome.DONE }
+  val done = threads.count(::countsAsDone)
   val parts = listOfNotNull(
     working.takeIf { it > 0 }?.let { "$it working" }, needs.takeIf { it > 0 }?.let { "$it ${if (it == 1) "needs" else "need"} you" }, done.takeIf { it > 0 }?.let { "$it done" },
   )

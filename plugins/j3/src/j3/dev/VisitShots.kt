@@ -82,6 +82,7 @@ internal suspend fun visitShotsDev(project: Project, repository: String, remembe
       })
     }
     row(::keep)
+    details(::keep)
     chats(::keep)
     window(project, repository, theme, remember, ::keep) { frame("visit-window-$theme") }.let { made += it }
   }
@@ -98,6 +99,20 @@ private suspend fun row(keep: suspend (String, Int, BufferedImage) -> Unit) {
     keep("c2-row", width, withContext(Dispatchers.EDT) {
       StatesSheet.compose(width, 400) { Column(Modifier.width(width.dp).background(Kit.colors.surfaceIsland)) { for (r in rows) KitThreadRow(r, buttons = {}) } }
     })
+  }
+}
+
+/** Card 1 of Details for a thread in the terminal, with a message that waits, and for one whose conversation could not be opened again. */
+private suspend fun details(keep: suspend (String, Int, BufferedImage) -> Unit) {
+  val now = System.currentTimeMillis()
+  for ((name, state) in listOf("details" to VisitState.IN_TERMINAL, "details-not-opened" to VisitState.CANNOT_RETURN)) {
+    val thread = J3Thread("t1", TITLE, "/x/shop", "claude", "Opus 5.5", ThreadState.IDLE, "s", createdAt = now - 5_400_000, updatedAt = now, finishedAt = now - 900_000, readAt = now, outcome = j3.threads.TurnOutcome.DONE,
+                          turnDurationMs = 125_000, lastSaid = "The totals are rounded once per order.", visit = TerminalVisit("v", "claude", "s", startedAt = now - MINUTES_12, state = state))
+    val model = j3.ui.details.DetailsModel(thread = { thread }, threads = { listOf(thread) }, projects = { emptyList() }, repos = { emptyList() }, transcript = { firstTurn })
+    val facts = withContext(Dispatchers.IO) { model.facts(j3.ui.details.DetailsAsk(j3.ui.panel.threadPanelState(thread, null, null), emptyList(), null, null)) }
+    val waits = j3.sessions.QueueView(listOf(j3.sessions.QueuedMessage("q1", "And the tax line, please", queuedAt = now - 180_000)), null)
+    val shown = j3.ui.details.withLiveWork(facts.copy(live = j3.ui.details.LiveGroups(true, null, null, false, null, null)), null, waits, takesSteer = true, waitingForUser = false)
+    for (width in listOf(340, 240)) keep(name, width, withContext(Dispatchers.EDT) { StatesSheet.compose(width, 420, whole = true) { j3.ui.details.DetailsView(shown, j3.ui.details.DEFAULT_FOLDED) } })
   }
 }
 

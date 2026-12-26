@@ -27,10 +27,12 @@ import j3.ui.threadStatus
 import j3.ui.worksBehind
 import org.jetbrains.jewel.ui.component.Text
 
-/** The latest state and turn, including turns that have no task list, checks or tools. */
-data class ActivityHeader(val label: String, val dot: DotState, val turn: String, val detail: String? = null)
+/** The latest state and turn, including turns that have no task list, checks or tools. No [dot] beside a state whose word has none in the list of threads. */
+data class ActivityHeader(val label: String, val dot: DotState?, val turn: String, val detail: String? = null)
 
 internal fun activityHeader(thread: J3Thread, turns: Int, started: Boolean, nowMs: Long): ActivityHeader {
+  // As its row in the list of threads: the word of the terminal, and no dot. The time of the turn before is not that of the stay.
+  if (j3.ui.inTerminal(thread)) return ActivityHeader(j3.ui.chat.visitWord("row.state"), null, if (turns > 0) detailsText("now.turn").format(turns) else "")
   val live = thread.state == j3.threads.ThreadState.WORKING || thread.state == j3.threads.ThreadState.WAITING
   val elapsed = when {
     live -> thread.turnStartedAt?.let { j3.ui.shortElapsed(((nowMs - it) / 1000).coerceAtLeast(0)) }
@@ -63,6 +65,7 @@ internal fun activityShown(facts: DetailsFacts): ActivityHeader {
   val now = facts.now
   val turn = now?.head?.ifBlank { null } ?: facts.activity?.turn.orEmpty()
   return when {
+    facts.inTerminal && facts.activity != null -> facts.activity
     facts.needsYou != null || now?.waiting?.forUser == true -> ActivityHeader(BlockId.NEEDS_YOU.title, DotState.Waiting, turn)
     now?.doing is ThreadNow.ForResource || now?.doing is ThreadNow.ForCheck ->
       ActivityHeader(detailsText("activity.waiting"), DotState.Waiting, turn)
@@ -99,10 +102,13 @@ internal fun liveHeader(header: ActivityHeader, live: LiveGroups?): ActivityHead
   return if (header.label == detailsText("activity.background")) header.copy(label = ThreadStatus.DONE_UNREAD.label, dot = DotState.Idle) else header
 }
 
+/** The header of [facts] as it is drawn. */
+internal fun shownHeader(facts: DetailsFacts): ActivityHeader = activityShown(facts).let { if (facts.inTerminal) it else liveHeader(it, facts.live) }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ThreadActivity(facts: DetailsFacts, actions: DetailsActions, onFold: (() -> Unit)? = null) {
-  val header = liveHeader(activityShown(facts), facts.live)
+  val header = shownHeader(facts)
   val card = facts.needsYou
   Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(S.s1_5)) {
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(S.s1)) {
@@ -111,7 +117,7 @@ internal fun ThreadActivity(facts: DetailsFacts, actions: DetailsActions, onFold
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(S.s2),
       ) {
-        StatusDot(header.dot)
+        header.dot?.let { StatusDot(it) }
         Text(header.label, color = Kit.colors.ink, style = Kit.type.bodyStrong)
       }
       Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
