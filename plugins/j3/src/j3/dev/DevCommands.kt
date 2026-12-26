@@ -491,6 +491,7 @@ internal class DevCommands : ProjectActivity {
           "changes-amend" -> changesPicture(project, "amend") { it.amendForDev(true) }
           "changes-long" -> changesPicture(project, "long", longNames = true) {}
           "log-files" -> logFiles(project)
+          "own-program" -> ownProgram(project)
           "threads-filter-on" -> {
             devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return@watched LOG.info("j3 dev threads-filter-on: not run: $it") }
             val controller = project.service<j3.ui.ThreadsController>()
@@ -3373,6 +3374,60 @@ internal class DevCommands : ProjectActivity {
     val left = withContext(Dispatchers.EDT) { terminals.of(thread.id).size }
     val alive = shells.count { pid -> ProcessHandle.of(pid).map { it.isAlive }.orElse(false) }
     LOG.info("j3 dev terminal-tab: tab=[$seen] wrote=$wrote workDir=$repository userShell=${System.getenv("SHELL")} shells=${shells.size} $switched afterSettle=[terminals=$left shellsAlive=$alive]")
+  }
+
+  /**
+   * The agent's own program in a terminal of a thread (#30), with a stand-in for it: a script of the dev home that says
+   * what it was started with and ends with 3 at the first line it gets. What it is started with, a second start beside
+   * it, its end by itself, by the close, and with no program there; and that its environment is not in the log.
+   */
+  private suspend fun ownProgram(project: Project) {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return LOG.info("j3 dev own-program: not run: $it") }
+    val thread = p7lThread(project, "Round the cart totals")
+    val folder = java.nio.file.Path.of(thread.projectPath).toRealPath().toString()
+    val terminals = project.service<j3.ui.panel.ThreadTerminals>()
+    val program = withContext(Dispatchers.IO) {
+      val file = Files.createDirectories(J3Paths.home().resolve("own-program")).resolve("claude")
+      Files.writeString(file, "#!/bin/sh\necho \"words: ${'$'}*\"\necho \"folder: ${'$'}(pwd -P)\"\ntest -t 0 && test -t 1 && echo \"a terminal: ${'$'}TERM\"\n" +
+                              "echo \"key: ${'$'}{#J3_DEV_OWN_KEY} letters\"\necho \"tools: ${'$'}(env | grep -ci mcp)\"\nread -r line\nexit 3\n")
+      Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+      file.toString()
+    }
+    val key = java.util.UUID.randomUUID().toString()
+    val id = "01a2b03a-bb27-7c01-8914-1757300e5296"
+    val env = withContext(Dispatchers.IO) { AgentDefinitions.envFor("claude") } + mapOf("J3_DEV_OWN_KEY" to key, "TERM" to "xterm-256color")
+    val name = "Claude Code · ${thread.title}"
+    /** Starts [argv] and gives why it did not start, and what its end will say. */
+    suspend fun run(argv: List<String>): Pair<String?, kotlinx.coroutines.CompletableDeferred<Int?>> {
+      val started = kotlinx.coroutines.CompletableDeferred<String?>()
+      val ended = kotlinx.coroutines.CompletableDeferred<Int?>()
+      terminals.runOwnProgram(thread.id, name, thread.projectPath, j3.agents.OwnTerminal(argv, env), { started.complete(it) }) { ended.complete(it) }
+      return started.await() to ended
+    }
+    suspend fun process() = withContext(Dispatchers.EDT) { terminals.shown(thread.id)?.let { com.intellij.terminal.JBTerminalWidget.asJediTermWidget(it.widget.widget)?.processTtyConnector?.process } }
+    suspend fun arrived(): Process? = withTimeoutOrNull(10_000) { var found = process(); while (found == null) { delay(50); found = process() }; found }
+    suspend fun end(of: kotlinx.coroutines.CompletableDeferred<Int?>): String { val began = System.nanoTime(); return (withTimeoutOrNull(10_000) { "exit ${of.await()}" } ?: "none") + " after ${(System.nanoTime() - began) / 1_000_000} ms" }
+    val words = listOf(program, "--resume", id)
+    showWindow(project, j3.ui.windows.J3Window.TERMINAL)
+    val said = ArrayList<String>()
+    val (refused, first) = run(words)
+    val process = arrived()
+    delay(1500)
+    val text = withContext(Dispatchers.EDT) { terminals.shown(thread.id)?.widget?.widget?.getText()?.toString().orEmpty() }.lines().filter { it.isNotBlank() }
+    said += "refused=$refused text=$text inFolder=${"folder: $folder" in text} atWork=${withContext(Dispatchers.EDT) { terminals.foldersAtWork() }.contains(thread.projectPath)}"
+    frame(project, "own-program", quiet = true)
+    said += "second=[${run(words).first}]"
+    withContext(Dispatchers.IO) { process?.outputStream?.run { write("\n".toByteArray()); flush() } }
+    said += "itself=[${end(first)}] tabs=${withContext(Dispatchers.EDT) { terminals.of(thread.id).map { it.name } }}"
+    val (_, closed) = run(words)
+    val another = arrived()
+    delay(500)
+    val beside = withContext(Dispatchers.EDT) { terminals.of(thread.id).size }
+    terminals.closeOwnProgram(thread.id)
+    said += "tabsOfSecond=$beside closed=[${end(closed)}] alive=${another?.isAlive} tabs=${withContext(Dispatchers.EDT) { terminals.of(thread.id).size }}"
+    val (_, missing) = run(listOf("$program-gone", "--resume", id))
+    said += "missing=[${end(missing)}] atWork=${withContext(Dispatchers.EDT) { terminals.foldersAtWork() }.contains(thread.projectPath)}"
+    LOG.info("j3 dev own-program: $said keyInLog=${linesInLog(key)}")
   }
 
   /**

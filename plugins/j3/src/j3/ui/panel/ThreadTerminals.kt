@@ -22,7 +22,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 /** A terminal that runs: its widget, and what ends it with its shell. */
-internal class RunningTerminal(val widget: TerminalWidget, val disposable: Disposable, /** The folder that its shell was started in. */ val folder: String) {
+internal class RunningTerminal(val widget: TerminalWidget, val disposable: Disposable, /** The folder that its shell was started in. */ val folder: String,
+                               /** Completes when the program that the terminal was made for could not be started; null for any other terminal. */ val startFailed: java.util.concurrent.CompletableFuture<Unit>? = null) {
   /** Set when the shell of the terminal is asked for: at its start, or when it was first on screen. */
   @Volatile var shownOnce = false
 
@@ -201,6 +202,9 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
   /** What the next terminal is started with in place of a shell: taken by [start]. On the UI thread. */
   private var startWith: GuardedRun? = null
 
+  /** The agent's own program that the next terminal is started with: taken by [start]. On the UI thread. */
+  private var startOwn: OwnStart? = null
+
   /** For a dev command: runs off the UI thread between the look at the folder of a command and the start of its terminal. */
   @Volatile internal var afterLookForDev: ((String) -> Unit)? = null
 
@@ -278,60 +282,7 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         }
         // From here the end takes the file. A terminal that is closed gives its command up at once, also while its process is still awaited.
         handed = true
-        entry.widget.closing = { ending.closed() }
-        val goneSaid = java.util.concurrent.atomic.AtomicBoolean()
-        commandFolders[entry.id] = folder
-        val awake = j3.power.KeepAwakeService.getInstance().runs.began()
-        fun processGone() {
-          if (!goneSaid.compareAndSet(false, true)) return
-          commandFolders.remove(entry.id)
-          awake()
-          // What the command wrote is there now. Its folder by the name that was asked for, as the windows know it.
-          j3.changes.FolderAsks.getInstance().ask(folder, j3.changes.AskWhy.COMMAND_ENDED)
-          gone()
-        }
-        Disposer.register(entry.widget.disposable) {
-          ending.closed()
-          // No process is known to this terminal. One may have been made all the same and be on its way here: when it
-          // arrives its end is waited for below. When none arrives in the time a start may take, there is none.
-          if (entry.widget.widget.ttyConnector == null) {
-            com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule({
-              if (processNeverCame(atTimer = false, askedAgain = entry.widget.widget.ttyConnector != null)) {
-                processGone()
-                ending.gone(null, "")
-              }
-            }, 2 * SHELL_START_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
-          }
-        }
-        scope.launch {
-          kotlinx.coroutines.delay(2 * SHELL_START_WAIT_MS)
-          // No process came: the terminal is closed, so that none comes later and runs the command after its end was said.
-          // Asked again on the UI thread, where a process arrives: one that came in this moment is waited for, and its end is its own to say.
-          val atTimer = entry.widget.widget.ttyConnector != null
-          if (!atTimer) withContext(Dispatchers.EDT) {
-            if (!processNeverCame(atTimer, askedAgain = entry.widget.widget.ttyConnector != null)) return@withContext
-            book.close(threadId, entry.id)
-            ending.gone(null, "")
-          }
-        }
-        entry.widget.widget.ttyConnectorAccessor.executeWithTtyConnector { connector ->
-          val process = org.jetbrains.plugins.terminal.ShellTerminalWidget.getProcessTtyConnector(connector)?.process
-          if (process == null) {
-            ending.gone(null, "")
-            processGone()
-          }
-          else process.onExit().whenComplete { done, _ ->
-            processGone()
-            val exit = runCatching { done?.exitValue() }.getOrNull()
-            // The last of the output is drawn a moment after the process is gone. A project that closes meanwhile still gets the end.
-            val told = scope.launch {
-              kotlinx.coroutines.delay(RUN_OUTPUT_SETTLES_MS)
-              val text = withContext(Dispatchers.EDT) { runCatching { entry.widget.widget.getText().toString() }.getOrDefault("") }
-              ending.gone(exit, text)
-            }
-            told.invokeOnCompletion { ending.gone(exit, "") }
-          }
-        }
+        watchProcess(threadId, entry, folder, ending, j3.power.KeepAwakeService.getInstance().runs.began(), gone)
       }
       }
       finally {
@@ -339,6 +290,123 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
         if (!handed) takeFile()
       }
     }
+  }
+
+  /**
+   * Waits for the end of the process of [entry], a terminal of [owner] that j3 started for one program in [folder], and
+   * says it through [ending], however it comes: by itself, with the terminal that is closed, or as no process ever came.
+   * [awake] and [gone] run once when the process is no more. On the UI thread.
+   */
+  private fun watchProcess(owner: String, entry: TerminalEntry<RunningTerminal>, folder: String, ending: RunEnding, awake: () -> Unit, gone: () -> Unit) {
+    entry.widget.closing = { ending.closed() }
+    val goneSaid = java.util.concurrent.atomic.AtomicBoolean()
+    commandFolders[entry.id] = folder
+    fun processGone() {
+      if (!goneSaid.compareAndSet(false, true)) return
+      commandFolders.remove(entry.id)
+      awake()
+      // What the command wrote is there now. Its folder by the name that was asked for, as the windows know it.
+      j3.changes.FolderAsks.getInstance().ask(folder, j3.changes.AskWhy.COMMAND_ENDED)
+      gone()
+    }
+    Disposer.register(entry.widget.disposable) {
+      ending.closed()
+      // No process is known to this terminal. One may have been made all the same and be on its way here: when it
+      // arrives its end is waited for below. When none arrives in the time a start may take, there is none.
+      if (entry.widget.widget.ttyConnector == null) {
+        com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule({
+          if (processNeverCame(atTimer = false, askedAgain = entry.widget.widget.ttyConnector != null)) {
+            processGone()
+            ending.gone(null, "")
+          }
+        }, 2 * SHELL_START_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+      }
+    }
+    scope.launch {
+      kotlinx.coroutines.delay(2 * SHELL_START_WAIT_MS)
+      // No process came: the terminal is closed, so that none comes later and runs the command after its end was said.
+      // Asked again on the UI thread, where a process arrives: one that came in this moment is waited for, and its end is its own to say.
+      val atTimer = entry.widget.widget.ttyConnector != null
+      if (!atTimer) withContext(Dispatchers.EDT) {
+        if (!processNeverCame(atTimer, askedAgain = entry.widget.widget.ttyConnector != null)) return@withContext
+        book.close(owner, entry.id)
+        ending.gone(null, "")
+      }
+    }
+    entry.widget.widget.ttyConnectorAccessor.executeWithTtyConnector { connector ->
+      val process = org.jetbrains.plugins.terminal.ShellTerminalWidget.getProcessTtyConnector(connector)?.process
+      if (process == null) {
+        ending.gone(null, "")
+        processGone()
+      }
+      else process.onExit().whenComplete { done, _ ->
+        processGone()
+        val exit = runCatching { done?.exitValue() }.getOrNull()
+        // The last of the output is drawn a moment after the process is gone. A project that closes meanwhile still gets the end.
+        val told = scope.launch {
+          kotlinx.coroutines.delay(RUN_OUTPUT_SETTLES_MS)
+          val text = withContext(Dispatchers.EDT) { runCatching { entry.widget.widget.getText().toString() }.getOrDefault("") }
+          ending.gone(exit, text)
+        }
+        told.invokeOnCompletion { ending.gone(exit, "") }
+      }
+    }
+    entry.widget.startFailed?.thenRun {
+      processGone()
+      ending.gone(null, "")
+    }
+  }
+
+  /** The last terminal of the agent's own program of each thread, also after it has ended or was closed. On the UI thread. */
+  private val ownPrograms = HashMap<String, Int>()
+
+  /**
+   * Runs [program], the agent's own, as the process of a new terminal of the thread [threadId] with the name [name],
+   * in the thread's folder [folder] (#30). No shell and no words for one: the process is the program, so its end is the
+   * end of the visit. The folder is looked at off the UI thread, and once more right before the start ([OwnProgramRunner]).
+   * [started] gets null once the terminal is there, or why none is. After null, [ended] comes once, when the
+   * process is gone: by itself, by [closeOwnProgram], or with the terminal that the user closed. It gets the exit code;
+   * null when that is not known or no process came, on any thread. The computer is not kept awake: j3 does not see whether the agent works there.
+   */
+  fun runOwnProgram(threadId: String, name: String, folder: String, program: j3.agents.OwnTerminal, started: (String?) -> Unit, ended: (Int?) -> Unit) {
+    scope.launch {
+      val (start, inode) = withContext(Dispatchers.IO) { proven(threadId, folder).let { it to (it as? StartFolder.Start)?.let { found -> folderIdentity(Path.of(found.folder)) } } }
+      withContext(Dispatchers.EDT) {
+        if (project.isDisposed || !alive(threadId)) return@withContext started("the thread takes no terminal now")
+        if (start !is StartFolder.Start) return@withContext started((start as StartFolder.Refused).reason)
+        val identity = inode ?: return@withContext started("${j3.repos.folderName(folder)} is gone")
+        // The one of the last visit says nothing any more. While its process runs no second one starts: the session has one writer.
+        ownPrograms[threadId]?.let { last ->
+          if (commandFolders.containsKey(last)) return@withContext started("it runs in a terminal of this thread already")
+          book.close(threadId, last)
+        }
+        val entry = try {
+          startOwn = OwnStart(program, start.folder, identity)
+          book.open(threadId, start.folder, name)
+        }
+        catch (e: Exception) {
+          return@withContext started("the terminal could not be started (${e.javaClass.simpleName})")
+        }
+        finally {
+          startOwn = null
+        }
+        ownPrograms[threadId] = entry.id
+        watchStart(threadId, entry, start.folder)
+        started(null)
+        watchProcess(threadId, entry, folder, RunEnding(stopping = {}) { exit, _ -> ended(exit) }, awake = {}, gone = {})
+      }
+    }
+  }
+
+  /** Closes the terminal of the agent's own program of [threadId]: the program ends with it, and [runOwnProgram] says so. */
+  fun closeOwnProgram(threadId: String) {
+    // Its number stays known: until its process is gone, no other one is started.
+    scope.launch(Dispatchers.EDT) { ownPrograms[threadId]?.let { book.close(threadId, it) } }
+  }
+
+  /** Shows the terminal of the agent's own program of [threadId], when it is still there. */
+  fun showOwnProgram(threadId: String) {
+    scope.launch(Dispatchers.EDT) { ownPrograms[threadId]?.let { book.select(threadId, it) } }
   }
 
   /** Says for [owner] why a command was not run, where the Terminal window says why a terminal did not start. */
@@ -406,9 +474,10 @@ internal class ThreadTerminals(private val project: Project, private val scope: 
     try {
       // The shell starts now, in the folder that was looked at a moment ago, and takes the size of its tab when that is drawn.
       val run = startWith
-      val widget = LocalTerminalDirectRunner.createTerminalRunner(project)
-        .startShellTerminalWidget(disposable, shellStartupOptions(workDir) { options -> if (run != null) options.shellCommand(run.argv).envVariables(run.env) }, SHELL_START_WAITS_FOR_TAB)
-      val running = RunningTerminal(widget, disposable, workDir)
+      val own = startOwn?.let { OwnProgramRunner(project, it) }
+      val widget = (own ?: LocalTerminalDirectRunner.createTerminalRunner(project))
+        .startShellTerminalWidget(disposable, shellStartupOptions(workDir) { options -> if (run != null) options.shellCommand(run.argv).envVariables(run.env) else if (own != null) options.shellCommand(own.start.program.argv) }, SHELL_START_WAITS_FOR_TAB)
+      val running = RunningTerminal(widget, disposable, workDir, own?.failed)
       // Not where a command of a card runs: it reads what is typed as its own input, not as a path.
       if (run == null) installTerminalDrops(widget, disposable) { why ->
         book.threads().firstOrNull { owner -> book.of(owner).any { it.widget === running } }?.let { say(it, why) }
