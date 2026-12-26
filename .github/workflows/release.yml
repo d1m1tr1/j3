@@ -377,7 +377,7 @@ jobs:
           done
           # The notes of the release, then the line about the images.
           gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/.github/release-notes/$version.md?ref=$GITHUB_SHA" > ../notes.md
-          printf '\n## Downloads\n\nmacOS: Apple Silicon, signed and notarized when the release was built with the signing secrets. Linux and Windows: x64, unsigned, not yet tried on those systems.\n' >> ../notes.md
+          printf '\n## Downloads\n\nmacOS: Apple Silicon, signed and notarized when the release was built with the signing secrets. Linux and Windows: x64, unsigned.\n' >> ../notes.md
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "j3 $version" \
             --notes-file ../notes.md \
             "${assets[@]}"

@@ -54,8 +54,8 @@ To turn off Check for Updates, use **Look for new versions of j3** in Settings â
 ### For what you read
 
 - **Pictures from the web** in a message or a Markdown file load only after you press Load, or from a host that you chose with Always from.
-- **Links** open in your system's browser when you click them. On macOS, a link to a server on your own computer opens in the built-in browser.
-- **The built-in browser** (macOS) loads the pages that you or an agent open. Words that are not an address go to Google Search when you press Enter. In Supervised, j3 asks before an agent first acts on a site. In every mode, it asks before an agent first uses an address on your computer or local network, except for one that you typed or opened in the thread. In a page from a file of your computer, an agent can only read. j3 judges by the address: it does not notice a public name that leads to a private address.
+- **Links** open in your system's browser when you click them. A link to a server on your own computer opens in the built-in browser, where that can run.
+- **The built-in browser** loads the pages that you or an agent open. Words that are not an address go to Google Search when you press Enter. In Supervised, j3 asks before an agent first acts on a site. In every mode, it asks before an agent first uses an address on your computer or local network, except for one that you typed or opened in the thread. In a page from a file of your computer, an agent can only read. j3 judges by the address: it does not notice a public name that leads to a private address.
 
 ## What agents do
 
@@ -76,13 +76,14 @@ To turn off Check for Updates, use **Look for new versions of j3** in Settings â
 - The welcome page, Settings â€º Agents, the agent picker and the start of a thread look for the agents and ask each program for its `--version` and `--help`.
 - j3 checks a sign-in only after you press Try again or Check Again, sign in, or update an agent. This sends no message.
 - While agents work, j3 asks the system not to go to sleep by itself. On Linux it starts `systemd-inhibit` for that. **Keep the computer awake while agents work** in Settings â€º Agents turns it off.
-- On macOS, j3 looks for local servers to offer as a preview, and checks the signature of a new j3 that you downloaded. It uses the system's own programs for this.
+- j3 looks for local servers to offer as a preview, and on macOS it checks the signature of a new j3 that you downloaded. It uses the system's own programs and files for this.
+- On Ubuntu, the built-in browser needs a rule of the system. j3 adds it only after you press Allow and an administrator's password is given. The rule is the file `/etc/apparmor.d/j3`, and it is about j3's own program only.
 
 ## Passwords, keys and sign-ins
 
 - Agents sign in with their own programs, in a terminal. j3 reads nothing from that terminal.
 - When your `git` asks for a password, j3 shows the question and gives your answer to git. It is kept in your system's password store only if you choose to remember it. The credential helpers that you set up for git work as they do in a terminal, and can keep passwords in their own way.
-- The built-in browser keeps the sign-ins of your own tabs, as other browsers do. Each tab that an agent opens starts with a separate, private profile.
+- The built-in browser keeps the sign-ins of your own tabs, as other browsers do. Each tab that an agent opens starts with a separate, private profile. On Linux the browser does not use the system's password store for them: whoever can read your files can read them.
 
 ## What j3 stores
 
@@ -90,6 +91,7 @@ To turn off Check for Updates, use **Look for new versions of j3** in Settings â
 - **Your repositories:** snapshots for going back, as git refs under `refs/j3/`, accepted plans in `docs/plans`, and project commands in `j3.json`.
 - **`j3-projects` in your home folder:** repositories that you clone in j3, unless you choose another folder.
 - **Your system's folders for app data:** window settings, logs, caches, and the browser's cookies and site data. Clear Browsing Dataâ€¦ in the browser's menu clears the history at once, and cookies and site data at the next start.
+- **Linux, `~/.local/share/applications/j3.desktop`:** the entry of j3 in the menu of your programs.
 - **npm's cache:** the parts of Claude Code's adapter, as npm keeps all that it downloads. The Codex adapter of j3 0.1.7 can still be there.
 
 Threads are stored as they were written. If you or an agent put a secret into a message, it is in that file.
