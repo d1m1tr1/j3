@@ -115,6 +115,8 @@ class ThreadSessions(private val scope: CoroutineScope) : Disposable {
     browserCall = { thread, operation, tab, command, valid, gate -> j3.ui.web.browserCall(thread, operation, tab, command, gate, valid) },
     browserConfirm = { thread, origin, private -> j3.ui.web.confirmAgentSite(thread, origin, private) },
     secondOpinions = { if (j3.talk.SECOND_OPINION_ENABLED) opinions else null },
+    remind = { j3.settings.J3SettingsService.getInstance().values.value.remindTools },
+    awake = { j3.settings.J3SettingsService.getInstance().values.value.keepAwake && !j3.power.KeepAwakeService.getInstance().cannot.value },
     // The project's own `origin` on github.com, and `gh` as for pull requests: in a dev home never the user's.
     waitRepo = { thread -> thread.projectPath.takeIf { it.isNotBlank() }?.let { j3.pulls.githubSlug(it) } },
     waitProbe = { repo, kind, target, boundTo -> j3.talk.ghWaitProbe(repo, kind, target, boundTo, ::runGh) },

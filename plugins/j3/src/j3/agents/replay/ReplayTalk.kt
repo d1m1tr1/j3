@@ -42,10 +42,12 @@ internal object ReplayTalk {
     return said.startsWith(j3.talk.NOTE_HEAD + "\n") && said.endsWith("\n" + j3.talk.NOTE_END)
   }
 
-  /** [said] without what j3 says in front of it of the notes: a few lines, then an empty one. */
+  private val ASIDES = listOf(j3.threads.NOTES_MARK, j3.talk.TOOLS_MARK, j3.talk.REMINDER_MARK)
+
+  /** [said] without what j3 says in front of it of the notes, its tools and a long command: a few lines each, then an empty one. */
   fun withoutNotes(said: String): String {
     var left = said
-    while (left.trimStart().let { it.startsWith(j3.threads.NOTES_MARK) }) left = left.substringAfter("\n\n", "")
+    while (left.trimStart().let { ASIDES.any(it::startsWith) }) left = left.substringAfter("\n\n", "")
     return left
   }
 

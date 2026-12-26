@@ -49,6 +49,12 @@ interface TalkLink {
    */
   fun secretsOf(threadId: String): Collection<String> = emptyList()
 
+  /** What the agent of [threadId] is told of j3's tools in front of a message; null when it reads their instructions itself. */
+  fun toolWords(threadId: String): String? = null
+
+  /** Whether j3 reminds agents of its tools, as the settings are now. */
+  fun reminds(): Boolean = true
+
   /** The user sent a message in [threadId]: a row of messages between it and another thread without the user ends. */
   fun userSpoke(threadId: String) {}
 
@@ -335,6 +341,10 @@ class TalkService(
   private val onDurableWaiting: (threadId: String) -> Unit = {},
   /** The second opinions that agents ask for; null while the tools for them are off. */
   private val secondOpinions: () -> j3.review.SecondOpinions? = { null },
+  /** Whether j3 keeps the computer awake while agents work. */
+  private val awake: () -> Boolean = { false },
+  /** Whether j3 says in front of a message when to use its tools. */
+  private val remind: () -> Boolean = { true },
 ) : TalkHost, TalkLink, AutoCloseable {
   private val waitPoller = WaitPoller(
     store = store,
@@ -1218,6 +1228,19 @@ class TalkService(
   private val givenOut = ConcurrentHashMap<String, MutableSet<String>>()
 
   override fun secretsOf(threadId: String): Collection<String> = givenOut[threadId]?.toList().orEmpty()
+
+  override fun keepsAwake(): Boolean = awake()
+
+  override fun reminds(): Boolean = remind()
+
+  override fun toolWords(threadId: String): String? {
+    if (!reminds()) return null
+    val self = facts(threadId) ?: return null
+    val agentId = store.get(threadId)?.agentId ?: return null
+    if (readsInstructions(agentId)) return null
+    val allowed = tools(self).ifEmpty { return null }
+    return "$TOOLS_MARK " + toolInstructions(allowed, self.isReview, agentId, keepsAwake())
+  }
 
   override fun toolsFor(thread: J3Thread): j3.agents.AgentTools? {
     val self = factsOf(thread)

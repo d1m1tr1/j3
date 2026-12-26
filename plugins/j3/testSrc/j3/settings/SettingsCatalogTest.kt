@@ -18,6 +18,7 @@ class SettingsCatalogTest {
         "Settings › Agents › When a limit is reached",
         "Settings › Agents › Selection in a file goes with the next message",
         "Settings › Agents › Keep the computer awake while agents work",
+        "Settings › Agents › Remind agents of j3’s tools",
         "Settings › Agents › Download adapters in the background", "Settings › Agents › Suggest the next message", "Settings › Agents › Send messages to Antigravity while it works", "Settings › Agents › Look for new versions of j3",
         "Settings › Worktrees › Worktree folder", "Settings › Worktrees › Branch prefix",
         "Settings › Worktrees › Remove the worktree of a settled thread when nothing in it would be lost",
@@ -155,6 +156,20 @@ class SettingsCatalogTest {
     java.nio.file.Files.createDirectories(file.parent)
     J3Settings(file).also { it.load(); it.change { now -> now.copy(keepAwake = false) }; it.save() }
     assertEquals(false, J3Settings(file).also { it.load() }.values.value.keepAwake)
+  }
+
+  @Test
+  fun `the switch of the words about j3's tools is on at first, is found by what it does, and is kept`() = j3.withTempHome {
+    for (query in listOf("remind", "j3's tools", "reminder")) {
+      val found = settingItems(SettingsValues(), query, 50).firstOrNull { it.settingId == "agents.remind" }
+      assertEquals(PaletteItem.SettingItem(SettingsPage.AGENTS.id, "agents.remind", "Settings › Agents › Remind agents of j3’s tools", "on"), found, query)
+    }
+    assertEquals(AgentTab.SETUP, agentTabFor("agents.remind"))
+    assertEquals(AgentTab.SETUP, agentSearchTab("remind"))
+    val file = j3.J3Paths.home().resolve("settings.json")
+    java.nio.file.Files.createDirectories(file.parent)
+    J3Settings(file).also { it.load(); it.change { now -> now.copy(remindTools = false) }; it.save() }
+    assertEquals(false, J3Settings(file).also { it.load() }.values.value.remindTools)
   }
 
   @Test

@@ -4031,6 +4031,11 @@ class ThreadSession(
     // Not in a thread that changed its agent and shows a rewind: the notes can say what the rewind hid.
     // Nor with a message that leaves the other conversation due: the one that carries it makes the notes.
     var notes = if ((segment > 0 && shownBefore.any { it is TranscriptItem.Cut }) || (asked.continues != null && other == null)) null else notesNote(text, anew = anew && !resumed)
+    // Its tools, at the same moments, for an agent that does not read their instructions; and what a long command of the last turn cost.
+    val plain = from != null || !text.trimStart().startsWith("/")
+    val begins = run.first || (anew && !resumed)
+    val toolWords = if (plain && (notes != null || begins) && talkTools != null) talk.toolWords(threadId) else null
+    val reminder = if (plain && !begins && talk.reminds()) j3.talk.commandReminder(asked.agentId, shownBefore) else null
     // The project's rules, read now from its own j3.json: in front of the first message this agent session gets,
     // and again when they changed since. Not in front of a command of the agent's own, which must stand at the start.
     val rules = if (from == null && text.trimStart().startsWith("/")) null else store.get(threadId)?.let { projectRulesOf(it.projectPath) }
@@ -4038,7 +4043,7 @@ class ThreadSession(
     fun prepare(): Message {
       val continued = continuedText(notes != null)
       return Message(
-        j3.permissions.rules.withRules(preface, j3.threads.withNotes(notes?.text, when {
+        j3.permissions.rules.withRules(preface, j3.threads.withNotes(listOfNotNull(notes?.text, toolWords, reminder).joinToString("\n\n").ifEmpty { null }, when {
           // A rewind in a thread that still owes the other conversation: both go, each in its own frame.
           continued != null -> withHandoff(continued, withHandoff(handover, told))
           else -> withHandoff(handover, told)

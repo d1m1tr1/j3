@@ -234,8 +234,8 @@ class AskQuestionsTest {
             assertTrue(TOOL_STOP_WAITING in names)
             assertFalse(TOOL_ASK_DECISION in names)
             assertTrue(names.containsAll(issueToolNames), "$names")
-            assertTrue("Ask up to four" in instructions)
-            assertTrue("Wait for a run" in instructions)
+            assertTrue(TOOL_ASK_QUESTIONS in instructions)
+            assertTrue(TOOL_WAIT_FOR in instructions)
             // Not in a project that was taken out of j3, and not in a thread that is archived.
             val facts = talk.facts(id)!!
             assertTrue(waitToolNames.all { it in talk.tools(facts) })

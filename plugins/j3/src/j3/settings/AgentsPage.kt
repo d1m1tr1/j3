@@ -109,6 +109,9 @@ val ADAPTER_SETTING: String = settingsPageWord("adapters.title")
 /** The switch that keeps the computer awake (#132). */
 val AWAKE_SETTING: String = settingsPageWord("awake.title")
 
+/** The switch of what j3 says to agents about its tools (#126). */
+val REMIND_SETTING: String = settingsPageWord("remind.title")
+
 /** The switch of the suggested next message (#91), and what it says under it. */
 val SUGGEST_SETTING: String = settingsPageWord("suggest.title")
 
@@ -274,6 +277,8 @@ internal class AgentsPageActions(
   val flipAdapters: (Boolean) -> Unit = {},
   /** A press of `Keep the computer awake while agents work`. */
   val flipAwake: (Boolean) -> Unit = {},
+  /** A press of `Remind agents of j3’s tools`. */
+  val flipRemind: (Boolean) -> Unit = {},
   /** A press of the link in the line of an adapter. */
   val adapter: (AgentsPageRow, AdapterLink) -> Unit = { _, _ -> },
 )
@@ -308,6 +313,8 @@ internal fun AgentsPageContent(
   awake: Boolean? = null,
   /** It is on, and this system does not let j3 do it. */
   awakeCannot: Boolean = false,
+  /** `Remind agents of j3’s tools` (#126): on or off. Null: no such row. */
+  remind: Boolean? = null,
   tab: AgentTab = AgentTab.SETUP,
   /** Shows the group `Not installed` first, once. */
   toOthers: Boolean = false,
@@ -331,6 +338,10 @@ internal fun AgentsPageContent(
           AgentTab.SETUP -> AgentSetup(rows, dropped, actions, editable, look != null, pathSkip, toOthers) {
             if (awake != null) SettingsCard {
               VersionSwitch(AWAKE_SETTING, SourceLine(settingsPageWord("awake.note"), null, null, ""), awake, editable, warning = settingsPageWord("awake.cannot").takeIf { awake && awakeCannot }) { actions.flipAwake(!awake) }
+              if (remind != null) {
+                SettingsDivider()
+                VersionSwitch(REMIND_SETTING, SourceLine(settingsPageWord("remind.note"), null, null, ""), remind, editable) { actions.flipRemind(!remind) }
+              }
             }
           }
           AgentTab.UPDATES -> SettingsCard {
@@ -941,6 +952,8 @@ internal class J3AgentsConfigurable(
       flipAntigravity = { on -> service.change { it.copy(steerAntigravity = on) } },
       // Stored at the press. The lock is let go or taken at once ([j3.power.KeepAwakeService]).
       flipAwake = { on -> service.change { it.copy(keepAwake = on) } },
+      // Stored at the press. Each message asks for it anew ([j3.talk.TalkLink.reminds]).
+      flipRemind = { on -> service.change { it.copy(remindTools = on) } },
       // Stored at the press. A download that runs goes on: it is the user's own to have.
       flipAdapters = { on -> service.change { it.copy(adapterFetch = on) } },
       adapter = { row, link ->
@@ -1027,7 +1040,7 @@ internal class J3AgentsConfigurable(
         talk = talkRows, pathSkip = pathSkip, look = lookOn, adapters = stored.adapterFetch, j3Look = stored.j3VersionLook,
         suggest = stored.suggestNextMessage, stillAsks = asking.values.any { it == AgentDefinitions.claude.id },
         steerAntigravity = stored.steerAntigravity,
-        awake = stored.keepAwake, awakeCannot = awakeCannot,
+        awake = stored.keepAwake, awakeCannot = awakeCannot, remind = stored.remindTools,
         pickTalk = talk::pick, tab = tab, toOthers = toOthers,
       )
     }.also {

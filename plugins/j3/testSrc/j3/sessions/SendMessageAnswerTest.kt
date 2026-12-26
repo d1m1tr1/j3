@@ -39,7 +39,7 @@ class SendMessageAnswerTest {
     val sessions = HashMap<String, ThreadSession>()
     @Volatile var level = Level.ALLOWED
     private val clock = AtomicLong(1_000_000_000L)
-    val talk = TalkService(store, home, agentName = { "Held" }, deliverer = sessionDeliverer { sessions[it] }, levels = { level }, clock = { clock.addAndGet(1_000) })
+    val talk = TalkService(store, home, remind = { false }, agentName = { "Held" }, deliverer = sessionDeliverer { sessions[it] }, levels = { level }, clock = { clock.addAndGet(1_000) })
     val a = store.create("/tmp", "held", null, "A").id
     val c = store.create("/tmp", "held", null, "C").id
     val b = store.create("/tmp", "held", null, "B").id.also { id ->

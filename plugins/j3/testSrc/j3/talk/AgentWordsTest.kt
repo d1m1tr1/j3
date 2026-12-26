@@ -1,0 +1,141 @@
+package j3.talk
+
+import j3.agents.ToolStatus
+import j3.threads.ThreadStore
+import j3.threads.TranscriptItem
+import j3.withTempHome
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class AgentWordsTest {
+  private val every = TOOL_NAMES.toSet()
+  private val agents = listOf("claude", "codex", "antigravity", "my-agent")
+
+  @Test
+  fun `the first line says when to use the main tools, and fits what Codex shows of it`() {
+    for (agent in agents) {
+      val first = toolInstructions(every, isReview = false, agentId = agent, awake = true).lines().first()
+      assertTrue(first.length <= FIRST_LINE_MAX, "${first.length}: $first")
+      for (name in listOf(TOOL_SHOW_FILE, TOOL_ASK_QUESTIONS, TOOL_WAIT_FOR, TOOL_ASK_REVIEWER, TOOL_ADD_NOTE)) assertTrue(name in first, "$name: $first")
+      assertTrue("$TOOL_WAIT_FOR, then end your turn" in first, first)
+    }
+  }
+
+  @Test
+  fun `the instructions stay short, whole, and name no tool that is not there`() {
+    for (agent in agents) for (review in listOf(false, true)) {
+      val all = toolInstructions(every, review, agent, awake = true)
+      assertTrue(all.length < INSTRUCTIONS_MAX && all.endsWith("."), "${all.length}: $all")
+      assertFalse("run_command" in all, all)
+      val named = Regex("[a-z]+_[a-z_]+").findAll(all).map { it.value }.toSet()
+      assertTrue(every.containsAll(named), "$named")
+      // Without a tool its name is not said.
+      for (name in named) assertFalse(name in toolInstructions(every - name, review, agent, awake = true), name)
+    }
+    val none = toolInstructions(emptySet(), isReview = false, agentId = "codex", awake = false)
+    assertEquals("Tools of j3, the app that this thread runs in.", none)
+  }
+
+  @Test
+  fun `a review is told of nothing that it may not do`() {
+    val all = toolInstructions(every, isReview = true, agentId = "claude", awake = false)
+    for (name in listOf(TOOL_ASK_QUESTIONS, TOOL_WAIT_FOR, TOOL_ASK_REVIEWER, TOOL_ADD_NOTE, TOOL_SEND, TOOL_ISSUE_CHANGE)) assertFalse(name in all, all)
+    assertTrue(TOOL_SHOW_FILE in all, all)
+  }
+
+  @Test
+  fun `each agent is told its own way with a long command`() {
+    fun of(agent: String) = toolInstructions(every, isReview = false, agentId = agent, awake = false)
+    assertTrue("in the background" in of("claude"))
+    assertTrue("in parts" in of("my-agent"))
+    // Antigravity does it by itself. Codex is not woken at the end of its command yet, so it is not told to leave one.
+    assertFalse("command" in of("antigravity"))
+    assertFalse("command" in of("codex"))
+  }
+
+  @Test
+  fun `that the computer stays awake is said only while j3 sees to it`() {
+    assertTrue("no caffeinate" in toolInstructions(every, isReview = false, agentId = "codex", awake = true))
+    assertFalse("caffeinate" in toolInstructions(every, isReview = false, agentId = "codex", awake = false))
+  }
+
+  @Test
+  fun `only an agent that may not read the instructions hears them with a message`() = withTempHome { home ->
+    val store = ThreadStore()
+    val talk = TalkService(store, home, agentName = { it }, deliverer = { _, _, _, _, _ -> null }, levels = { Level.OFF }, artifactsEnabled = true, awake = { true })
+    try {
+      fun of(agent: String) = store.create("/repo", agent, null, agent).id
+      assertNull(talk.toolWords(of("claude")))
+      assertNull(talk.toolWords(of("codex")))
+      for (agent in listOf("antigravity", "my-agent")) {
+        val id = of(agent)
+        val self = talk.facts(id)!!
+        assertEquals("$TOOLS_MARK ${toolInstructions(talk.tools(self), false, agent, awake = true)}", talk.toolWords(id))
+        assertFalse("\n\n" in talk.toolWords(id)!!, "one piece, so that it ends at the first empty line")
+      }
+      assertNull(talk.toolWords("gone"))
+    }
+    finally {
+      talk.close()
+    }
+  }
+
+  @Test
+  fun `with the switch off nothing is said in front of a message, from the next one on, and the tools stay`() = withTempHome { home ->
+    val store = ThreadStore()
+    var on = true
+    val talk = TalkService(store, home, agentName = { it }, deliverer = { _, _, _, _, _ -> null }, levels = { Level.OFF }, artifactsEnabled = true, remind = { on })
+    try {
+      val id = store.create("/repo", "my-agent", null, "a").id
+      val words = talk.toolWords(id)
+      val tools = talk.tools(talk.facts(id)!!)
+      assertTrue(words != null && talk.reminds())
+      on = false
+      assertNull(talk.toolWords(id))
+      assertFalse(talk.reminds())
+      assertEquals(tools, talk.tools(talk.facts(id)!!))
+      on = true
+      assertEquals(words, talk.toolWords(id))
+    }
+    finally {
+      talk.close()
+    }
+  }
+
+  private val minute = 60_000L
+  private fun user(n: Int) = TranscriptItem.UserMessage("t$n-u", "go")
+  private fun call(key: String, from: Long, to: Long?, kind: String = "execute", parent: String? = null) =
+    TranscriptItem.ToolCall(key, "run", kind, ToolStatus.DONE, startedAt = from * minute, endedAt = to?.let { it * minute }, parent = parent)
+
+  @Test
+  fun `a command that held the last turn for more than five minutes is reminded of once`() {
+    val held = listOf(user(1), call("a", 10, 22))
+    assertEquals("$REMINDER_MARK One command held your last turn for 12 minutes. ${longCommandWords("claude")}", commandReminder("claude", held))
+    assertTrue("in parts" in commandReminder("my-agent", held)!!)
+    // The next turn had none: nothing is said again.
+    assertNull(commandReminder("claude", held + user(2) + call("b", 30, 31)))
+    assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 15))))
+    assertNull(commandReminder("claude", emptyList()))
+    assertNull(commandReminder("codex", held))
+    assertNull(commandReminder("antigravity", held))
+  }
+
+  @Test
+  fun `what did not hold the turn is no reason for a reminder`() {
+    // The agent went on beside it, and the rest was short.
+    assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 22), call("b", 18, 19, "read"))))
+    // Not a command, one that still runs, one of a subagent.
+    assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 22, "fetch"))))
+    assertNull(commandReminder("claude", listOf(user(1), call("a", 10, null))))
+    assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 22, parent = "task"))))
+    // The time holds the user's answer.
+    val asked = TranscriptItem.Permission("p", "a", "run", emptyList(), resolved = true)
+    assertNull(commandReminder("claude", listOf(user(1), call("a", 10, 22), asked)))
+    assertTrue(commandReminder("claude", listOf(user(1), call("a", 10, 22), asked.copy(automatic = true))) != null)
+    // A message into the turn begins no new one.
+    assertTrue(commandReminder("claude", listOf(user(1), call("a", 10, 22), TranscriptItem.UserMessage("s", "and?", steer = true))) != null)
+  }
+}

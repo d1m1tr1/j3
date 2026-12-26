@@ -233,6 +233,33 @@ class AgentsPageUiTest {
   }
 
   @Test
+  fun `the switch of the words about j3's tools is the second row of the card, as board R1 draws it`() {
+    for (mode in listOf(KitMode.Light, KitMode.Dark)) runComposeUiTest {
+      val calls = mutableListOf<Boolean>()
+      var on by mutableStateOf(true)
+      val kit = kitValues(mode, base = 13)
+      setContent {
+        JewelTheme(testTheme(kit), swingCompatMode = false) {
+          CompositionLocalProvider(LocalKit provides kit, LocalDensity provides Density(1f)) {
+            Column(Modifier.size(708.dp, 280.dp).testTag("agents").background(kit.colors.surfaceFrame).padding(12.dp)) {
+              AgentsPageContent(emptyList(), 0, AgentsPageActions({ _, _ -> }, {}, {}, flipRemind = { calls += it }), awake = true, remind = on)
+            }
+          }
+        }
+      }
+      val note = "At the start of a session, and after a command that held up a turn for over 5 minutes, j3 tells the agent when to use its tools. This adds a few words to your message. You do not see them in the thread."
+      onNodeWithText(note).assertExists()
+      assertTrue(onNodeWithText("The screen can still turn off. Closing the lid still sleeps.").getBoundsInRoot().bottom < onNodeWithText(REMIND_SETTING).getBoundsInRoot().top)
+      capturePanel("agents", "remind-on-${mode.name.lowercase()}", 708, 280, "settings")
+      onNodeWithContentDescription(REMIND_SETTING).performClick()
+      runOnIdle { on = false }
+      capturePanel("agents", "remind-off-${mode.name.lowercase()}", 708, 280, "settings")
+      onNodeWithContentDescription(REMIND_SETTING).performClick()
+      assertEquals(listOf(false, true), calls)
+    }
+  }
+
+  @Test
   fun searchRoutesToTheMatchingTab() {
     for ((term, tab) in listOf(
       "effort" to AgentTab.DEFAULTS, "message each other" to AgentTab.ACCESS,

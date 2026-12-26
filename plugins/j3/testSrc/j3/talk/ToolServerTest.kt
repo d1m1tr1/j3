@@ -1655,7 +1655,7 @@ class ToolServerTest {
     assertTrue(base.length <= INSTRUCTIONS_MAX)
     assertTrue(base.lines().size <= 3)
     assertFalse("notes" in base.lowercase(), base)
-    assertFalse("Show a page" in base, base)
+    assertFalse(TOOL_SHOW_FILE in base, base)
     for (name in unbuilt) assertFalse(name in base, "must not name $name: $base")
 
     // With add_note and show_file enabled on a non-review thread
@@ -1665,8 +1665,8 @@ class ToolServerTest {
     val notesInstructions = answered(withNotes, """{"jsonrpc":"2.0","id":1,"method":"initialize"}""")["result"]!!.jsonObject["instructions"]!!.jsonPrimitive.content
     assertTrue(notesInstructions.length <= INSTRUCTIONS_MAX)
     assertTrue(notesInstructions.lines().size <= 3)
-    assertTrue("Show a page, picture or document of the project." in notesInstructions, notesInstructions)
-    assertTrue("Add a line to this thread's notes." in notesInstructions, notesInstructions)
+    assertTrue(TOOL_SHOW_FILE in notesInstructions.lines().first(), notesInstructions)
+    assertTrue(TOOL_ADD_NOTE in notesInstructions.lines().first(), notesInstructions)
     for (name in unbuilt) assertFalse(name in notesInstructions, "must not name $name: $notesInstructions")
 
     // Review thread omits add_note sentence even if tool name is present, but keeps show_file
@@ -1675,9 +1675,33 @@ class ToolServerTest {
       override fun tools(self: ThreadFacts) = setOf(TOOL_ADD_NOTE, TOOL_SHOW_FILE)
     }
     val reviewInstructions = answered(reviewHost, """{"jsonrpc":"2.0","id":1,"method":"initialize"}""")["result"]!!.jsonObject["instructions"]!!.jsonPrimitive.content
-    assertFalse("notes" in reviewInstructions.lowercase(), reviewInstructions)
-    assertTrue("Show a page, picture or document of the project." in reviewInstructions, reviewInstructions)
+    assertFalse(TOOL_ADD_NOTE in reviewInstructions, reviewInstructions)
+    assertTrue(TOOL_SHOW_FILE in reviewInstructions.lines().first(), reviewInstructions)
     assertEquals(2, reviewInstructions.lines().size)
+  }
+
+  @Test
+  fun `the instructions are those of the agent of the thread, and know whether j3 keeps the computer awake`() {
+    fun of(agent: String, awake: Boolean): String {
+      val own = object : TalkHost by host {
+        override fun facts(id: String): ThreadFacts = this@ToolServerTest.facts(id).copy(identity = j3.threads.AgentIdentity(agent))
+        override fun tools(self: ThreadFacts) = setOf(TOOL_SHOW_FILE)
+        override fun keepsAwake() = awake
+      }
+      return answered(own, """{"jsonrpc":"2.0","id":1,"method":"initialize"}""")["result"]!!.jsonObject["instructions"]!!.jsonPrimitive.content
+    }
+    assertEquals(toolInstructions(setOf(TOOL_SHOW_FILE), false, "claude", true), of("claude", true))
+    assertEquals(toolInstructions(setOf(TOOL_SHOW_FILE), false, "codex", false), of("codex", false))
+    assertTrue(of("claude", true) != of("codex", true))
+  }
+
+  @Test
+  fun `the first sentence of the main tools says when to call them`() {
+    val all = object : TalkHost by host { override fun tools(self: ThreadFacts) = TOOL_NAMES.toSet() }
+    val words = listed(all).associate { it["name"]!!.jsonPrimitive.content to it["description"]!!.jsonPrimitive.content }
+    for (name in listOf(TOOL_SHOW_FILE, TOOL_ASK_QUESTIONS, TOOL_WAIT_FOR, TOOL_ASK_REVIEWER, TOOL_ADD_NOTE, TOOL_SEND)) {
+      assertTrue(words.getValue(name).startsWith("When "), "$name: ${words[name]}")
+    }
   }
 
   @Test
@@ -1694,8 +1718,8 @@ class ToolServerTest {
       Client(sock).use { client ->
         val hello = client.ask("""{"jsonrpc":"2.0","id":1,"method":"initialize"}""")
         val instructions = hello["result"]!!.jsonObject["instructions"]!!.jsonPrimitive.content
-        assertTrue("Show a page, picture or document of the project." in instructions)
-        assertTrue("Add a line to this thread's notes." in instructions)
+        assertTrue("$TOOL_SHOW_FILE." in instructions)
+        assertTrue("$TOOL_ADD_NOTE." in instructions)
         client.tell("""{"jsonrpc":"2.0","method":"notifications/initialized"}""")
         val tools = client.ask("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")["result"]!!.jsonObject["tools"]!!.jsonArray.map { it.jsonObject }
         assertTrue(tools.isNotEmpty())
