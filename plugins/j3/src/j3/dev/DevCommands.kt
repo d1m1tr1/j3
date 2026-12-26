@@ -610,6 +610,7 @@ internal class DevCommands : ProjectActivity {
           "worklog-find" -> workLogThread?.let { j3.ui.chat.FindRequests.open(it, "j3-tests_test"); delay(1500); LOG.info("j3 dev worklog-find: asked") }
           "worklog-done" -> workLogDone()
           "worklog-shots" -> LOG.info("j3 dev worklog-shots: " + workLogShots(project))
+          "terminal-output" -> LOG.info("j3 dev terminal-output: " + terminalOutputShots(project))
           "worklog-parts" -> LOG.info("j3 dev worklog-parts: " + workLogPartsShots(project))
           "worklog-subagents" -> workLogSubagents(project)
           "plugin-check" -> pluginCheck(project)
@@ -5477,6 +5478,51 @@ internal class DevCommands : ProjectActivity {
       // Also for a command that was cancelled: the width and the theme of the dev home are put back.
       withContext(kotlinx.coroutines.NonCancellable) {
         widthBack()
+        withContext(Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
+      }
+    }
+  }
+
+  /**
+   * `terminal-output`: a thread that plays the scenario of the same name, whose commands say output and exit code as Codex's adapter does.
+   * Pictures in J3 Light and J3 Dark, as `dev-frame-terminal-output-<scene>-<light|dark>.png`: each command opened, the first one in all of them. The theme is put back.
+   */
+  private suspend fun terminalOutputShots(project: Project): String {
+    devHomeProblem(System.getProperty("j3.home"), System.getProperty("user.home"))?.let { return "not run: $it" }
+    val sessions = ThreadSessions.getInstance()
+    val store = sessions.store
+    val id = store.create(J3Paths.workspace().toString(), AgentDefinitions.replay.id, null, "Output of a terminal").id
+    rememberDevThread(id)
+    showThread(project, id)
+    sessions.get(id).start("terminal-output")
+    withTimeoutOrNull(20_000) { while (store.get(id)?.finishedAt == null || store.get(id)?.state != ThreadState.IDLE) delay(20) } ?: return "the scenario did not end"
+    val calls = store.transcript(id).filterIsInstance<TranscriptItem.ToolCall>()
+    val said = calls.joinToString { "${it.title}: ${it.status} exit=${it.exitCode} output=${it.output?.replace("\n", "|")}" }
+    val rows = j3.ui.chat.workLog(
+      j3.threads.visibleItems(store.transcript(id)).filter { it !is TranscriptItem.UserMessage }, store.get(id)?.workDir, "", 0, running = false,
+    ).second
+    val groups = rows.filterIsInstance<j3.ui.chat.WorkRow.Group>().mapTo(HashSet()) { it.key }
+    val laf = com.intellij.ide.ui.LafManager.getInstance()
+    val before = withContext(Dispatchers.EDT) { laf.currentUIThemeLookAndFeel }
+    val pictures = ArrayList<String>()
+    try {
+      for ((theme, name) in listOf(j3.ui.J3_LIGHT to "light", j3.ui.J3_DARK to "dark")) {
+        withContext(Dispatchers.EDT) { laf.installedThemes.firstOrNull { it.id == theme }?.let { laf.setCurrentLookAndFeel(it, false); laf.updateUI() } }
+        delay(3500)
+        showThread(project, id)
+        for ((scene, open) in listOf("plain" to setOf(calls[0].key), "failed" to setOf(calls[1].key), "colours" to setOf(calls[2].key))) {
+          j3.ui.chat.WorkLogDev.open.value = id to groups + open
+          delay(500)
+          openWorkAt(id, calls.first().key)
+          frame(project, "terminal-output-$scene-$name", quiet = true, logs = false)
+          pictures += "dev-frame-terminal-output-$scene-$name.png"
+        }
+      }
+      return "pictures=$pictures $said"
+    }
+    finally {
+      j3.ui.chat.WorkLogDev.open.value = null
+      withContext(kotlinx.coroutines.NonCancellable) {
         withContext(Dispatchers.EDT) { if (before != null) { laf.setCurrentLookAndFeel(before, false); laf.updateUI() } }
       }
     }
