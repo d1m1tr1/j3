@@ -270,7 +270,12 @@ internal fun placeOfDownload(there: () -> Boolean, whether: () -> Boolean, where
 /** The panel of the system in which the user picks the folder and the name of a download. */
 internal fun chooseDownloadPlace(project: Project, name: String): Path? =
   if (project.isDisposed) null
-  else FileChooserFactory.getInstance().createSaveFileDialog(FileSaverDescriptor(browserWord("download.title"), ""), project).save(null as Path?, name)?.file?.toPath()
+  else FileChooserFactory.getInstance().createSaveFileDialog(FileSaverDescriptor(browserWord("download.title"), ""), project)
+    .save(downloadsFolder(Path.of(System.getProperty("user.home")), com.intellij.openapi.util.SystemInfoRt.isMac), name)?.file?.toPath()
+
+/** Where that panel opens. A Mac goes to the folder of the last time by itself; elsewhere it would be the top of the drive, where nobody may write. */
+internal fun downloadsFolder(home: Path, mac: Boolean): Path? =
+  if (mac) null else home.resolve("Downloads").takeIf(java.nio.file.Files::isDirectory) ?: home
 
 internal fun confirmBrowserPermission(project: Project, address: String, permission: String): Boolean {
   val origin = browserSite(address) ?: return false

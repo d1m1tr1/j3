@@ -305,4 +305,13 @@ class BrowserTabByHandTest {
       "j3.EditorTabsMenu must contain j3.NewBrowserTab immediately followed by separator",
     )
   }
+
+  @Test
+  fun `the panel of a download opens in the folder of downloads`(@org.junit.jupiter.api.io.TempDir home: java.nio.file.Path) {
+    assertEquals(home, downloadsFolder(home, mac = false))
+    val downloads = java.nio.file.Files.createDirectory(home.resolve("Downloads"))
+    assertEquals(downloads, downloadsFolder(home, mac = false))
+    // The Mac's own panel remembers the last one.
+    assertEquals(null, downloadsFolder(home, mac = true))
+  }
 }

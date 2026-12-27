@@ -67,6 +67,8 @@ internal fun outline(tree: JsonObject, token: String): Outline {
   return Outline(result.toString().ifBlank { "No accessible elements were found." }, ids)
 }
 
+private const val WHITE_GROUND = """{"color":{"r":255,"g":255,"b":255,"a":1}}"""
+
 private class Revoked : Exception()
 private class PictureTooLarge(val bytes: Int) : Exception()
 
@@ -152,6 +154,24 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
     catch (e: Exception) {
       rethrowControlFlowException(e)
       logger<PageControls>().info("j3 browser: applyEmulation failed: ${e.javaClass.simpleName}")
+    }
+  }
+
+  /**
+   * Gives the page the white ground that every browser gives it. The engine draws a page without a colour of its own as see-through, and then
+   * the ground of j3 is behind black words. A page that says that it is dark (`color-scheme`) gets the engine's dark ground in place of the white.
+   */
+  suspend fun whiteGround() = lock.withLock {
+    try {
+      val result = withContext(Dispatchers.EDT) {
+        if (!page.usable()) return@withContext null
+        browser.devToolsClient?.executeDevToolsMethod("Emulation.setDefaultBackgroundColorOverride", WHITE_GROUND)
+      }
+      withContext(Dispatchers.IO) { result?.get(3, TimeUnit.SECONDS) }
+    }
+    catch (e: Exception) {
+      rethrowControlFlowException(e)
+      logger<PageControls>().info("j3 browser: the ground of the page was not set: ${e.javaClass.simpleName}")
     }
   }
 

@@ -425,6 +425,8 @@ internal class ChromiumPage(
       if (ctrl != null && ctrl.shouldReconcileEmulation(desired)) {
         scope.launch { ctrl.applyEmulation(desired) }
       }
+      // With each page: another site has another process of the engine.
+      if (ctrl != null) scope.launch { ctrl.whiteGround() }
     }
   }
 
