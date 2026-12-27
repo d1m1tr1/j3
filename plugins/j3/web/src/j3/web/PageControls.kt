@@ -67,8 +67,6 @@ internal fun outline(tree: JsonObject, token: String): Outline {
   return Outline(result.toString().ifBlank { "No accessible elements were found." }, ids)
 }
 
-private const val WHITE_GROUND = """{"color":{"r":255,"g":255,"b":255,"a":1}}"""
-
 private class Revoked : Exception()
 private class PictureTooLarge(val bytes: Int) : Exception()
 
@@ -157,21 +155,24 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
     }
   }
 
-  /**
-   * Gives the page the white ground that every browser gives it. The engine draws a page without a colour of its own as see-through, and then
-   * the ground of j3 is behind black words. A page that says that it is dark (`color-scheme`) gets the engine's dark ground in place of the white.
-   */
-  suspend fun whiteGround() = lock.withLock {
+  /** Whether the page says that it is dark. False when it cannot be asked: then it is seen on white, as in every browser. */
+  suspend fun saysDark(): Boolean = lock.withLock {
     try {
-      val result = withContext(Dispatchers.EDT) {
+      val answer = withContext(Dispatchers.EDT) {
         if (!page.usable()) return@withContext null
-        browser.devToolsClient?.executeDevToolsMethod("Emulation.setDefaultBackgroundColorOverride", WHITE_GROUND)
+        browser.devToolsClient?.executeDevToolsMethod("Runtime.evaluate", buildJsonObject {
+          put("expression", j3.browser.PAGE_SAYS_DARK)
+          put("returnByValue", true)
+        }.toString())
       }
-      withContext(Dispatchers.IO) { result?.get(3, TimeUnit.SECONDS) }
+      val said = withContext(Dispatchers.IO) { answer?.get(3, TimeUnit.SECONDS) } ?: return@withLock false
+      val result = (Json.parseToJsonElement(said) as? JsonObject)?.get("result") as? JsonObject
+      (result?.get("value") as? JsonPrimitive)?.content == "true"
     }
     catch (e: Exception) {
       rethrowControlFlowException(e)
-      logger<PageControls>().info("j3 browser: the ground of the page was not set: ${e.javaClass.simpleName}")
+      logger<PageControls>().info("j3 browser: the page was not asked for its ground: ${e.javaClass.simpleName}")
+      false
     }
   }
 
@@ -225,7 +226,8 @@ internal class PageControls(private val page: ChromiumPage, private val browser:
       val data = Base64.getDecoder().decode((reply["data"] as JsonPrimitive).content)
       if (data.size > most) throw PictureTooLarge(data.size)
       check(data.size >= 8 && data.take(8) == PNG)
-      return data
+      // The engine leaves a page without a colour see-through. As seen, it can be larger than it was.
+      return j3.browser.onGround(data, page.ground).also { if (it.size > most) throw PictureTooLarge(it.size) }
     }
 
     suspend fun emulate(size: PageSize?) {

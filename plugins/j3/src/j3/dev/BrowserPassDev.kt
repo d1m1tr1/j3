@@ -141,6 +141,16 @@ internal suspend fun browserPass(project: Project, picture: suspend (String) -> 
         until("the pages") { far.caption == "Far" && other.caption == "Separate" }
         said += "pages=${if (standIn == null) "real" else "stand-in"}"
         if (standIn == null) {
+          // What is behind a page without a colour of its own: the engine leaves it see-through.
+          step = "ground"
+          suspend fun ground(tab: BrowserTabFile): Int? = browserCall(cart, "screenshot", tab.tabId, WebCommand.Screenshot, gate) { true }.png
+            ?.let { ImageIO.read(java.io.ByteArrayInputStream(it)) }?.let { it.getRGB(it.width - 30, it.height - 5) }
+          val dark = tab("dark")
+          until("the dark page") { dark.caption == "Dark" && ground(dark) == j3.browser.DARK_GROUND.rgb }
+          picture("browser-pass-dark")
+          ui { manager.closeFile(dark); manager.openFile(far, true) }
+          until("the white page") { ground(far) == j3.browser.WHITE_GROUND.rgb }
+          said += "grounds=true"
           step = "scrolled-click"
           var outline = ""
           // The title is there before the page is.

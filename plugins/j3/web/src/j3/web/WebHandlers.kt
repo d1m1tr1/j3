@@ -226,6 +226,7 @@ private class Loading(private val page: ChromiumPage) : CefLoadHandlerAdapter() 
     page.canBack = back
     page.canForward = forward
     if (!loading) page.flushSignIns()
+    if (!loading) page.onEdt { page.findGround(0) }
     page.changed()
   }
 

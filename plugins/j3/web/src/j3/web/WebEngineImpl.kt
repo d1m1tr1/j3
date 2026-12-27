@@ -47,6 +47,7 @@ import java.awt.event.MouseWheelEvent
 import javax.swing.JComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -175,6 +176,9 @@ class WebEngineImpl : WebEngine {
     pages.filter { it.owner == ownerThread }.forEach { Disposer.dispose(it) }
   }
 }
+
+/** A page that has just come has no styles yet: it is asked for its ground this much later, and again when it is loaded. */
+private const val GROUND_AFTER_MS = 200L
 
 /** How long the menu of a picture waits for the place of the picture. */
 private const val PICTURE_WAIT_MS = 600L
@@ -425,8 +429,25 @@ internal class ChromiumPage(
       if (ctrl != null && ctrl.shouldReconcileEmulation(desired)) {
         scope.launch { ctrl.applyEmulation(desired) }
       }
-      // With each page: another site has another process of the engine.
-      if (ctrl != null) scope.launch { ctrl.whiteGround() }
+      findGround(GROUND_AFTER_MS)
+    }
+  }
+
+  /** What is behind the page: the engine draws a page without a colour of its own see-through. */
+  @Volatile var ground: java.awt.Color = j3.browser.WHITE_GROUND
+    private set
+  private var groundAsked: Job? = null
+
+  /** Asks the page, [afterMs] from now, whether it is dark, and puts what fits it behind it. On the event thread. */
+  fun findGround(afterMs: Long) {
+    val ctrl = controls ?: return
+    if (!usable()) return
+    scaledHost?.pageGround(ground)
+    groundAsked?.cancel()
+    groundAsked = scope.launch {
+      delay(afterMs)
+      ground = if (ctrl.saysDark()) j3.browser.DARK_GROUND else j3.browser.WHITE_GROUND
+      scaledHost?.pageGround(ground)
     }
   }
 
@@ -616,6 +637,13 @@ private class ScaledPageHost(
   }
 
   fun dispose() {}
+
+  /** The colour behind the page. Before the first page it is that of j3: an empty tab does not flash. */
+  fun pageGround(colour: java.awt.Color) {
+    if (inputTarget.background == colour) return
+    inputTarget.background = colour
+    repaint()
+  }
 
   fun onCefFrame() {
     if (pageSize == null) return

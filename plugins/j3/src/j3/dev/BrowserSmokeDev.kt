@@ -102,6 +102,7 @@ internal class LocalPages(private val run: String) : AutoCloseable {
     val title = when (step) {
       "link" -> "Link"
       "far" -> "Far"
+      "dark" -> "Dark"
       "loop" -> "Loop"
       "menu" -> "Menu"
       "start" -> if (marker == null) "Controls" else "Unexpected"
@@ -142,6 +143,7 @@ internal class LocalPages(private val run: String) : AutoCloseable {
                                 (if (step == "loop") "frame-src *; " else if (step == "menu") "img-src data:; " else "") + "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
     val body = """
       <!doctype html><meta charset="utf-8"><title>$title</title>
+      ${if (step == "dark") "<meta name=\"color-scheme\" content=\"dark\"><p>Words on dark</p>" else ""}
       ${if (step == "start") DIAGNOSTIC_FIXTURE else ""}
       <style>body{height:4000px}button,input{margin:12px;padding:12px;display:block}</style>
       <button onclick="${if (step == "link") "location.href='$target'" else "document.title='Clicked'"}">Activate</button>
