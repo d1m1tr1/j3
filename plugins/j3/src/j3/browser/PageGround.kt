@@ -1,5 +1,6 @@
 package j3.browser
 
+import j3.ui.kit.PageGrounds
 import java.awt.Color
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
@@ -12,10 +13,10 @@ import javax.imageio.ImageIO
  */
 
 /** As every browser has it. */
-val WHITE_GROUND: Color = Color.WHITE
+val WHITE_GROUND: Color = PageGrounds.white
 
 /** What Chromium puts behind a page that says it is dark: its words are white then. */
-val DARK_GROUND: Color = Color(0x12, 0x12, 0x12)
+val DARK_GROUND: Color = PageGrounds.dark
 
 /** Asked in the page: whether it says that it is dark, by `color-scheme` in its styles or in its head. */
 const val PAGE_SAYS_DARK: String =
