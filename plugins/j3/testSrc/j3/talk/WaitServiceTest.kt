@@ -259,6 +259,8 @@ class WaitServiceTest {
     val store = ThreadStore()
     val id = store.create("/repo", "worker", null, "Waits").id
     store.update(id) { it.copy(waits = listOf(ThreadWait("w", WaitKind.RUN, "7", "acme/shop", "1", 0L, 60_000L), ThreadWait("v", WaitKind.RUN, "8", "acme/shop", "1", 0L, 60_000L))) }
+    // The list goes by the millisecond: the other thread is a newer one also on a fast computer.
+    Thread.sleep(5)
     val other = store.create("/repo", "worker", null, "Newer").id
     store.setContinueAt(id, 9_999_999_999L)
     val before = store.get(id)!!
