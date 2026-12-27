@@ -232,4 +232,27 @@ class KeepAwakeTest {
     // One that ended before anybody looked.
     assertEquals(4, asked())
   }
+
+  /** What the terminal starts a shell as: a process of its own kind, which knows its number and gives no handle. */
+  private open class TerminalProcess : Process() {
+    override fun getOutputStream() = java.io.OutputStream.nullOutputStream()
+    override fun getInputStream() = java.io.InputStream.nullInputStream()
+    override fun getErrorStream() = java.io.InputStream.nullInputStream()
+    override fun waitFor() = 0
+    override fun exitValue() = 0
+    override fun destroy() {}
+  }
+
+  @Test
+  fun `the shell of a terminal is found by its number`() {
+    val here = ProcessHandle.current().pid()
+    val shell = object : TerminalProcess() {
+      override fun pid() = here
+    }
+    org.junit.jupiter.api.Assertions.assertThrows(UnsupportedOperationException::class.java) { shell.toHandle() }
+    assertEquals(here, shellHandle(shell)?.pid())
+    // One that does not know its number either: nothing is asked, and nothing is thrown.
+    assertEquals(null, shellHandle(TerminalProcess()))
+    assertEquals(null, shellHandle(null))
+  }
 }

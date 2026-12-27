@@ -166,6 +166,10 @@ internal class KeepAwakeService(private val scope: CoroutineScope) {
   }
 }
 
+/** The process of a terminal's shell as the system knows it. The terminal's own [Process] has no [Process.toHandle]: it throws there, on every system. */
+internal fun shellHandle(shell: Process?): ProcessHandle? =
+  try { shell?.let { ProcessHandle.of(it.pid()).orElse(null) } } catch (_: UnsupportedOperationException) { null }
+
 /**
  * Waits until a shell that a command was typed into has nothing running any more. j3 does not hear the end of such a command: it asks whether
  * the shell [isBusy]. The command has [beginMs] to begin, and has ended when the shell is found quiet twice.
