@@ -156,6 +156,8 @@ class ThreadSessionHeldTurnTest {
     agentTest { background ->
       val f = held(background)
       f.session.sendNow(f.waits("second")).join()
+      // The turn takes no more: the thread's message goes with the next one, however fast it is offered.
+      f.agent.onSteer = { SteerOutcome.NO_RUNNING_TURN }
       f.session.deliverFromThread(j3.talk.ThreadFacts("other", "Tidy routes", "claude", "/tmp", ThreadState.IDLE, null, false), "Which file?", onDropped = {})
       f.agent.end()
       f.await("both are answered") { f.agent.prompts.size == 2 }
@@ -168,6 +170,22 @@ class ThreadSessionHeldTurnTest {
         }
       }
       assertEquals(listOf("first" to "held", "second" to "held", "Which file?" to "held"), stored)
+    }
+  }
+
+  @Test
+  fun `a message of another thread that went into the turn before it ended is in the thread once, and starts no turn`() = withTempHome {
+    agentTest { background ->
+      val f = held(background)
+      f.session.sendNow(f.waits("second")).join()
+      f.session.deliverFromThread(j3.talk.ThreadFacts("other", "Tidy routes", "claude", "/tmp", ThreadState.IDLE, null, false), "Which file?", onDropped = {})
+      f.await("the agent has both") { f.agent.steered.size == 2 }
+      f.agent.end()
+      f.awaitIdle()
+      delay(200)
+      assertEquals(listOf("first"), f.agent.prompts.toList())
+      assertEquals(listOf("Which file?" to true), f.store.transcript(f.id).filterIsInstance<TranscriptItem.FromThread>().map { it.text to it.steer })
+      assertEquals(emptyList<String>(), f.waiting())
     }
   }
 
