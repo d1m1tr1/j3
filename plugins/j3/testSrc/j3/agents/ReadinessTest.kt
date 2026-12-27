@@ -134,6 +134,8 @@ class ReadinessTest {
     one.refresh("claude", handshake = true)
     two.refresh("claude", handshake = true)
     one.known("claude"); two.known("claude")
+    // The book hears of an answer a moment after [checks].
+    for (page in listOf(one, two)) page.book.all.first { it["claude"]?.check != null }
     assertEquals("/held/claude", one.clis.value["claude"]?.path)
     assertEquals("/other/claude", two.clis.value["claude"]?.path)
     assertEquals(true to false, one.book.all.value["claude"]?.check?.signedIn to two.book.all.value["claude"]?.check?.signedIn)

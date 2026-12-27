@@ -116,14 +116,14 @@ class ComposerBarTest {
   fun `the empty box says what a message does now and what can be typed`() {
     assertEquals("Ask for a change. @ files, / commands", placeholder(running = false, canSteer = false, question = false, commands = true))
     assertEquals("Ask for a change. @ files", placeholder(running = false, canSteer = true, question = false, commands = false))
-    assertEquals("Queue a message. ⌘↵ steers now", placeholder(running = true, canSteer = true, question = false, commands = true))
+    assertEquals(composerHint(running = true), placeholder(running = true, canSteer = true, question = false, commands = true))
     assertEquals("Queue a message.", placeholder(running = true, canSteer = false, question = false, commands = true))
     assertEquals("Queue a message.", placeholder(running = true, canSteer = false, question = false, commands = false))
     assertEquals("Answer above, or type a message to queue", placeholder(running = true, canSteer = true, question = true, commands = true))
     // Lines of a file go with the next message: the box says what to do with them, as its board does. Not over what a message does while a turn runs.
     assertEquals("Ask about the selection, or for a change", placeholder(running = false, canSteer = false, question = false, commands = true, selection = true))
     assertEquals("Ask about the selection, or for a change", formPlaceholder(commands = false, selection = true))
-    assertEquals("Queue a message. ⌘↵ steers now", placeholder(running = true, canSteer = true, question = false, commands = false, selection = true))
+    assertEquals(composerHint(running = true), placeholder(running = true, canSteer = true, question = false, commands = false, selection = true))
     assertEquals("Answer above, or type a message to queue", placeholder(running = false, canSteer = false, question = true, commands = false, selection = true))
     assertEquals("Ask for a change. @ files", formPlaceholder(commands = false))
   }
