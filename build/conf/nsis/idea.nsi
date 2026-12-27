@@ -36,7 +36,8 @@ Name "${MUI_PRODUCT}"
 
 OutFile "${OUT_DIR}\${OUT_FILE}.exe"
 
-!define DEFAULT_INST_DIR "$PROGRAMFILES64\${MANUFACTURER}\${INSTALL_DIR_AND_SHORTCUT_NAME}"
+; j3: the maker and the app have one name, so one folder is enough
+!define DEFAULT_INST_DIR "$PROGRAMFILES64\${INSTALL_DIR_AND_SHORTCUT_NAME}"
 InstallDir "${DEFAULT_INST_DIR}"
 
 !define /date CURRENT_YEAR "%Y"
